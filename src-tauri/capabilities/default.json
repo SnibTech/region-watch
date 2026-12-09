@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "The main window and the region picker overlays",
+  "windows": ["main", "picker-*"],
+  "permissions": ["core:default"]
+}

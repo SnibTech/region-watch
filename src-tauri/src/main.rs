@@ -1,0 +1,600 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod access;
+mod compare;
+mod store;
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use base64::Engine as _;
+use compare::Rect;
+use image::RgbaImage;
+use serde_json::json;
+use store::{now_ms, Config, Event, Settings, Watch};
+use tauri::menu::{CheckMenuItem, CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent, Wry};
+#[cfg(not(target_os = "macos"))]
+use tauri::{PhysicalPosition, PhysicalSize};
+use tauri_plugin_autostart::ManagerExt as _;
+use tauri_plugin_dialog::DialogExt as _;
+use tauri_plugin_notification::NotificationExt as _;
+use tauri_plugin_opener::OpenerExt as _;
+
+/// Pixels that moved by this much or less are noise when "ignore faint differences" is on.
+const FAINT: u8 = 24;
+/// While a change is still moving, look again this soon, so the alert is not a whole interval late.
+const SETTLE: Duration = Duration::from_millis(400);
+
+#[derive(Default, Clone)]
+struct Status {
+    unseen: bool,
+    last_change: Option<i64>,
+    error: Option<String>,
+}
+
+struct Shared {
+    config_file: PathBuf,
+    config: Mutex<Config>,
+    status: Mutex<HashMap<String, Status>>,
+    /// Watches whose baseline must be taken again (edited, or their region moved).
+    resets: Mutex<HashSet<String>>,
+    paused_all: AtomicBool,
+}
+
+type App = Arc<Shared>;
+struct PauseItem(CheckMenuItem<Wry>);
+
+impl Shared {
+    fn folder(&self) -> PathBuf {
+        PathBuf::from(&self.config.lock().unwrap().settings.folder)
+    }
+    fn save(&self) -> Result<(), String> {
+        store::save_config(&self.config_file, &self.config.lock().unwrap())
+    }
+}
+
+// ---------- the watching loop ----------
+
+#[derive(Default)]
+struct Local {
+    baseline: Option<RgbaImage>,
+    pending: Option<RgbaImage>,
+    next_due: Option<Instant>,
+    last_alert: Option<Instant>,
+}
+
+fn engine(app: AppHandle, shared: App) {
+    let mut local: HashMap<String, Local> = HashMap::new();
+    let mut next_sweep = Instant::now();
+    let mut allowed = (access::allowed(), Instant::now());
+    loop {
+        std::thread::sleep(Duration::from_millis(100));
+        let cfg = shared.config.lock().unwrap().clone();
+        let folder = PathBuf::from(&cfg.settings.folder);
+        if Instant::now() >= next_sweep {
+            store::sweep(&folder, cfg.settings.keep_days);
+            next_sweep = Instant::now() + Duration::from_secs(3600);
+        }
+        for id in shared.resets.lock().unwrap().drain() {
+            local.remove(&id);
+        }
+        let paused = shared.paused_all.load(Ordering::Relaxed);
+        local.retain(|id, _| !paused && cfg.watches.iter().any(|w| &w.id == id && w.enabled));
+        if paused {
+            continue;
+        }
+        // Without the permission macOS hands back the wallpaper, not an error, so say it here.
+        if allowed.1.elapsed() >= Duration::from_secs(2) {
+            allowed = (access::allowed(), Instant::now());
+        }
+        if !allowed.0 {
+            local.clear();
+            for w in cfg.watches.iter().filter(|w| w.enabled) {
+                set_error(&app, &shared, &w.id, Some(access::DENIED.into()));
+            }
+            continue;
+        }
+        for w in cfg.watches.iter().filter(|w| w.enabled) {
+            let st = local.entry(w.id.clone()).or_default();
+            let now = Instant::now();
+            if st.next_due.is_some_and(|t| now < t) {
+                continue;
+            }
+            st.next_due = Some(now + Duration::from_millis(w.interval_ms.max(250)));
+            let img = match compare::capture(Rect { x: w.x, y: w.y, w: w.w, h: w.h }) {
+                Ok(img) => img,
+                Err(e) => {
+                    set_error(&app, &shared, &w.id, Some(e));
+                    continue;
+                }
+            };
+            set_error(&app, &shared, &w.id, None);
+            let dir = folder.join(&w.id);
+            let Some(base) = st.baseline.as_ref().filter(|b| b.dimensions() == img.dimensions()) else {
+                let _ = std::fs::create_dir_all(&dir);
+                let _ = img.save(dir.join("thumb.png"));
+                st.baseline = Some(img);
+                st.pending = None;
+                let _ = app.emit("state", ());
+                continue;
+            };
+            let tolerance = if w.ignore_faint { FAINT } else { 0 };
+            let (percent, bbox) = compare::diff(base, &img, tolerance);
+            if percent < w.threshold {
+                st.pending = None;
+                continue;
+            }
+            // Wait until two looks in a row match, so an animation gives one change, not twenty.
+            let settled = st.pending.as_ref().is_some_and(|p| compare::diff(p, &img, tolerance).0 < w.threshold);
+            if !settled {
+                st.pending = Some(img);
+                st.next_due = Some(now + SETTLE.min(Duration::from_millis(w.interval_ms.max(250))));
+                continue;
+            }
+            st.pending = None;
+            let time = now_ms();
+            let quiet = st.last_alert.is_some_and(|t| now.duration_since(t) < Duration::from_secs(w.quiet_s));
+            let notified = !quiet && w.notify && cfg.settings.notifications;
+            let event = Event {
+                time,
+                watch: w.id.clone(),
+                name: w.name.clone(),
+                percent,
+                before: format!("{time}_before.png"),
+                after: format!("{time}_after.png"),
+                bbox,
+                w: img.width(),
+                h: img.height(),
+                notified,
+                quiet,
+            };
+            let _ = std::fs::create_dir_all(&dir);
+            let saved = base.save(dir.join(&event.before)).and_then(|_| img.save(dir.join(&event.after))).map_err(|e| e.to_string()).and_then(|_| store::append_event(&dir, &event));
+            let _ = img.save(dir.join("thumb.png"));
+            st.baseline = Some(img);
+            if let Err(e) = saved {
+                set_error(&app, &shared, &w.id, Some(format!("Could not save the change: {e}")));
+            }
+            if notified {
+                st.last_alert = Some(now);
+                let _ = app.notification().builder().title(format!("{} changed", w.name)).body(format!("{percent:.1}% of the area is different.")).show();
+            }
+            {
+                let mut status = shared.status.lock().unwrap();
+                let s = status.entry(w.id.clone()).or_default();
+                s.unseen = true;
+                s.last_change = Some(time);
+            }
+            let _ = app.emit("state", ());
+        }
+    }
+}
+
+fn set_error(app: &AppHandle, shared: &Shared, id: &str, error: Option<String>) {
+    let mut status = shared.status.lock().unwrap();
+    let s = status.entry(id.to_string()).or_default();
+    if s.error != error {
+        s.error = error;
+        drop(status);
+        let _ = app.emit("state", ());
+    }
+}
+
+// ---------- commands for the window ----------
+
+fn data_url(img: &RgbaImage) -> Option<String> {
+    let mut bytes = Vec::new();
+    img.write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png).ok()?;
+    Some(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+}
+
+#[tauri::command]
+fn get_state(app: AppHandle, shared: State<App>) -> serde_json::Value {
+    let mut cfg = shared.config.lock().unwrap().clone();
+    cfg.settings.autostart = app.autolaunch().is_enabled().unwrap_or(false);
+    let status = shared.status.lock().unwrap().clone();
+    let folder = PathBuf::from(&cfg.settings.folder);
+    let mut recent: Vec<Event> = cfg.watches.iter().flat_map(|w| store::read_events(&folder.join(&w.id), 3)).collect();
+    recent.sort_by_key(|e| -e.time);
+    recent.truncate(3);
+    let watches: Vec<_> = cfg
+        .watches
+        .iter()
+        .map(|w| {
+            let s = status.get(&w.id).cloned().unwrap_or_default();
+            json!({ "watch": w, "unseen": s.unseen, "lastChange": s.last_change, "error": s.error })
+        })
+        .collect();
+    json!({
+        "watches": watches,
+        "settings": cfg.settings,
+        "recent": recent,
+        "pausedAll": shared.paused_all.load(Ordering::Relaxed),
+        "platform": std::env::consts::OS,
+        "screenAccess": access::allowed(),
+        "version": app.package_info().version.to_string(),
+    })
+}
+
+#[tauri::command]
+fn save_watch(app: AppHandle, shared: State<App>, mut watch: Watch) -> Result<String, String> {
+    watch.name = watch.name.trim().chars().take(60).collect();
+    if watch.name.is_empty() {
+        return Err("Give the watch a name.".into());
+    }
+    if watch.w < 8 || watch.h < 8 {
+        return Err("Pick a part of the screen first.".into());
+    }
+    watch.interval_ms = watch.interval_ms.clamp(250, 3_600_000);
+    watch.threshold = watch.threshold.clamp(0.1, 100.0);
+    {
+        let mut cfg = shared.config.lock().unwrap();
+        if let Some(old) = cfg.watches.iter_mut().find(|w| w.id == watch.id && !watch.id.is_empty()) {
+            watch.enabled = old.enabled;
+            *old = watch.clone();
+        } else {
+            watch.id = format!("w{}", now_ms());
+            watch.enabled = true;
+            cfg.watches.push(watch.clone());
+        }
+    }
+    shared.resets.lock().unwrap().insert(watch.id.clone());
+    shared.save()?;
+    let _ = app.emit("state", ());
+    Ok(watch.id)
+}
+
+/// Removes the watch. Its saved pictures stay in the folder until they are older than the keep time.
+#[tauri::command]
+fn delete_watch(app: AppHandle, shared: State<App>, id: String) -> Result<(), String> {
+    shared.config.lock().unwrap().watches.retain(|w| w.id != id);
+    shared.status.lock().unwrap().remove(&id);
+    shared.save()?;
+    let _ = app.emit("state", ());
+    Ok(())
+}
+
+#[tauri::command]
+fn set_enabled(app: AppHandle, shared: State<App>, id: String, enabled: bool) -> Result<(), String> {
+    if let Some(w) = shared.config.lock().unwrap().watches.iter_mut().find(|w| w.id == id) {
+        w.enabled = enabled;
+    }
+    shared.save()?;
+    let _ = app.emit("state", ());
+    Ok(())
+}
+
+#[tauri::command]
+fn set_paused_all(app: AppHandle, shared: State<App>, pause: State<PauseItem>, paused: bool) {
+    shared.paused_all.store(paused, Ordering::Relaxed);
+    let _ = pause.0.set_checked(paused);
+    let _ = app.emit("state", ());
+}
+
+/// The changes of one watch, newest first. Opening them marks the watch as seen.
+#[tauri::command]
+fn history(shared: State<App>, id: String) -> Vec<Event> {
+    if let Some(s) = shared.status.lock().unwrap().get_mut(&id) {
+        s.unseen = false;
+    }
+    store::read_events(&shared.folder().join(&id), 2000)
+}
+
+/// A saved picture as a data URL. `path` is "<watch id>/<file>" inside the captures folder.
+#[tauri::command]
+fn picture(shared: State<App>, path: String) -> Result<String, String> {
+    let mut parts = path.split('/');
+    let (Some(dir), Some(file), None) = (parts.next(), parts.next(), parts.next()) else {
+        return Err("Bad path".into());
+    };
+    let ok = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.') && !s.contains("..");
+    if !ok(dir) || !ok(file) || !file.ends_with(".png") {
+        return Err("Bad path".into());
+    }
+    let bytes = std::fs::read(shared.folder().join(dir).join(file)).map_err(|e| e.to_string())?;
+    Ok(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+}
+
+#[tauri::command]
+fn save_settings(app: AppHandle, shared: State<App>, settings: Settings) -> Result<(), String> {
+    let auto = app.autolaunch();
+    if settings.autostart { auto.enable() } else { auto.disable() }.map_err(|e| e.to_string()).or_else(|e| if settings.autostart { Err(e) } else { Ok(()) })?;
+    {
+        let mut cfg = shared.config.lock().unwrap();
+        let folder = cfg.settings.folder.clone();
+        cfg.settings = settings;
+        cfg.settings.folder = folder; // the folder only changes through choose_folder
+        cfg.settings.keep_days = cfg.settings.keep_days.clamp(1, 365);
+    }
+    shared.save()?;
+    let _ = app.emit("state", ());
+    Ok(())
+}
+
+/// Lets the user pick where new pictures go. Pictures already saved stay where they are.
+#[tauri::command(async)]
+fn choose_folder(app: AppHandle, shared: State<App>) -> Result<Option<String>, String> {
+    let Some(picked) = app.dialog().file().set_title("Folder for Region Watch pictures").blocking_pick_folder() else {
+        return Ok(None);
+    };
+    let path = picked.into_path().map_err(|e| e.to_string())?;
+    let folder = path.to_string_lossy().to_string();
+    {
+        let mut cfg = shared.config.lock().unwrap();
+        cfg.settings.folder = folder.clone();
+        let ids: Vec<String> = cfg.watches.iter().map(|w| w.id.clone()).collect();
+        shared.resets.lock().unwrap().extend(ids);
+    }
+    shared.save()?;
+    let _ = app.emit("state", ());
+    Ok(Some(folder))
+}
+
+#[tauri::command]
+fn open_folder(app: AppHandle, shared: State<App>, id: Option<String>) -> Result<(), String> {
+    let mut dir = shared.folder();
+    if let Some(id) = id.filter(|i| i.chars().all(|c| c.is_ascii_alphanumeric())) {
+        dir = dir.join(id);
+    }
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    app.opener().open_path(dir.to_string_lossy(), None::<&str>).map_err(|e| e.to_string())
+}
+
+/// Asks macOS for the Screen Recording permission. The system asks only once, so when
+/// the answer is still no this opens the page of System Settings where it is switched on.
+#[tauri::command]
+fn request_screen_access(app: AppHandle) -> bool {
+    let allowed = access::ask();
+    #[cfg(target_os = "macos")]
+    if !allowed {
+        let _ = app.opener().open_url(access::SETTINGS_URL, None::<&str>);
+    }
+    let _ = app.emit("state", ());
+    allowed
+}
+
+// ---------- picking a region ----------
+
+fn close_pickers(app: &AppHandle) {
+    for (label, w) in app.webview_windows() {
+        if label.starts_with("picker-") {
+            let _ = w.destroy();
+        }
+    }
+}
+
+fn show_main(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
+/// Hides the main window and puts one dim sheet over every monitor to drag a rectangle on.
+#[tauri::command]
+async fn start_picker(app: AppHandle) -> Result<(), String> {
+    if !access::allowed() {
+        access::ask(); // the first time, this is where macOS puts its question
+        let _ = app.emit("state", ());
+        return Err(access::DENIED.into());
+    }
+    close_pickers(&app);
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.hide();
+    }
+    let monitors = app.available_monitors().map_err(|e| e.to_string())?;
+    for (i, m) in monitors.iter().enumerate() {
+        let built = WebviewWindowBuilder::new(&app, format!("picker-{i}"), WebviewUrl::App("picker.html".into()))
+            .title("Pick a part of the screen")
+            .decorations(false)
+            .transparent(true)
+            .shadow(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .resizable(false)
+            .visible(false);
+        // On macOS the first click on a window that is not in front only brings it forward.
+        #[cfg(target_os = "macos")]
+        let built = built.accept_first_mouse(true);
+        let built = built.build();
+        let w = match built {
+            Ok(w) => w,
+            Err(e) => {
+                close_pickers(&app);
+                show_main(&app);
+                return Err(e.to_string());
+            }
+        };
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = w.set_position(PhysicalPosition::new(m.position().x, m.position().y));
+            let _ = w.set_size(PhysicalSize::new(m.size().width, m.size().height));
+        }
+        // macOS places windows in points, and each monitor has its own scale: go back to
+        // the monitor's points, so a Retina screen beside a plain one still gets its sheet.
+        #[cfg(target_os = "macos")]
+        {
+            let _ = w.set_position(m.position().to_logical::<f64>(m.scale_factor()));
+            let _ = w.set_size(m.size().to_logical::<f64>(m.scale_factor()));
+        }
+        let _ = w.show();
+        if i == 0 {
+            let _ = w.set_focus();
+        }
+    }
+    Ok(())
+}
+
+/// `x, y, w, h` are physical pixels inside the sheet the user dragged on.
+#[tauri::command]
+async fn picker_done(app: AppHandle, window: WebviewWindow, x: i32, y: i32, w: u32, h: u32) -> Result<(), String> {
+    let origin = window.outer_position().map_err(|e| e.to_string())?;
+    #[cfg(not(target_os = "macos"))]
+    let rect = Rect { x: origin.x + x, y: origin.y + y, w, h };
+    // macOS: a region is kept in points (see `Rect`), so take the sheet's scale back out.
+    #[cfg(target_os = "macos")]
+    let rect = {
+        let scale = window.scale_factor().map_err(|e| e.to_string())?;
+        let origin = origin.to_logical::<f64>(scale);
+        Rect { x: (origin.x + x as f64 / scale).round() as i32, y: (origin.y + y as f64 / scale).round() as i32, w: (w as f64 / scale).round() as u32, h: (h as f64 / scale).round() as u32 }
+    };
+    close_pickers(&app);
+    // Give the sheets a moment to leave the screen, so the preview shows what was under them.
+    tokio_sleep(Duration::from_millis(250)).await;
+    let preview = compare::capture(rect).ok().and_then(|img| data_url(&img));
+    show_main(&app);
+    let _ = app.emit_to("main", "picked", json!({ "x": rect.x, "y": rect.y, "w": rect.w, "h": rect.h, "preview": preview }));
+    Ok(())
+}
+
+#[tauri::command]
+async fn picker_cancel(app: AppHandle) {
+    close_pickers(&app);
+    show_main(&app);
+    let _ = app.emit_to("main", "picked", serde_json::Value::Null);
+}
+
+/// The app icon as a menu bar picture for macOS: only the amber mark is kept, as a shape
+/// the system paints black or white to fit the menu bar ("template image").
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn template_icon(icon: &tauri::image::Image<'_>) -> tauri::image::Image<'static> {
+    let mut rgba = icon.rgba().to_vec();
+    for p in rgba.chunks_exact_mut(4) {
+        // Amber has much more red than blue; the dark tile behind it has not.
+        let amber = (p[0] as i32 - p[2] as i32).clamp(0, 160) * 255 / 160;
+        let alpha = (amber * p[3] as i32 / 255) as u8;
+        p.copy_from_slice(&[0, 0, 0, alpha]);
+    }
+    tauri::image::Image::new_owned(rgba, icon.width(), icon.height())
+}
+
+async fn tokio_sleep(d: Duration) {
+    let _ = tauri::async_runtime::spawn_blocking(move || std::thread::sleep(d)).await;
+}
+
+// ---------- start ----------
+
+fn main() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
+        .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .invoke_handler(tauri::generate_handler![
+            get_state,
+            save_watch,
+            delete_watch,
+            set_enabled,
+            set_paused_all,
+            history,
+            picture,
+            save_settings,
+            choose_folder,
+            open_folder,
+            request_screen_access,
+            start_picker,
+            picker_done,
+            picker_cancel
+        ])
+        .setup(|app| {
+            let handle = app.handle().clone();
+            // REGION_WATCH_DATA keeps the settings and pictures of a test run away from the real ones.
+            let (config_file, default_folder) = match std::env::var_os("REGION_WATCH_DATA").map(PathBuf::from) {
+                Some(dir) => (dir.join("config.json"), dir.join("pictures")),
+                None => (app.path().app_config_dir()?.join("config.json"), app.path().picture_dir().unwrap_or(app.path().app_data_dir()?).join("Region Watch")),
+            };
+            let config = store::load_config(&config_file, &default_folder.to_string_lossy());
+            let shared: App = Arc::new(Shared {
+                config_file,
+                config: Mutex::new(config),
+                status: Mutex::new(HashMap::new()),
+                resets: Mutex::new(HashSet::new()),
+                paused_all: AtomicBool::new(false),
+            });
+            app.manage(shared.clone());
+
+            let open = MenuItemBuilder::with_id("open", "Open Region Watch").build(app)?;
+            let pause = CheckMenuItemBuilder::with_id("pause", "Pause all watches").build(app)?;
+            let quit = MenuItemBuilder::with_id("quit", "Quit").build(app)?;
+            let menu = MenuBuilder::new(app).item(&open).item(&pause).separator().item(&quit).build()?;
+            app.manage(PauseItem(pause.clone()));
+            let for_menu = shared.clone();
+            let icon = app.default_window_icon().expect("the app has an icon").clone();
+            // Windows: left click opens the window, right click the menu. macOS: a menu bar
+            // icon opens its menu on any click, and is a plain shape, not a coloured picture.
+            #[cfg(not(target_os = "macos"))]
+            let tray = TrayIconBuilder::with_id("tray").icon(icon).show_menu_on_left_click(false);
+            #[cfg(target_os = "macos")]
+            let tray = TrayIconBuilder::with_id("tray").icon_templated(template_icon(&icon)).show_menu_on_left_click(true);
+            tray
+                .tooltip("Region Watch")
+                .menu(&menu)
+                .on_menu_event(move |app, event| match event.id().as_ref() {
+                    "open" => show_main(app),
+                    "pause" => {
+                        let paused = pause.is_checked().unwrap_or(false);
+                        for_menu.paused_all.store(paused, Ordering::Relaxed);
+                        let _ = app.emit("state", ());
+                    }
+                    "quit" => app.exit(0),
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if cfg!(target_os = "macos") {
+                        return;
+                    }
+                    if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+                        show_main(tray.app_handle());
+                    }
+                })
+                .build(app)?;
+
+            if !std::env::args().any(|a| a == "--hidden") {
+                show_main(&handle);
+            }
+            std::thread::spawn(move || engine(handle, shared));
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() != "main" {
+                return;
+            }
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let shared = window.state::<App>();
+                if shared.config.lock().unwrap().settings.keep_in_tray {
+                    api.prevent_close();
+                    let _ = window.hide();
+                } else {
+                    window.app_handle().exit(0);
+                }
+            }
+        })
+        .build(tauri::generate_context!())
+        .expect("Region Watch could not start")
+        .run(|_app, _event| {
+            // macOS: the window was closed to the menu bar and the Dock icon is clicked.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { has_visible_windows: false, .. } = _event {
+                show_main(_app);
+            }
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn template_icon_keeps_only_the_amber_mark() {
+        // one amber pixel, one pixel of the dark tile, one see-through pixel
+        let icon = tauri::image::Image::new_owned(vec![0xF2, 0xA9, 0x3B, 255, 0x1B, 0x1E, 0x23, 255, 0, 0, 0, 0], 3, 1);
+        assert_eq!(template_icon(&icon).rgba(), &[0, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0]);
+    }
+}

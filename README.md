@@ -1,0 +1,73 @@
+# Region Watch
+
+A small desktop app that watches parts of the screen and tells you when they change.
+It is not a screen recorder: it keeps one picture from before and one from after each change.
+
+Built with Tauri 2 and Rust. It runs on Windows and is written to run on macOS too (see [macOS](#macos): that side is type-checked but has not been run on a Mac yet). Linux uses the same code and is not tested.
+
+## Layout
+
+- `src-tauri/src/compare.rs`: captures a region and measures how much of it changed.
+- `src-tauri/src/access.rs`: the macOS Screen Recording permission (always allowed on Windows).
+- `src-tauri/src/store.rs`: the settings file, the per-watch change log and the clean-up of old changes.
+- `src-tauri/src/main.rs`: the watching loop, the tray, the region picker and the commands the window calls.
+- `ui/`: the window (plain HTML, CSS and JavaScript, no build step) and the picker sheet.
+- `src-tauri/tauri.conf.json`: settings for every system. `src-tauri/tauri.macos.conf.json` is laid over it on a Mac (bundle kinds, lowest macOS, signing) and `src-tauri/Info.plist` is merged into the app's own.
+
+## Commands
+
+```
+npm install
+npm run tauri dev       # run from source
+npm run build:debug     # src-tauri/target/debug/region-watch(.exe)
+npm run build           # release build under src-tauri/target/release/bundle: installer on Windows, .app and .dmg on macOS
+cd src-tauri && cargo test
+cd src-tauri && cargo test -- --ignored --nocapture   # also captures the real screen
+```
+
+Set `REGION_WATCH_DATA` to a folder to keep a test run's settings and pictures away from the real ones.
+
+## Where things are kept
+
+- Settings: the system's app-config folder for `games.snib.regionwatch`, file `config.json`.
+- Pictures: `Pictures/Region Watch/<watch id>/` with `log.jsonl`, by default. Changes older than the keep time are removed.
+
+## macOS
+
+Needs macOS 12.3 or newer, the Xcode Command Line Tools (`xcode-select --install`), Rust (`rustup`) and Node.js.
+
+```
+npm install
+npm run tauri dev       # run from source
+npm run tauri build     # src-tauri/target/release/bundle/macos/Region Watch.app and bundle/dmg/*.dmg
+cd src-tauri && cargo test
+cd src-tauri && cargo test -- --ignored --nocapture   # captures the real screen: needs the permission below
+```
+
+One Mac builds for its own chip. For one app that runs on both Apple Silicon and Intel: `rustup target add aarch64-apple-darwin x86_64-apple-darwin`, then `npm run tauri build -- --target universal-apple-darwin`.
+
+### The Screen Recording permission
+
+macOS lets an app see other apps' windows only after the user allows it. Without that a capture does not fail, it shows just the wallpaper, so Region Watch checks first:
+
+1. The first time you press **New watch**, macOS asks. Choose to open System Settings.
+2. In **Privacy & Security → Screen Recording**, switch on **Region Watch**.
+3. Quit Region Watch (menu bar icon → Quit) and open it again. macOS only tells a running app about the change after a restart.
+
+While the permission is missing, the Watches page shows a red banner with an **Open settings** button and each watch reads "Problem" with the same text. macOS asks only once: after that the button is the way back to the right page.
+
+With `npm run tauri dev` the app runs inside your terminal, so macOS asks for (and lists) the terminal app, not Region Watch. A rebuilt, unsigned app counts as a new app and may be asked again.
+
+### What is different on a Mac
+
+- A region is kept in points, not pixels, because that is how macOS places windows. On a Retina screen the saved pictures are twice as wide and high as the region's numbers. A `config.json` copied between Windows and a Mac keeps its watches but their regions must be picked again.
+- The icon lives in the menu bar and opens its menu on a click. Clicking the Dock icon brings the window back after it was closed to the menu bar.
+- The picker sheet sits under the menu bar and the Dock, and does not show over an app in full screen, so those cannot be picked.
+- The see-through picker sheet needs Tauri's `macOSPrivateApi`. That is fine for an app you hand out yourself; the Mac App Store does not accept it.
+- "Start when I sign in" adds a launch agent in `~/Library/LaunchAgents`.
+- Notifications: macOS asks once whether Region Watch may show them. In `tauri dev` they come from the terminal.
+- Signing: `tauri.macos.conf.json` signs the app ad hoc (`"signingIdentity": "-"`), which is enough to run it on the Mac that built it. To give it to other people it must be signed with a Developer ID certificate and notarized, or macOS blocks it on first open. Put the identity in the `APPLE_SIGNING_IDENTITY` environment variable for that build, never in a file here.
+
+### Checking the Mac code from Windows
+
+Two of the Mac crates compile Objective-C, so `cargo check --target aarch64-apple-darwin` on Windows stops at "failed to find tool cc". With a stand-in for the C compiler and `ar` (a program that only creates the empty file it is asked for, given through `CC_aarch64_apple_darwin` and `AR_aarch64_apple_darwin`), the check runs through and proves that the Rust code for macOS has no type errors. It links nothing and runs nothing: the real build has to happen on a Mac.

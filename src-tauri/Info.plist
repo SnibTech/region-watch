@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Merged into the app's Info.plist by Tauri. macOS shows these when the pictures
+	     folder is moved into one of the folders it guards. Screen Recording itself has
+	     no usage string: macOS writes that question on its own. -->
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Region Watch saves the before and after pictures of each change in the folder you chose.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Region Watch saves the before and after pictures of each change in the folder you chose.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Region Watch saves the before and after pictures of each change in the folder you chose.</string>
+</dict>
+</plist>
