@@ -135,10 +135,47 @@ pub fn status() -> State {
     }
 }
 
-/// Where `tailscale serve` sends our HTTPS port now, read from `tailscale serve status --json`.
-pub fn parse_served(json: &str, host: &str) -> Option<String> {
-    let v = serde_json::from_str::<serde_json::Value>(json).ok()?;
-    v["Web"][format!("{host}:{HTTPS_PORT}")]["Handlers"]["/"]["Proxy"].as_str().map(str::to_string)
+/// What is on our HTTPS port now, read from `tailscale serve status --json`.
+#[derive(Debug, PartialEq)]
+pub enum Served {
+    /// Nothing at all.
+    Free,
+    /// One thing only: everything on the port goes to this address. Ours looks like this.
+    Proxy(String),
+    /// Anything else: a text or a folder, another path beside or in place of "/", a plain
+    /// TCP forward, something served for as long as a command runs. Never ours to touch.
+    Other,
+}
+
+pub fn parse_served(json: &str, host: &str) -> Served {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else { return Served::Other };
+    let port = HTTPS_PORT.to_string();
+    let ends = format!(":{port}");
+    // what a `tailscale serve` without --bg holds while it runs is kept apart, one per session
+    let parts = std::iter::once(&v).chain(v["Foreground"].as_object().into_iter().flat_map(|sessions| sessions.values()));
+    let (mut tcp, mut web, mut background) = (Vec::new(), Vec::new(), 0);
+    for (n, part) in parts.enumerate() {
+        tcp.extend(part["TCP"].as_object().and_then(|t| t.get(&port)));
+        web.extend(part["Web"].as_object().into_iter().flatten().filter(|(name, _)| name.ends_with(&ends)));
+        if n == 0 {
+            background = tcp.len() + web.len();
+        }
+    }
+    if tcp.is_empty() && web.is_empty() {
+        return Served::Free;
+    }
+    // ours is set with --bg; what a running command holds is that command's
+    if tcp.len() + web.len() != background {
+        return Served::Other;
+    }
+    // ours: the port given to the web server, this computer's name on it, and "/" sent on
+    let forwards = tcp.iter().any(|t| t.get("TCPForward").is_some_and(|f| !f.is_null() && f.as_str() != Some("")));
+    let [(name, site)] = web.as_slice() else { return Served::Other };
+    let handlers = site["Handlers"].as_object();
+    match handlers.and_then(|h| h.get("/")).and_then(|h| h["Proxy"].as_str()) {
+        Some(to) if !forwards && tcp.len() <= 1 && **name == format!("{host}{ends}") && handlers.is_some_and(|h| h.len() == 1) && !to.is_empty() => Served::Proxy(to.to_string()),
+        _ => Served::Other,
+    }
 }
 
 /// Where Tailscale sends the requests: this computer only, under a path nobody else knows.
@@ -159,12 +196,18 @@ enum Plan {
     LeaveAlone,
 }
 
-fn plan(now: Option<&str>, port: u16, secret: &str) -> Plan {
+fn plan(now: &Served, port: u16, secret: &str) -> Plan {
     match now {
-        Some(t) if t == target(port, secret) => Plan::Keep,
-        Some(t) if t != old_target(port) => Plan::LeaveAlone,
-        _ => Plan::Map,
+        Served::Proxy(t) if *t == target(port, secret) => Plan::Keep,
+        Served::Proxy(t) if *t == old_target(port) => Plan::Map,
+        Served::Free => Plan::Map,
+        _ => Plan::LeaveAlone,
     }
+}
+
+/// Whether what is on the port is this app's own entry, which it may take off again.
+fn ours(now: &Served, port: u16, secret: &str) -> bool {
+    matches!(now, Served::Proxy(t) if *t == target(port, secret) || *t == old_target(port))
 }
 
 /// Puts the page that listens on `port` of this computer on the tailnet, and gives back
@@ -172,7 +215,7 @@ fn plan(now: Option<&str>, port: u16, secret: &str) -> Plan {
 /// also when Tailscale would not say what is served: mapping blind could replace it.
 pub fn serve(net: &Tailnet, port: u16, secret: &str) -> Result<String, String> {
     let served = run(&["serve", "status", "--json"], Duration::from_secs(8)).map_err(|why| format!("Tailscale did not say what it serves now, so nothing was changed: {}", why.lines().next().unwrap_or_default()))?;
-    match plan(parse_served(&served, &net.host).as_deref(), port, secret) {
+    match plan(&parse_served(&served, &net.host), port, secret) {
         Plan::Keep => {}
         Plan::LeaveAlone => return Err(format!("Tailscale already serves something else on port {HTTPS_PORT} of this computer. Region Watch left it alone.")),
         Plan::Map => {
@@ -184,8 +227,8 @@ pub fn serve(net: &Tailnet, port: u16, secret: &str) -> Result<String, String> {
 
 /// Takes the page off the tailnet again, if it is ours that is served there.
 pub fn unserve(net: &Tailnet, port: u16, secret: &str) {
-    let now = run(&["serve", "status", "--json"], Duration::from_secs(8)).ok().and_then(|j| parse_served(&j, &net.host));
-    if now.is_some_and(|t| t == target(port, secret) || t == old_target(port)) {
+    let now = run(&["serve", "status", "--json"], Duration::from_secs(8)).map(|j| parse_served(&j, &net.host));
+    if now.is_ok_and(|now| ours(&now, port, secret)) {
         let _ = run(&["serve", &format!("--https={HTTPS_PORT}"), "off"], Duration::from_secs(20));
     }
 }
@@ -196,11 +239,45 @@ mod tests {
 
     #[test]
     fn the_port_is_only_mapped_when_it_is_free_or_ours() {
-        assert_eq!(plan(None, 8766, "abc"), Plan::Map);
-        assert_eq!(plan(Some("http://127.0.0.1:8766/abc"), 8766, "abc"), Plan::Keep);
-        assert_eq!(plan(Some("http://127.0.0.1:8766"), 8766, "abc"), Plan::Map, "the mapping of an older version is replaced");
-        assert_eq!(plan(Some("http://127.0.0.1:3000"), 8766, "abc"), Plan::LeaveAlone);
-        assert_eq!(plan(Some("http://127.0.0.1:8766/other"), 8766, "abc"), Plan::LeaveAlone);
+        let to = |t: &str| Served::Proxy(t.into());
+        assert_eq!(plan(&Served::Free, 8766, "abc"), Plan::Map);
+        assert_eq!(plan(&to("http://127.0.0.1:8766/abc"), 8766, "abc"), Plan::Keep);
+        assert_eq!(plan(&to("http://127.0.0.1:8766"), 8766, "abc"), Plan::Map, "the mapping of an older version is replaced");
+        assert_eq!(plan(&to("http://127.0.0.1:3000"), 8766, "abc"), Plan::LeaveAlone);
+        assert_eq!(plan(&to("http://127.0.0.1:8766/other"), 8766, "abc"), Plan::LeaveAlone);
+        assert_eq!(plan(&Served::Other, 8766, "abc"), Plan::LeaveAlone);
+        assert!(ours(&to("http://127.0.0.1:8766/abc"), 8766, "abc") && ours(&to("http://127.0.0.1:8766"), 8766, "abc"));
+        assert!(!ours(&to("http://127.0.0.1:3000"), 8766, "abc") && !ours(&Served::Other, 8766, "abc") && !ours(&Served::Free, 8766, "abc"));
+    }
+
+    /// Whatever is on the port that is not one address for everything is somebody's, and is
+    /// left alone when the page is switched on and when it is switched off.
+    #[test]
+    fn anything_else_on_the_port_counts_as_taken() {
+        let host = "pc.example.ts.net";
+        let read = |json: &str| parse_served(json, host);
+        assert_eq!(read("{}"), Served::Free);
+        assert_eq!(read(r#"{"TCP":{"443":{"HTTPS":true}},"Web":{"pc.example.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:3000"}}}}}"#), Served::Free, "another port is not ours to mind");
+        let mine = r#"{"TCP":{"8443":{"HTTPS":true}},"Web":{"pc.example.ts.net:8443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8766/abc"}}}}}"#;
+        assert_eq!(read(mine), Served::Proxy("http://127.0.0.1:8766/abc".into()));
+        for (what, json) in [
+            ("a text", r#"{"TCP":{"8443":{"HTTPS":true}},"Web":{"pc.example.ts.net:8443":{"Handlers":{"/":{"Text":"hello"}}}}}"#),
+            ("a folder", r#"{"TCP":{"8443":{"HTTPS":true}},"Web":{"pc.example.ts.net:8443":{"Handlers":{"/":{"Path":"/srv/www"}}}}}"#),
+            ("another path only", r#"{"TCP":{"8443":{"HTTPS":true}},"Web":{"pc.example.ts.net:8443":{"Handlers":{"/app":{"Proxy":"http://127.0.0.1:3000"}}}}}"#),
+            ("a second path beside ours", r#"{"TCP":{"8443":{"HTTPS":true}},"Web":{"pc.example.ts.net:8443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8766/abc"},"/docs":{"Path":"/srv/docs"}}}}}"#),
+            ("a plain forward", r#"{"TCP":{"8443":{"TCPForward":"127.0.0.1:5432"}}}"#),
+            ("a forward that ends TLS", r#"{"TCP":{"8443":{"TCPForward":"127.0.0.1:5432","TerminateTLS":"pc.example.ts.net"}}}"#),
+            ("the port with nothing on it yet", r#"{"TCP":{"8443":{"HTTPS":true}}}"#),
+            ("another name on the port", r#"{"TCP":{"8443":{"HTTPS":true}},"Web":{"other.example.ts.net:8443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8766/abc"}}}}}"#),
+            ("served while a command runs", r#"{"Foreground":{"s1":{"TCP":{"8443":{"HTTPS":true}},"Web":{"pc.example.ts.net:8443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8766/abc"}}}}}}}"#),
+            ("ours and a running command's", r#"{"TCP":{"8443":{"HTTPS":true}},"Web":{"pc.example.ts.net:8443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8766/abc"}}}},"Foreground":{"s1":{"TCP":{"8443":{"HTTPS":true}},"Web":{"pc.example.ts.net:8443":{"Handlers":{"/x":{"Text":"x"}}}}}}}"#),
+            ("an answer that cannot be read", "not json"),
+        ] {
+            let now = read(json);
+            assert_eq!(now, Served::Other, "{what}");
+            assert_eq!(plan(&now, 8766, "abc"), Plan::LeaveAlone, "{what}: not mapped over");
+            assert!(!ours(&now, 8766, "abc"), "{what}: not taken off");
+        }
     }
 
     const RUNNING: &str = r#"{"BackendState":"Running","Self":{"DNSName":"pc.example.ts.net.","UserID":42},"User":{"42":{"LoginName":"someone@example.com"}},"CertDomains":["pc.example.ts.net"]}"#;
@@ -265,16 +342,16 @@ Use 'sudo tailscale serve --bg 8765' or 'tailscale up --operator=$USER' to not r
         println!("tailscale: {} {}", state.describe().0, state.describe().1);
         if let State::Ready(net) = state {
             println!("  name ends in .ts.net: {}, signed-in person known: {}", net.host.ends_with(".ts.net"), net.login.is_some());
-            let served = run(&["serve", "status", "--json"], Duration::from_secs(8)).ok().and_then(|j| parse_served(&j, &net.host));
-            println!("  port {HTTPS_PORT} served already: {}", served.is_some());
+            let served = run(&["serve", "status", "--json"], Duration::from_secs(8)).map(|j| parse_served(&j, &net.host));
+            println!("  port {HTTPS_PORT}: {}", match served { Ok(Served::Free) => "free", Ok(Served::Proxy(_)) => "sent on to one address", Ok(Served::Other) => "taken by something else", Err(_) => "not told" });
         }
     }
 
     #[test]
     fn served_reads_only_our_port() {
         let json = r#"{"Web":{"pc.example.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8765"}}},"pc.example.ts.net:8443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8766"}}}}}"#;
-        assert_eq!(parse_served(json, "pc.example.ts.net"), Some("http://127.0.0.1:8766".into()));
-        assert_eq!(parse_served(r#"{"Web":{"pc.example.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8765"}}}}}"#, "pc.example.ts.net"), None);
-        assert_eq!(parse_served("{}", "pc.example.ts.net"), None);
+        assert_eq!(parse_served(json, "pc.example.ts.net"), Served::Proxy("http://127.0.0.1:8766".into()));
+        assert_eq!(parse_served(r#"{"Web":{"pc.example.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8765"}}}}}"#, "pc.example.ts.net"), Served::Free);
+        assert_eq!(parse_served("{}", "pc.example.ts.net"), Served::Free);
     }
 }
