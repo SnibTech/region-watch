@@ -32,6 +32,13 @@ qrcode = { version = "0.15.0", default-features = false, features = ["svg"] }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# Wayland: the screen comes through the desktop's screen sharing (portal and PipeWire).
+[target.'cfg(target_os = "linux")'.dependencies]
+ashpd = { version = "0.14", default-features = false, features = ["async-io", "screencast"] }
+pipewire = "0.10"
+pollster = "1"
+futures-util = { version = "0.3", default-features = false }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects"] }
 

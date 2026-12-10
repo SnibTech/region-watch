@@ -3,6 +3,8 @@
 mod access;
 mod compare;
 mod net;
+#[cfg(target_os = "linux")]
+mod wayland;
 mod proc;
 mod push;
 mod store;
@@ -164,6 +166,11 @@ fn engine(app: AppHandle, shared: App) {
         alerts.retain(|id, _| cfg.watches.iter().any(|w| &w.id == id));
         let paused = shared.paused_all.load(Ordering::Relaxed);
         local.retain(|id, _| !paused && cfg.watches.iter().any(|w| &w.id == id && w.enabled));
+        // Wayland: the screen share stays open only while a watch of a part of the screen runs.
+        #[cfg(target_os = "linux")]
+        if wayland::active() {
+            wayland::wanted(!paused && cfg.watches.iter().any(|w| w.enabled && w.window.is_none()));
+        }
         if paused {
             continue;
         }
@@ -388,6 +395,7 @@ fn get_state(app: AppHandle, shared: State<App>) -> serde_json::Value {
         "pausedAll": shared.paused_all.load(Ordering::Relaxed),
         "platform": std::env::consts::OS,
         "screenAccess": access::allowed(),
+        "sharing": sharing(),
         "version": app.package_info().version.to_string(),
         "update": app.state::<update::Found>().version(),
         "notice": shared.notice.held().clone(),
@@ -623,6 +631,24 @@ fn choose_folder(app: AppHandle, shared: State<App>) -> Result<Option<String>, S
     Ok(Some(folder))
 }
 
+/// Linux on Wayland: where the desktop's screen share stands ("off", "asking", "on",
+/// "stopped"). Null everywhere else, where the screen is read directly.
+fn sharing() -> Option<&'static str> {
+    #[cfg(target_os = "linux")]
+    if wayland::active() {
+        return Some(wayland::status());
+    }
+    None
+}
+
+/// The user wants the desktop to be asked for the screen again, after stopping or refusing.
+#[tauri::command]
+fn share_again(app: AppHandle) {
+    #[cfg(target_os = "linux")]
+    wayland::ask_again();
+    let _ = app.emit("state", ());
+}
+
 /// The project page, opened in the browser. The address is fixed here, never taken from the window.
 #[tauri::command]
 fn open_site(app: AppHandle) -> Result<(), String> {
@@ -666,6 +692,10 @@ fn shrink(img: &RgbaImage, max: u32) -> RgbaImage {
 /// The open windows a watch can follow, front to back, each with a small picture.
 #[tauri::command(async)]
 fn list_windows(app: AppHandle) -> Result<Vec<serde_json::Value>, String> {
+    #[cfg(target_os = "linux")]
+    if wayland::active() {
+        return Err(wayland::WINDOWS.into());
+    }
     if !access::allowed() {
         access::ask();
         let _ = app.emit("state", ());
@@ -712,7 +742,16 @@ async fn start_picker(app: AppHandle) -> Result<(), String> {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.hide();
     }
-    let monitors = app.available_monitors().map_err(|e| e.to_string())?;
+    let mut monitors = app.available_monitors().map_err(|e| e.to_string())?;
+    // Wayland does not let a program place its windows: one sheet, which the desktop makes
+    // full screen on the screen in use.
+    #[cfg(target_os = "linux")]
+    let wayland = wayland::active();
+    #[cfg(not(target_os = "linux"))]
+    let wayland = false;
+    if wayland {
+        monitors.truncate(1);
+    }
     for (i, m) in monitors.iter().enumerate() {
         let built = WebviewWindowBuilder::new(&app, format!("picker-{i}"), WebviewUrl::App("picker.html".into()))
             .title("Pick a part of the screen")
@@ -722,6 +761,7 @@ async fn start_picker(app: AppHandle) -> Result<(), String> {
             .always_on_top(true)
             .skip_taskbar(true)
             .resizable(false)
+            .fullscreen(wayland)
             .visible(false);
         // On macOS the first click on a window that is not in front only brings it forward.
         #[cfg(target_os = "macos")]
@@ -736,7 +776,7 @@ async fn start_picker(app: AppHandle) -> Result<(), String> {
             }
         };
         #[cfg(not(target_os = "macos"))]
-        {
+        if !wayland {
             let _ = w.set_position(PhysicalPosition::new(m.position().x, m.position().y));
             let _ = w.set_size(PhysicalSize::new(m.size().width, m.size().height));
         }
@@ -761,6 +801,16 @@ async fn picker_done(app: AppHandle, window: WebviewWindow, x: i32, y: i32, w: u
     let origin = window.outer_position().map_err(|e| e.to_string())?;
     #[cfg(not(target_os = "macos"))]
     let rect = Rect { x: origin.x + x, y: origin.y + y, w, h };
+    // Wayland: a region is kept in the desktop's units, and the sheet fills the screen it is
+    // on, so its place is that screen's.
+    #[cfg(target_os = "linux")]
+    let rect = if wayland::active() {
+        let scale = window.scale_factor().map_err(|e| e.to_string())?;
+        let screen = window.current_monitor().ok().flatten().map(|m| m.position().to_logical::<f64>(m.scale_factor())).unwrap_or(tauri::LogicalPosition::new(0.0, 0.0));
+        Rect { x: (screen.x + x as f64 / scale).round() as i32, y: (screen.y + y as f64 / scale).round() as i32, w: (w as f64 / scale).round() as u32, h: (h as f64 / scale).round() as u32 }
+    } else {
+        rect
+    };
     // macOS: a region is kept in points (see `Rect`), so take the sheet's scale back out.
     #[cfg(target_os = "macos")]
     let rect = {
@@ -830,7 +880,7 @@ fn main() {
             check_update,
             install_update,
             choose_folder,
-            open_folder, open_site,
+            open_folder, open_site, share_again,
             request_screen_access,
             list_windows,
             window_preview,
@@ -845,6 +895,10 @@ fn main() {
                 Some(dir) => (dir.join("config.json"), dir.join("pictures")),
                 None => (app.path().app_config_dir()?.join("config.json"), app.path().picture_dir().unwrap_or(app.path().app_data_dir()?).join("Region Watch")),
             };
+            #[cfg(target_os = "linux")]
+            if let Some(dir) = config_file.parent() {
+                wayland::init(dir);
+            }
             let (config, notice, can_save) = store::load_config(&config_file, &default_folder.to_string_lossy());
             let remote = config.settings.remote;
             let shared: App = Arc::new(Shared {

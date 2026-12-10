@@ -95,6 +95,13 @@ function statusOf(item) {
   return ['watching', 'Watching'];
 }
 
+// Linux on Wayland: the desktop's screen share was stopped or refused. Nothing is asked
+// again until the button is pressed.
+function sharingBanner() {
+  if (state.sharing !== 'stopped') return '';
+  return '<div class="banner bad"><span>The screen is not being shared with Region Watch, so nothing is watched. Regions are places on the screen you share.</span><button type="button" class="link push" data-do="share">Share the screen again</button></div>';
+}
+
 // Something that went wrong while starting, such as a settings file that could not be read.
 function noticeBanner() {
   if (!state.notice) return '';
@@ -122,7 +129,7 @@ async function installUpdate(b) {
 function renderWatches() {
   const el = $('#watches');
   if (!state.watches.length) {
-    el.innerHTML = `<h1>Watches</h1>${noticeBanner()}${updateBanner()}${accessBanner()}
+    el.innerHTML = `<h1>Watches</h1>${noticeBanner()}${updateBanner()}${accessBanner()}${sharingBanner()}
       <p class="empty"><b>Nothing is being watched yet</b>Pick a part of the screen and Region Watch tells you when it changes.</p>
       <div class="bottom"><button type="button" class="btn primary" data-do="new">+ New watch</button></div>`;
     return;
@@ -144,7 +151,7 @@ function renderWatches() {
   const recent = state.recent.map((e) => `<button type="button" class="row recent" data-do="history" data-id="${esc(e.watch)}" data-time="${e.time}">
       <span class="time muted">${shortTime(e.time)}</span><span>${esc(e.name)}</span><span class="pct">${pct(e.percent)}</span></button>`).join('');
   el.innerHTML = `<h1>Watches</h1>
-    ${noticeBanner()}${updateBanner()}${accessBanner()}${state.pausedAll ? '<div class="banner"><span>All watches are paused.</span><button type="button" class="link push" data-do="resume">Resume</button></div>' : ''}
+    ${noticeBanner()}${updateBanner()}${accessBanner()}${sharingBanner()}${state.pausedAll ? '<div class="banner"><span>All watches are paused.</span><button type="button" class="link push" data-do="resume">Resume</button></div>' : ''}
     <div class="list">${rows}</div>
     ${recent ? `<h2>Recent changes</h2><div class="list">${recent}</div>` : ''}
     <div class="bottom"><button type="button" class="btn primary" data-do="new">+ New watch</button></div>`;
@@ -170,6 +177,7 @@ $('#watches').addEventListener('click', (e) => {
   if (b.dataset.do === 'resume') call('set_paused_all', { paused: false });
   if (b.dataset.do === 'notice') call('dismiss_notice');
   if (b.dataset.do === 'access') call('request_screen_access');
+  if (b.dataset.do === 'share') call('share_again');
   if (b.dataset.do === 'update') installUpdate(b);
 });
 

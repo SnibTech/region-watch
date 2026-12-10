@@ -3,7 +3,8 @@
 use image::RgbaImage;
 
 /// A region of the whole desktop (all monitors), in the units the system places windows in:
-/// physical pixels on Windows, points on macOS. On a Retina screen one point is two pixels,
+/// physical pixels on Windows and on Linux with X11, points on macOS, and the desktop's own
+/// units on Linux with Wayland (the same as pixels unless the screen is scaled). On a Retina screen one point is two pixels,
 /// so the picture of a region there is twice as wide and high as the region's numbers.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rect {
@@ -43,6 +44,10 @@ pub fn diff(a: &RgbaImage, b: &RgbaImage, tolerance: u8) -> (f32, Option<[u32; 4
 /// over the monitor's edge is cut to the part on that monitor. The monitor's place and
 /// size come from the system in the same units as `Rect`, so nothing is converted here.
 pub fn capture(r: Rect) -> Result<RgbaImage, String> {
+    #[cfg(target_os = "linux")]
+    if crate::wayland::active() {
+        return crate::wayland::capture(r);
+    }
     let e = |e: xcap::XCapError| e.to_string();
     let cx = r.x + r.w as i32 / 2;
     let cy = r.y + r.h as i32 / 2;
@@ -132,6 +137,10 @@ pub fn match_window(open: &[(u32, String, String)], app: &str, title: &str) -> O
 /// `last` is the id it had the last time: while that window lives it is the one, even
 /// if its title has changed since.
 pub fn capture_window(app: &str, title: &str, area: Option<[f32; 4]>, last: &mut Option<u32>) -> Result<RgbaImage, Miss> {
+    #[cfg(target_os = "linux")]
+    if crate::wayland::active() {
+        return Err(Miss::Failed(crate::wayland::WINDOWS.into()));
+    }
     let all = xcap::Window::all().map_err(|e| Miss::Failed(e.to_string()))?;
     let mut found = last.and_then(|id| all.iter().find(|w| w.id().ok() == Some(id)));
     if found.is_none() {
