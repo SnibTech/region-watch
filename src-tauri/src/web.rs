@@ -431,6 +431,59 @@ mod tests {
         (code, answer.split_once("\r\n\r\n").map(|(_, body)| body.to_string()).unwrap_or_default())
     }
 
+    /// The app's state as far as the page needs it, with its settings in `dir`.
+    fn shared_in(dir: &Path, config: store::Config) -> Arc<Shared> {
+        Arc::new(Shared {
+            config_file: dir.join("config.json"),
+            config: std::sync::Mutex::new(config),
+            status: Default::default(),
+            resets: Default::default(),
+            covered: Default::default(),
+            paused_all: AtomicBool::new(false),
+            push: push::Push::new(dir.to_path_buf()),
+            web: Default::default(),
+            remote: Default::default(),
+            acting: Default::default(),
+            switching: Default::default(),
+            notice: Default::default(),
+            read_only: AtomicBool::new(false),
+            stale: AtomicBool::new(false),
+            page_deletes: Default::default(), cli: Default::default(),
+        })
+    }
+
+    /// For looking at the page in a browser without Tailscale: the real server with the real
+    /// page files over a folder of made-up watches and changes, until a file named `stop`
+    /// appears in that folder. Something in front has to add the login Tailscale would add.
+    ///   REGION_WATCH_PAGE_DATA=<empty folder> REGION_WATCH_PAGE_PORT=8795 cargo test serves_the_page_for_a_look -- --ignored
+    #[test]
+    #[ignore]
+    fn serves_the_page_for_a_look() {
+        let (Some(dir), Some(port)) = (std::env::var_os("REGION_WATCH_PAGE_DATA").map(PathBuf::from), std::env::var("REGION_WATCH_PAGE_PORT").ok().and_then(|p| p.parse::<u16>().ok())) else { return };
+        let pictures = dir.join("pictures");
+        let (mut config, _, _) = store::load_config(&dir.join("config.json"), &pictures.to_string_lossy());
+        let now = store::now_ms();
+        for (id, name, colour, minutes) in [("w1", "Build status", [40u8, 160, 90, 255], vec![4i64, 31, 58, 75, 1500]), ("w2", "Download window", [60, 90, 200, 255], vec![9, 44, 1560])] {
+            let folder = pictures.join(id);
+            std::fs::create_dir_all(&folder).unwrap();
+            let picture = |shade: u8| image::RgbaImage::from_pixel(120, 80, image::Rgba([colour[0].saturating_add(shade), colour[1], colour[2], 255]));
+            picture(0).save(folder.join("thumb.png")).unwrap();
+            config.watches.push(store::Watch { id: id.into(), name: name.into(), x: 0, y: 0, w: 120, h: 80, interval_ms: 2000, threshold: 1.5, ignore_faint: true, quiet_s: 30, notify: true, enabled: true, window: None, trigger: Default::default() });
+            for (n, min) in minutes.iter().enumerate() {
+                let t = now - min * 60_000;
+                picture(0).save(folder.join(format!("{t}_before.png"))).unwrap();
+                picture(60).save(folder.join(format!("{t}_after.png"))).unwrap();
+                store::append_event(&folder, &Event { time: t, watch: id.into(), name: name.into(), percent: 1.5 + 7.0 * n as f32, before: format!("{t}_before.png"), after: format!("{t}_after.png"), bbox: None, w: 120, h: 80, notified: true, quiet: false, skipped: None }).unwrap();
+            }
+        }
+        let secret = "0123456789abcdef0123456789abcdef";
+        let _web = Web::start_on(shared_in(&dir, config), Some("someone@example.com".into()), secret.into(), port).unwrap();
+        std::fs::write(dir.join("serving"), format!("http://127.0.0.1:{port}/{secret}")).unwrap();
+        while !dir.join("stop").exists() {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+    }
+
     #[test]
     fn the_page_answers_the_owner_and_nobody_else() {
         let dir = std::env::temp_dir().join(format!("region-watch-web-{}", store::now_ms()));
@@ -440,23 +493,7 @@ mod tests {
         std::fs::write(dir.join("secret.txt"), b"not a picture").unwrap();
         let (mut config, _, _) = store::load_config(&dir.join("config.json"), &pictures.to_string_lossy());
         config.watches.push(store::Watch { id: "w1".into(), name: "Build status".into(), x: 0, y: 0, w: 30, h: 20, interval_ms: 2000, threshold: 1.5, ignore_faint: true, quiet_s: 30, notify: true, enabled: true, window: None, trigger: crate::trigger::Trigger { actions: vec![crate::trigger::Action::web("https://hooks.example.com/SECRET?k=1", false), crate::trigger::Action::command("C:/tools/hidden-program.exe", &["hidden-argument"])], ..Default::default() } });
-        let shared = Arc::new(Shared {
-            config_file: dir.join("config.json"),
-            config: std::sync::Mutex::new(config),
-            status: Default::default(),
-            resets: Default::default(),
-            covered: Default::default(),
-            paused_all: AtomicBool::new(false),
-            push: push::Push::new(dir.clone()),
-            web: Default::default(),
-            remote: Default::default(),
-            acting: Default::default(),
-            switching: Default::default(),
-            notice: Default::default(),
-            read_only: AtomicBool::new(false),
-            stale: AtomicBool::new(false),
-            page_deletes: Default::default(), cli: Default::default(),
-        });
+        let shared = shared_in(&dir, config);
         let web = Web::start_on(shared.clone(), Some("someone@example.com".into()), "5ec2e7".into(), 0).unwrap();
         let port = web.server.server_addr().to_ip().unwrap().port();
         const OWNER: &str = "Tailscale-User-Login: someone@example.com\r\n";
