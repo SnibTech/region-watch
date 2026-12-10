@@ -97,7 +97,8 @@ function show(next) {
   }
   render();
   // Tab goes on from the top of a page that was just opened
-  if (state) $(`#${view} .head .icon`)?.focus({ preventScroll: true });
+  // (a page without a way back starts from its tab, so the keyboard is never left nowhere)
+  if (state) ($(`#${view} .head .icon`) || $('.tabs button[aria-current]'))?.focus({ preventScroll: true });
 }
 
 // A tooltip with the whole text only where the text does not fit.
@@ -435,8 +436,9 @@ function readForm() {
   draft.ignoreFaint = $('#f-faint').checked;
   if (!draft.window && $('#f-x')) {
     const was = [draft.x, draft.y, draft.w, draft.h].join();
-    const n = (id, least) => { const v = Math.round(Number($(id).value)); return Number.isFinite(v) ? Math.max(v, least) : least; };
-    Object.assign(draft, { x: n('#f-x', -100000), y: n('#f-y', -100000), w: n('#f-w', 8), h: n('#f-h', 8) });
+    // kept within what a watch can hold: a number too large is not sent on to be refused
+    const n = (id, least, most) => { const v = Math.round(Number($(id).value)); return Number.isFinite(v) ? Math.min(Math.max(v, least), most) : least; };
+    Object.assign(draft, { x: n('#f-x', -100000, 100000), y: n('#f-y', -100000, 100000), w: n('#f-w', 8, 65535), h: n('#f-h', 8, 65535) });
     if (was !== [draft.x, draft.y, draft.w, draft.h].join()) draft.moved = true;
   }
 }
