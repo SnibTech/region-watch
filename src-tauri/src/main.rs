@@ -207,6 +207,26 @@ fn own_window(app: &AppHandle) -> Option<Rect> {
     if !cfg!(windows) && !w.is_focused().unwrap_or(false) {
         return None;
     }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::RECT;
+        use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
+        let hwnd = w.hwnd().ok()?.0 as windows_sys::Win32::Foundation::HWND;
+        // A window on another virtual desktop is "cloaked": it is there, and covers nothing.
+        let mut cloaked = 0u32;
+        // SAFETY: the window is this app's own, and each buffer is as large as it is said to be
+        unsafe { DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED as u32, (&mut cloaked as *mut u32).cast(), 4) };
+        if cloaked != 0 {
+            return None;
+        }
+        // What shows of the window, without the unseen border it is resized by.
+        let mut seen = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        // SAFETY: as above
+        let found = unsafe { DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS as u32, (&mut seen as *mut RECT).cast(), std::mem::size_of::<RECT>() as u32) };
+        if found == 0 && seen.right > seen.left && seen.bottom > seen.top {
+            return Some(Rect { x: seen.left, y: seen.top, w: (seen.right - seen.left) as u32, h: (seen.bottom - seen.top) as u32 });
+        }
+    }
     let (at, size) = (w.outer_position().ok()?, w.outer_size().ok()?);
     if cfg!(target_os = "macos") {
         // a region is kept in points there (see `Rect`)
@@ -289,6 +309,13 @@ fn engine(app: AppHandle, shared: App) {
         alerts.retain(|id, _| cfg.watches.iter().any(|w| &w.id == id));
         let paused = shared.paused_all.load(Ordering::Relaxed);
         local.retain(|id, _| !paused && cfg.watches.iter().any(|w| &w.id == id && w.enabled));
+        // a watch that is not watching is not "covered": the note goes with the watching
+        for w in cfg.watches.iter().filter(|w| paused || !w.enabled) {
+            let noted = shared.status.held().get(&w.id).is_some_and(|s| s.error.as_deref() == Some(UNDER_OWN));
+            if noted {
+                set_status(&app, &shared, &w.id, None, false);
+            }
+        }
         // Wayland: the screen share stays open only while a watch of a part of the screen runs.
         #[cfg(target_os = "linux")]
         if wayland::active() {
@@ -308,7 +335,9 @@ fn engine(app: AppHandle, shared: App) {
             }
             continue;
         }
-        let covered = shared.covered.held().is_some_and(|until| Instant::now() < until);
+        // While the picker's sheets are up nothing is looked at, however long they stay; the
+        // timed cover is for the moments around them and for the outline.
+        let covered = PICKING.load(Ordering::SeqCst) || shared.covered.held().is_some_and(|until| Instant::now() < until);
         if own.1.elapsed() >= OWN_EVERY {
             own = (own_window(&app), Instant::now());
         }
@@ -1131,6 +1160,9 @@ fn outline_window(app: &AppHandle, label: String, place: Rect, unit: f64, what: 
 /// app's own window shows that instead.
 #[tauri::command]
 async fn show_region(app: AppHandle, watch: Watch) -> Result<Option<serde_json::Value>, String> {
+    // numbers typed into the window, not saved yet: brought into range like saved ones
+    let mut watch = watch;
+    watch.tidy();
     let rect = match &watch.window {
         Some(t) => {
             let (place, _) = compare::window_now(&t.app, &t.title).map_err(|miss| match miss {
@@ -1309,6 +1341,10 @@ async fn start_picker(app: AppHandle, current: Option<[i64; 4]>) -> Result<(), S
     let wayland = false;
     #[cfg(target_os = "linux")]
     let on_screen = if wayland { Some(shared_screen().await?) } else { None };
+    // No look at the screen from before the main window goes until the sheets are down
+    // again: the window going away is no change either. Every way out from here on goes
+    // through `close_pickers` or `picker_gave_up`, which end this cover.
+    cover(&app, PICKER_COVER);
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.hide();
     }
@@ -1334,8 +1370,8 @@ async fn start_picker(app: AppHandle, current: Option<[i64; 4]>) -> Result<(), S
         *SHEETS.held() = places.clone();
         *BACKDROPS.held() = places.iter().map(|r| compare::capture(*r).ok().and_then(|img| data_url(&img))).collect();
     }
-    // No look at the screen while the sheets lie on it, however long that is. Every way out
-    // from here on goes through `close_pickers`, which ends this cover.
+    // No look at the screen while the sheets lie on it, however long that is: `PICKING`
+    // says so to the engine, and the timed cover is only what is left if that is ever missed.
     cover(&app, PICKER_COVER);
     PICKING.store(true, Ordering::SeqCst);
     for (i, m) in monitors.iter().enumerate() {

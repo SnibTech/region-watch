@@ -96,6 +96,9 @@ input.switch:checked::before { left: 16px; background: var(--amber); }
 input[type=range] { appearance: none; -webkit-appearance: none; width: 100%; height: 28px; margin: 0; background: none; cursor: pointer; }
 input[type=range]::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: linear-gradient(to right, var(--amber) var(--fill, 0%), var(--field-line) var(--fill, 0%)); }
 input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 18px; height: 18px; margin-top: -7px; border: 0; border-radius: 50%; background: var(--amber); }
+/* the ring goes round the knob, not round the whole line */
+input[type=range]:focus-visible { outline: none; }
+input[type=range]:focus-visible::-webkit-slider-thumb { outline: 2px solid var(--amber); outline-offset: 2px; }
 input[type=color] { appearance: none; -webkit-appearance: none; width: 44px; height: var(--h); flex: none; padding: 3px; border-radius: 8px; border: 1px solid var(--field-line); background: var(--well); cursor: pointer; }
 input[type=color]::-webkit-color-swatch-wrapper { padding: 0; }
 input[type=color]::-webkit-color-swatch { border: 0; border-radius: 5px; }
@@ -261,6 +264,7 @@ html:has(body.picker) { background: transparent; }
 #dim { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.45); }
 #hint { position: fixed; top: 48px; left: 50%; transform: translateX(-50%); padding: 12px 20px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line-strong); white-space: nowrap; pointer-events: none; }
 #hint b { color: var(--amber-text); font-weight: 600; }
+#hint.low { top: auto; bottom: 48px; } /* out of the way of a box at the top of the screen */
 #box { position: fixed; border: 2px solid var(--amber); box-shadow: 0 0 0 99999px rgba(0, 0, 0, 0.45); }
 /* the size is a note, the button is the one thing to press */
 #size { position: fixed; height: 32px; padding: 0 10px; border-radius: 6px; border: 1px solid var(--line-strong); background: var(--panel); color: var(--text); font: 600 12px/30px var(--mono); white-space: nowrap; pointer-events: none; }

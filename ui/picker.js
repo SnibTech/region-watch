@@ -64,6 +64,12 @@ function draw() {
   const px = pixels(sel);
   Object.assign(box.style, { left: sel.left + 'px', top: sel.top + 'px', width: sel.width + 'px', height: sel.height + 'px' });
   size.textContent = px.w + ' × ' + px.h;
+  // the words never lie on the box: with a box at the top of the screen they go to the bottom
+  hint.classList.remove('low');
+  if (!hint.hidden) {
+    const h = hint.getBoundingClientRect();
+    if (sel.top < h.bottom + 48 && sel.top + sel.height > h.top - 8 && sel.left < h.right + 8 && sel.left + sel.width > h.left - 8) hint.classList.add('low');
+  }
   // the size and the button sit above the box, or below it at the top of the screen, and
   // stay on the screen at its right edge
   const wide = size.offsetWidth + (use.hidden ? 0 : use.offsetWidth + 8);

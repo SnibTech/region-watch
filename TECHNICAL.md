@@ -11,7 +11,7 @@ A window watch finds its window again by the app's name and the window's title. 
 
 **Region Watch's own window is not a change.** A watch of a part of the screen looks at whatever shows there, so the app's own window lying on that spot would count. While it does, that watch does not look and says "Covered by the Region Watch window"; when the window is out of the way it goes on from the picture it had, and nothing is recorded for the covering. (The picker and the "Show on screen" outline pause all watches of a part of the screen the same way.) How well the app can know this differs:
 
-- **Windows:** exact. The system says which window is on top at a point, so the app's window counts only where it really shows, not when it lies under other windows.
+- **Windows:** exact. The system says which window is on top at a point, so the app's window counts only where it really shows, not when it lies under other windows. Its visible frame is what counts, not the unseen border it is resized by, and a window on another virtual desktop covers nothing.
 - **macOS and Linux with X11:** the app's window counts while it is the window in front and it, or the shadow the desktop draws around it (taken as 32 at the sides and above, 52 below), overlaps the area. A Region Watch window that is not in front but still shows on top of the area is not noticed, and can be recorded as a change once.
 - **Linux with Wayland:** not done. The desktop tells a program neither where its window is nor what is above it, so the app's window on a watched spot is recorded as a change like any other window. Keep it off the watched area, or closed to the tray.
 

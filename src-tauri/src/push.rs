@@ -130,7 +130,9 @@ impl Push {
         for sub in list {
             let Some(request) = sub.builder().and_then(|b| b.with_vapid(&pair, CONTACT).build(message.clone()).ok()) else { continue };
             match agent.run(request) {
-                Ok(_) => told += 1,
+                // only a plain yes counts: an answer that points elsewhere told nobody
+                Ok(answer) if answer.status().is_success() => told += 1,
+                Ok(_) => {}
                 Err(ureq::Error::StatusCode(404 | 410)) => self.remove(&sub.endpoint),
                 Err(_) => {}
             }

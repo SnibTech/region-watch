@@ -85,6 +85,7 @@ function loadPictures(root, cache) {
 
 function show(next) {
   if (next !== 'edit') deleteAsk = false;
+  leaveAsk = false;
   view = next;
   for (const s of $$('main > section')) s.hidden = s.id !== view;
   // changes that came in while another page was open are not in the list yet
@@ -110,7 +111,11 @@ function tips() {
 
 function render() {
   if (!state) return;
+  // the list of watches is drawn again whenever something changes: what had the focus
+  // (a switch just pressed with Space) has it again afterwards
+  const had = view === 'watches' && document.activeElement?.closest?.('#watches') ? document.activeElement.dataset : null;
   draw();
+  if (had && had.do && !document.activeElement?.closest?.('#watches')) $$(`#watches [data-do="${had.do}"]`).find((el) => el.dataset.id === had.id && el.dataset.time === had.time)?.focus();
   tips();
 }
 
@@ -198,7 +203,7 @@ function renderWatches() {
     const w = item.watch;
     const [cls, label] = statusOf(item);
     // why it waits or what is wrong: on a line of its own, under the row
-    const said = item.error && w.enabled ? `<p class="msg${item.waiting ? '' : ' bad'}" title="${esc(item.error)}">${esc(item.error)}</p>` : '';
+    const said = item.error && w.enabled && !state.pausedAll ? `<p class="msg${item.waiting ? '' : ' bad'}" title="${esc(item.error)}">${esc(item.error)}</p>` : '';
     return `<div class="watch ${cls}">
       <div class="thumb"><img alt="" data-pic="${esc(w.id)}/thumb.png"></div>
       <button type="button" class="text" data-do="edit" data-id="${esc(w.id)}" aria-label="Edit ${esc(w.name)}" title="${esc(w.name)}"><span class="name">${esc(w.name)}</span><span class="meta">${w.window ? esc(w.window.app) : w.w + ' × ' + w.h} · ${every(w.intervalMs)} · ${w.threshold}%</span></button>
@@ -229,6 +234,7 @@ $('#watches').addEventListener('click', (e) => {
   if (!b) return;
   const id = b.dataset.id;
   if (b.dataset.do === 'new') {
+    savedDraft = null;
     draft = { id: '', name: 'Watch ' + (state.watches.length + 1), x: 0, y: 0, w: 0, h: 0, intervalMs: 2000, threshold: 1.5, ignoreFaint: true, quietS: 30, notify: true, enabled: true, preview: null, trigger: noTrigger() };
     wins = null;
     show('pick');
@@ -237,6 +243,7 @@ $('#watches').addEventListener('click', (e) => {
     draft = { ...structuredClone(state.watches.find((i) => i.watch.id === id).watch), preview: null };
     draft.trigger = { ...noTrigger(), ...draft.trigger };
     draft.trigger.actions = draft.trigger.actions.map(whole);
+    savedDraft = core(draft);
     started = {};
     if (draft.window) {
       const mine = draft;
@@ -334,7 +341,7 @@ function renderEdit() {
     <div class="field"><label for="f-thr">Alert when more than <b id="thr">${d.threshold}%</b> of it changes</label>
       <input id="f-thr" type="range" min="1" max="200" value="${Math.round(d.threshold * 10)}"></div>
     <label class="check"><input id="f-faint" type="checkbox"${d.ignoreFaint ? ' checked' : ''}> Ignore faint differences (blinking cursor, noise)</label>
-    <div class="bottom">${deleteAsk ? ask(`Delete this watch? ${GONE}`, 'delete') : `
+    <div class="bottom">${deleteAsk ? ask(`Delete this watch? ${GONE}`, 'delete') : leaveAsk ? ask(d.id ? 'Leave without saving the changes to this watch?' : 'Leave without saving this new watch?', 'leave', '', 'Leave') : `
       <button type="button" class="btn primary" data-do="save">${d.id ? 'Save' : 'Start watching'}</button>
       <button type="button" class="btn" data-do="cancel">Cancel</button>
       ${d.id ? '<button type="button" class="btn danger" data-do="delete">Delete</button>' : ''}`}
@@ -476,6 +483,11 @@ $('#edit').addEventListener('change', (e) => {
 });
 
 let deleteAsk = false; // the question before a watch is deleted is on the page
+let leaveAsk = false; // the question before Esc throws away what was changed is on the page
+let savedDraft = null; // the watch as it was when Edit watch opened; null for a new one
+// A watch without what belongs to the page only: what is saved, as text to compare.
+const core = ({ preview, full, fullWhy, moved, ...watch }) => JSON.stringify(watch);
+const changed = () => !savedDraft || core(draft) !== savedDraft;
 $('#edit').addEventListener('click', async (e) => {
   const b = e.target.closest('[data-do]');
   if (!b) return;
@@ -490,7 +502,8 @@ $('#edit').addEventListener('click', async (e) => {
     renderEdit();
   }
   if (b.dataset.do === 'trigger') { tested = {}; revealed = {}; menu = null; startAsk = null; show('trigger'); } // results belong to one visit of the screen
-  if (b.dataset.do === 'cancel') show('watches');
+  if (b.dataset.do === 'cancel' || b.dataset.do === 'leave-yes') show('watches');
+  if (b.dataset.do === 'leave-no') { leaveAsk = false; renderEdit(); $('#edit [data-do="save"]').focus(); }
   if (b.dataset.do === 'save') {
     const { preview, full, fullWhy, moved, ...watch } = draft;
     b.disabled = true;
@@ -597,7 +610,7 @@ function startWith(i, n) {
 }
 
 // Marks what still holds an example (YOUR_ID), and shows an address in clear while it is
-// empty or an example: there is nothing to hide yet, and it has to be read to be replaced.
+// empty or an untouched example: there is nothing to hide yet, and it has to be read to be replaced.
 function markExamples() {
   for (const card of $$('#trigger [data-action]')) {
     const i = Number(card.dataset.action);
@@ -608,7 +621,9 @@ function markExamples() {
     }
     const url = $('[data-f="url"]', card);
     if (url) {
-      const nothingToHide = !url.value || !!url.value.match(EXAMPLE);
+      // in clear only while it is empty or still exactly what a card starts from: once it
+      // is edited it may hold a real token, whatever of the example is left in it
+      const nothingToHide = !url.value || help.requests.some((r) => r.action.url === url.value);
       if (nothingToHide) url.type = 'text';
       else if (!revealed[i] && document.activeElement !== url) url.type = 'password';
       const reveal = $('[data-do="reveal"]', card);
@@ -931,7 +946,7 @@ function renderHistory() {
     lastDay = day;
     const ran = (hist.done || []).filter((d) => d.change === e.time);
     const mark = [e.notified ? 'Notified' : e.skipped || (e.quiet ? 'Quiet after an alert' : ''), ran.length ? (ran.every((d) => d.ok) ? `${ran.length} done` : 'Action failed') : ''].filter(Boolean).join(' · ');
-    const inside = `<span class="time">${time(e.time)}</span><span class="mark">${mark}</span><span class="pct">${pct(e.percent)}</span>`;
+    const inside = `<span class="time">${time(e.time)}</span><span class="mark">${esc(mark)}</span><span class="pct">${pct(e.percent)}</span>`;
     if (hist.picked) {
       const on = hist.picked.has(e.time);
       return `${head}<button type="button" class="row pick${on ? ' on' : ''}" data-time="${e.time}" role="checkbox" aria-checked="${on}"><span class="tick" aria-hidden="true"></span>${inside}</button>`;
@@ -1120,7 +1135,15 @@ window.addEventListener('keydown', (e) => {
     if (!$('#where').hidden) { $('#where').hidden = true; return; }
     if (view === 'watches') press('#watches [data-do="drop-no"]');
     if (view === 'pick') press('#pick [data-do="cancel"]');
-    if (view === 'edit') press(deleteAsk ? '#edit [data-do="delete-no"]' : '#edit [data-do="cancel"]');
+    if (view === 'edit') {
+      if (deleteAsk) press('#edit [data-do="delete-no"]');
+      else if (leaveAsk) press('#edit [data-do="leave-no"]');
+      else {
+        // Esc never throws away what was changed without asking
+        readForm();
+        if (changed()) { e.preventDefault(); leaveAsk = true; renderEdit(); $('#edit [data-do="leave-no"]').focus(); } else press('#edit [data-do="cancel"]');
+      }
+    }
     if (view === 'trigger') {
       // first the list or the question that is open, then the page
       if (menu !== null || startAsk) { e.preventDefault(); const at = startAsk ? startAsk.i : menu; readTrigger(); menu = null; startAsk = null; renderTrigger(); $(`[data-action="${at}"] [data-do="menu"]`)?.focus(); } else press('#trigger [data-do="back"]');
