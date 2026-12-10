@@ -9,6 +9,14 @@ The short version, the downloads and how to contribute are in the [README](READM
 
 A window watch finds its window again by the app's name and the window's title. When the title has changed it still finds it if the app has only one window open; with several windows and no matching title it waits. While the window is minimized, closed, or (on macOS) hidden or on another desktop, the watch reads "Waiting" and carries on by itself when the window is back. If the window looks different then, that counts as a change.
 
+**Region Watch's own window is not a change.** A watch of a part of the screen looks at whatever shows there, so the app's own window lying on that spot would count. While it does, that watch does not look and says "Covered by the Region Watch window"; when the window is out of the way it goes on from the picture it had, and nothing is recorded for the covering. (The picker and the "Show on screen" outline pause all watches of a part of the screen the same way.) How well the app can know this differs:
+
+- **Windows:** exact. The system says which window is on top at a point, so the app's window counts only where it really shows, not when it lies under other windows.
+- **macOS and Linux with X11:** the app's window counts while it is the window in front and overlaps the area. A Region Watch window that is not in front but still shows on top of the area is not noticed, and can be recorded as a change once.
+- **Linux with Wayland:** not done. The desktop tells a program neither where its window is nor what is above it, so the app's window on a watched spot is recorded as a change like any other window. Keep it off the watched area, or closed to the tray.
+
+A window watch is not affected: it sees its window whatever lies on top.
+
 Some windows cannot be captured on Windows and come out black: video with copy protection and a few games.
 
 ### Seeing and changing where a watch looks

@@ -1,6 +1,6 @@
 :root {
   --ground: #14161A; --panel: #1B1E23; --raised: #23272E; --well: #0F1114;
-  --line: #2E333B; --line-strong: #3A404A;
+  --line: #2E333B; --line-strong: #3A404A; --field-line: #6E7682; /* 3:1 and more against the field and what is around it */
   --text: #ECEEF1; --soft: #C9CED6; --muted: #A3AAB4;
   --amber: #F2A93B; --amber-text: #FFC466; --amber-ink: #1A1406; --amber-bg: #3A2A0C;
   --green-text: #7DDBA9; --green-bg: #123524;
@@ -92,8 +92,9 @@ input[type=checkbox] { width: 20px; height: 20px; flex: none; margin: 0; accent-
 .field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
 .field > label, .field > span { font-size: 12px; color: var(--soft); }
 .field b { font: 500 12px var(--mono); color: var(--amber-text); }
-input[type=text], input[type=password], input[type=time], input[type=number], textarea, select { width: 100%; height: var(--h); padding: 0 12px; border-radius: 8px; border: 1px solid var(--line-strong); background: var(--well); color: var(--text); }
-input:hover:not(:disabled):not([type=checkbox]):not([type=range]), textarea:hover:not(:disabled), select:hover:not(:disabled) { border-color: #4D5562; }
+input[type=text], input[type=password], input[type=time], input[type=number], textarea, select { width: 100%; height: var(--h); padding: 0 12px; border-radius: 8px; border: 1px solid var(--field-line); background: var(--well); color: var(--text); }
+::placeholder { color: #8A919C; opacity: 1; }
+input:hover:not(:disabled):not([type=checkbox]):not([type=range]), textarea:hover:not(:disabled), select:hover:not(:disabled) { border-color: #8A919C; }
 input[aria-invalid=true], textarea[aria-invalid=true], select[aria-invalid=true] { border-color: var(--red-text); }
 input[type=text], input[type=password] { text-overflow: ellipsis; }
 input[type=range] { width: 100%; height: 28px; margin: 0; accent-color: var(--amber); }
@@ -112,9 +113,10 @@ input[type=range] { width: 100%; height: 28px; margin: 0; accent-color: var(--am
 
 /* when a watch fires and what it does */
 textarea { resize: vertical; height: auto; min-height: 64px; padding: 8px 12px; font: 12px/1.4 var(--mono); }
-input[type=color] { width: 44px; height: var(--h); flex: none; padding: 2px; border-radius: 8px; border: 1px solid var(--line-strong); background: var(--well); cursor: pointer; }
+input[type=color] { width: 44px; height: var(--h); flex: none; padding: 2px; border-radius: 8px; border: 1px solid var(--field-line); background: var(--well); cursor: pointer; }
 .line { display: flex; align-items: center; gap: 8px; }
-.line > select, .line > input[type=time] { flex: 1; min-width: 0; }
+.line > select { flex: 1; min-width: 0; }
+.line > input.hour { width: 84px; flex: none; text-align: center; font-variant-numeric: tabular-nums; }
 .days { display: flex; gap: 4px; }
 .days label { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 6px 0; border-radius: 8px; background: var(--panel); font-size: 11px; color: var(--soft); }
 .card { display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); flex: none; }
@@ -190,8 +192,8 @@ html:has(body.picker) { background: transparent; }
 .card select.narrow, .card input.narrow { width: 104px; flex: none; }
 .rows { display: flex; flex-direction: column; gap: 8px; }
 .rows .add { align-self: flex-start; padding: 0; }
-.kv { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr) 32px; gap: 8px; align-items: center; }
-.kv.secret { grid-template-columns: minmax(0, 5fr) minmax(0, 6fr) auto 32px; }
+.kv { display: grid; grid-template-columns: 34% minmax(0, 1fr) 32px; gap: 8px; align-items: center; } /* the name as wide in every list */
+.kv.secret { grid-template-columns: 34% minmax(0, 1fr) auto 32px; }
 .kv.one { grid-template-columns: minmax(0, 1fr) 32px; }
 .kv.two { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: end; }
 .kv .hide { display: flex; align-items: center; gap: 6px; height: var(--h); font-size: 12px; color: var(--soft); cursor: pointer; }
@@ -254,3 +256,7 @@ button.thumb { padding: 0; border: 0; cursor: pointer; }
 [data-shown] { display: flex; flex-direction: column; gap: 8px; }
 .folder .path { line-height: 38px; }
 .checks > .under { margin-bottom: 8px; }
+
+/* what is scrolled to, by a click or by Tab, stops above the bar that stays at the bottom */
+section { scroll-padding-bottom: 76px; }
+.head .link { min-width: 32px; }

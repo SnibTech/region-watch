@@ -156,6 +156,8 @@ struct Local {
     window_id: Option<u32>,
     /// Since when the picture has been different from the baseline without a break.
     changed_since: Option<Instant>,
+    /// The app's own window lay on the area at the last turn.
+    under_own: bool,
 }
 
 /// What limits a watch's alerts. Kept apart from `Local`, which starts over whenever the
@@ -183,6 +185,75 @@ fn guarded<T>(step: impl FnOnce() -> T) -> Result<T, String> {
     })
 }
 
+/// What a watch says while this app's own window lies on its area.
+const UNDER_OWN: &str = "Covered by the Region Watch window. Watching goes on when it is out of the way.";
+/// How often the engine asks where the app's own window is.
+const OWN_EVERY: Duration = Duration::from_millis(300);
+
+/// Where this app's main window is, in the units of a region, when it can be lying on one.
+/// Windows: wherever it shows (whether it is on top there is asked per area, see
+/// `own_on_top`). macOS and X11: only while it is the window in front, since a window
+/// behind others covers nothing and must not stop a watch. Wayland tells a program
+/// neither where its window is nor what is above it: nothing there.
+fn own_window(app: &AppHandle) -> Option<Rect> {
+    #[cfg(target_os = "linux")]
+    if wayland::active() {
+        return None;
+    }
+    let w = app.get_webview_window("main")?;
+    if !w.is_visible().unwrap_or(false) || w.is_minimized().unwrap_or(false) {
+        return None;
+    }
+    if !cfg!(windows) && !w.is_focused().unwrap_or(false) {
+        return None;
+    }
+    let (at, size) = (w.outer_position().ok()?, w.outer_size().ok()?);
+    if cfg!(target_os = "macos") {
+        // a region is kept in points there (see `Rect`)
+        let scale = w.scale_factor().ok()?;
+        let (at, size) = (at.to_logical::<f64>(scale), size.to_logical::<f64>(scale));
+        return Some(Rect { x: at.x.floor() as i32, y: at.y.floor() as i32, w: size.width.ceil() as u32, h: size.height.ceil() as u32 });
+    }
+    Some(Rect { x: at.x, y: at.y, w: size.width, h: size.height })
+}
+
+/// The part two rectangles share, if any.
+fn overlap(a: &Rect, b: &Rect) -> Option<Rect> {
+    let (x, y) = (a.x.max(b.x), a.y.max(b.y));
+    let right = (a.x as i64 + a.w as i64).min(b.x as i64 + b.w as i64);
+    let bottom = (a.y as i64 + a.h as i64).min(b.y as i64 + b.h as i64);
+    (right > x as i64 && bottom > y as i64).then(|| Rect { x, y, w: (right - x as i64) as u32, h: (bottom - y as i64) as u32 })
+}
+
+/// Whether a window of this app is what shows somewhere in `part` of the screen. Windows
+/// can say which window is on top at a point, so a Region Watch window lying under other
+/// windows stops nothing; a grid of points is asked. Elsewhere `own_window` has answered
+/// that already, as well as it can be known.
+#[cfg(windows)]
+fn own_on_top(part: &Rect) -> bool {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetAncestor, GetWindowThreadProcessId, WindowFromPoint, GA_ROOT};
+    const STEPS: i32 = 4;
+    let me = std::process::id();
+    (0..=STEPS).any(|i| {
+        (0..=STEPS).any(|j| {
+            let x = part.x + ((part.w as i64 - 1) * i as i64 / STEPS as i64) as i32;
+            let y = part.y + ((part.h as i64 - 1) * j as i64 / STEPS as i64) as i32;
+            let mut pid = 0u32;
+            // The page of a window is drawn by a child window of another process (the web
+            // view), so it is the window at the top of its family that is asked about.
+            // SAFETY: plain calls; a null window gives thread 0 and leaves `pid` at 0
+            unsafe { GetWindowThreadProcessId(GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT), &mut pid) };
+            pid == me
+        })
+    })
+}
+
+#[cfg(not(windows))]
+fn own_on_top(_part: &Rect) -> bool {
+    true
+}
+
 /// How long to leave a watch alone after looking at it went wrong.
 const AFTER_TROUBLE: Duration = Duration::from_secs(5);
 
@@ -191,6 +262,7 @@ fn engine(app: AppHandle, shared: App) {
     let mut alerts: HashMap<String, Alerts> = HashMap::new();
     let mut next_sweep = Instant::now();
     let mut allowed = (access::allowed(), Instant::now());
+    let mut own: (Option<Rect>, Instant) = (own_window(&app), Instant::now()); // known before the first look
     loop {
         std::thread::sleep(Duration::from_millis(100));
         let cfg = shared.config.held().clone();
@@ -228,11 +300,29 @@ fn engine(app: AppHandle, shared: App) {
             continue;
         }
         let covered = shared.covered.held().is_some_and(|until| Instant::now() < until);
+        if own.1.elapsed() >= OWN_EVERY {
+            own = (own_window(&app), Instant::now());
+        }
         for w in cfg.watches.iter().filter(|w| w.enabled) {
             if covered && w.window.is_none() {
                 continue;
             }
             let st = local.entry(w.id.clone()).or_default();
+            // This app's own window lying on the area is no change of it: no look while it
+            // does, and the old baseline goes on counting afterwards.
+            let under = w.window.is_none() && own.0.and_then(|o| overlap(&o, &Rect { x: w.x, y: w.y, w: w.w, h: w.h })).is_some_and(|both| own_on_top(&both));
+            if under {
+                st.pending = None;
+                st.changed_since = None;
+                st.under_own = true;
+                set_status(&app, &shared, &w.id, Some(UNDER_OWN.into()), true);
+                continue;
+            }
+            if std::mem::take(&mut st.under_own) {
+                // look right away, and let whatever was fading out on the screen settle first
+                st.next_due = Some(Instant::now() + AFTER_SHEET);
+                set_status(&app, &shared, &w.id, None, false);
+            }
             let alert = alerts.entry(w.id.clone()).or_default();
             // One watch going wrong (a window or a monitor that vanished mid-look) must not
             // end the watching of all of them: say so on that watch and try again shortly.
@@ -1503,6 +1593,19 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_part_two_rectangles_share() {
+        use super::{overlap, Rect};
+        let r = |x, y, w, h| Rect { x, y, w, h };
+        assert_eq!(overlap(&r(0, 0, 100, 100), &r(50, 60, 100, 100)), Some(r(50, 60, 50, 40)));
+        assert_eq!(overlap(&r(-200, -50, 300, 100), &r(0, 0, 10, 10)), Some(r(0, 0, 10, 10)));
+        // touching edges share nothing, and neither do far-off or huge ones
+        assert_eq!(overlap(&r(0, 0, 100, 100), &r(100, 0, 10, 10)), None);
+        assert_eq!(overlap(&r(0, 0, 100, 100), &r(0, 100, 10, 10)), None);
+        assert_eq!(overlap(&r(100_000, 100_000, 65_535, 65_535), &r(-100_000, -100_000, 65_535, 65_535)), None);
+        assert_eq!(overlap(&r(i32::MAX - 5, 0, u32::MAX, 10), &r(i32::MAX - 2, 0, u32::MAX, 10)), Some(r(i32::MAX - 2, 0, u32::MAX - 3, 10)));
+    }
+
     use super::*;
 
     #[test]

@@ -75,10 +75,25 @@ function show(next) {
     else b.removeAttribute('aria-current');
   }
   render();
+  // Tab goes on from the top of a page that was just opened
+  if (state) $(`#${view} .head .link`)?.focus({ preventScroll: true });
+}
+
+// A tooltip with the whole text only where the text does not fit.
+function tips() {
+  for (const el of $$(`#${view} [title]`)) {
+    const texts = el.matches('.name, .clip') ? [el] : $$('.name', el);
+    if (texts.length && !texts.some((t) => t.scrollWidth > t.clientWidth)) el.title = '';
+  }
 }
 
 function render() {
   if (!state) return;
+  draw();
+  tips();
+}
+
+function draw() {
   if (view === 'watches') renderWatches();
   if (view === 'pick') renderPick();
   if (view === 'edit') renderEdit();
@@ -209,7 +224,7 @@ $('#watches').addEventListener('click', (e) => {
     show('edit');
   }
   if (b.dataset.do === 'history') openHistory(id, b.dataset.time ? Number(b.dataset.time) : null);
-  if (b.dataset.do === 'drop') { dropRecent = id + '/' + b.dataset.time; renderWatches(); }
+  if (b.dataset.do === 'drop') { dropRecent = id + '/' + b.dataset.time; renderWatches(); $('#watches [data-do="drop-no"]')?.focus(); }
   if (b.dataset.do === 'drop-no') { dropRecent = null; renderWatches(); }
   if (b.dataset.do === 'drop-yes') {
     dropRecent = null;
@@ -398,8 +413,10 @@ $('#edit').addEventListener('input', (e) => {
 let pressed = false;
 const waiting = new Set();
 function redraw(draw) {
-  if (!pressed) return draw();
   waiting.add(draw);
+  // from the keyboard too: Tab moves the focus right after "change", and the field it
+  // moves to must still be there, so the drawing comes after it
+  if (!pressed) setTimeout(drawWaiting, 0);
 }
 function drawWaiting() {
   for (const draw of waiting) {
@@ -441,7 +458,7 @@ $('#edit').addEventListener('click', async (e) => {
     draft.h = draft.full.h;
     renderEdit();
   }
-  if (b.dataset.do === 'trigger') { tested = {}; show('trigger'); } // results belong to one visit of the screen
+  if (b.dataset.do === 'trigger') { tested = {}; revealed = {}; show('trigger'); } // results belong to one visit of the screen
   if (b.dataset.do === 'cancel') show('watches');
   if (b.dataset.do === 'save') {
     const { preview, full, fullWhy, moved, ...watch } = draft;
@@ -454,7 +471,7 @@ $('#edit').addEventListener('click', async (e) => {
   if (b.dataset.do === 'delete' || b.dataset.do === 'delete-no') {
     deleteAsk = b.dataset.do === 'delete';
     renderEdit();
-    if (deleteAsk) $('#edit .banner.ask').scrollIntoView({ block: 'nearest' });
+    if (deleteAsk) { $('#edit .banner.ask').scrollIntoView({ block: 'nearest' }); $('#edit [data-do="delete-no"]').focus(); }
   }
   if (b.dataset.do === 'delete-yes') {
     b.disabled = true;
@@ -474,7 +491,11 @@ const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const noTrigger = () => ({ holdS: 0, colour: null, hours: null, actions: [] });
 const hex = (rgb) => '#' + rgb.map((v) => v.toString(16).padStart(2, '0')).join('');
 const clock = (m) => String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
-const minutes = (text) => { const [h, m] = text.split(':').map(Number); return (h || 0) * 60 + (m || 0); };
+// "9", "9:30", "09.30" or "0930" as minutes of the day, in the app's 24-hour way; `was` when it is none of these.
+const minutes = (text, was) => {
+  const m = /^(\d{1,2})(?:[:.h ]?(\d{2}))?$/.exec(String(text).trim());
+  return m && Number(m[1]) < 24 && Number(m[2] || 0) < 60 ? Number(m[1]) * 60 + Number(m[2] || 0) : was;
+};
 let tested = {}; // what each action's Test button said, by its place in the list
 
 function triggerSummary(d) {
@@ -489,6 +510,8 @@ let help = { values: [], files: [], requests: [], commands: [] };
 invoke('action_help').then((h) => { help = h; if (view === 'trigger') renderTrigger(); }).catch(() => {});
 // The note of what an action was started from, by its place in the list.
 let started = {};
+// The actions whose address is shown in clear, by their place in the list.
+let revealed = {};
 const SECRET_NAME = /authorization|key|token|secret|password|cookie/i;
 const BODIES = [['standard', 'The change as JSON (as before)'], ['none', 'No body'], ['json', 'JSON'], ['form', 'Form'], ['multipart', 'Form with the pictures'], ['text', 'Text']];
 const newWeb = () => ({ kind: 'web', url: '', pictures: false, method: 'POST', params: [], headers: [], body: { kind: 'standard' } });
@@ -551,7 +574,7 @@ function requestCard(a, i) {
     <h3>Request</h3>
     <div class="field"><label>Method and address</label>
       <div class="line"><select data-f="method" class="narrow" aria-label="Method">${options(['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].map((m) => [m, m]), a.method)}</select>
-      <input type="password" data-f="url" data-fill aria-label="Address" placeholder="https://…" autocomplete="off" spellcheck="false" value="${esc(a.url)}"><button type="button" class="link" data-do="reveal" data-i="${i}">Show</button></div></div>
+      <input type="${revealed[i] ? 'text' : 'password'}" data-f="url" data-fill aria-label="Address" placeholder="https://…" autocomplete="off" spellcheck="false" value="${esc(a.url)}"><button type="button" class="link" data-do="reveal" data-i="${i}">${revealed[i] ? 'Hide' : 'Show'}</button></div></div>
     <div class="field"><span>Parameters</span>${pairs('params', a.params, 'parameter', true)}</div>
     <div class="field"><span>Headers</span>${pairs('headers', a.headers, 'header', true)}</div>
     <div class="field"><label>Body</label><select data-f="body">${options(bare ? BODIES.slice(1, 2) : BODIES, b.kind)}</select>${body}</div>
@@ -592,7 +615,7 @@ function renderTrigger() {
         <select id="t-share" aria-label="How much of the area">${options(SHARE.map(([v, l]) => [v, 'covering ' + l]), c ? c.share : 50)}</select></div>
       <p class="hint small muted"${c ? '' : ' hidden'}>Take the colour from the screen itself, with the eyedropper of the colour chooser: a colour picked by eye is easily too far off.</p></div>
     <div class="field"><label class="check"><input type="checkbox" id="t-hours"${h ? ' checked' : ''}> Only at certain hours</label>
-      <div class="line"${h ? '' : ' hidden'}><input type="time" id="t-from" aria-label="From" value="${clock(h ? h.from : 540)}"><span class="muted">to</span><input type="time" id="t-to" aria-label="To" value="${clock(h ? h.to : 1020)}"></div>
+      <div class="line"${h ? '' : ' hidden'}><input type="text" class="hour" id="t-from" inputmode="numeric" maxlength="5" placeholder="09:00" autocomplete="off" aria-label="From, as hours and minutes on the 24-hour clock" value="${clock(h ? h.from : 540)}"><span class="muted">to</span><input type="text" class="hour" id="t-to" inputmode="numeric" maxlength="5" placeholder="17:00" autocomplete="off" aria-label="To, as hours and minutes on the 24-hour clock" value="${clock(h ? h.to : 1020)}"><span class="small muted">24-hour clock</span></div>
       <div class="days"${h ? '' : ' hidden'}>${DAYS.map((d, i) => `<label>${d}<input type="checkbox" data-day="${i}"${!h || h.days[i] ? ' checked' : ''}></label>`).join('')}</div></div>
     <h2>Then</h2>
     <label class="check"><input type="checkbox" id="t-notify"${draft.notify ? ' checked' : ''}> Show a notification</label>
@@ -609,7 +632,7 @@ function readTrigger() {
   const how = $('#t-colour').value;
   const rgb = $('#t-rgb').value;
   t.colour = how ? { away: how === 'away', rgb: [1, 3, 5].map((i) => parseInt(rgb.slice(i, i + 2), 16)), tolerance: Number($('#t-near').value), share: Number($('#t-share').value) } : null;
-  t.hours = $('#t-hours').checked ? { from: minutes($('#t-from').value), to: minutes($('#t-to').value), days: $$('#trigger [data-day]').map((b) => b.checked) } : null;
+  t.hours = $('#t-hours').checked ? { from: minutes($('#t-from').value, t.hours ? t.hours.from : 540), to: minutes($('#t-to').value, t.hours ? t.hours.to : 1020), days: $$('#trigger [data-day]').map((b) => b.checked) } : null;
   draft.notify = $('#t-notify').checked;
   for (const card of $$('#trigger [data-action]')) {
     const a = t.actions[Number(card.dataset.action)];
@@ -653,6 +676,8 @@ $('#trigger').addEventListener('focusin', (e) => { if (e.target.matches('[data-f
 
 $('#trigger').addEventListener('change', (e) => {
   if (['t-colour', 't-hours'].includes(e.target.id)) { readTrigger(); redraw(renderTrigger); }
+  // an hour is written back the one way the app writes times; what is no time goes back to what it was
+  if (['t-from', 't-to'].includes(e.target.id)) { readTrigger(); e.target.value = clock(draft.trigger.hours[e.target.id === 't-from' ? 'from' : 'to']); }
   const card = e.target.closest('[data-action]');
   if (!card) return;
   const i = Number(card.dataset.action);
@@ -674,7 +699,11 @@ $('#trigger').addEventListener('change', (e) => {
     t.actions[i] = JSON.parse(JSON.stringify(from.action));
     started[i] = from.note;
     delete tested[i];
-    redraw(renderTrigger);
+    // the address of what one starts from is an example to write over: in clear, and marked
+    revealed[i] = t.actions[i].kind === 'web';
+    renderTrigger();
+    const box = $(`[data-action="${i}"] [data-f="url"]`);
+    if (box) { box.focus(); box.select(); }
     return;
   }
   readTrigger();
@@ -705,7 +734,7 @@ $('#trigger').addEventListener('click', async (e) => {
   if (b.dataset.do === 'back') { tested = {}; show('edit'); }
   if (b.dataset.do === 'add-web') { t.actions.push(newWeb()); renderTrigger(); }
   if (b.dataset.do === 'add-command') { t.actions.push(newCommand()); renderTrigger(); }
-  if (b.dataset.do === 'remove') { t.actions.splice(i, 1); tested = {}; started = {}; renderTrigger(); }
+  if (b.dataset.do === 'remove') { t.actions.splice(i, 1); tested = {}; started = {}; revealed = {}; renderTrigger(); $('#trigger [data-do="add-web"]').focus(); }
   if (b.dataset.do === 'row-add' || b.dataset.do === 'row-drop') {
     const a = t.actions[Number(b.closest('[data-action]').dataset.action)];
     const list = b.dataset.list;
@@ -713,6 +742,7 @@ $('#trigger').addEventListener('click', async (e) => {
     if (b.dataset.do === 'row-drop') rows.splice(Number(b.dataset.n), 1);
     else rows.push(list === 'args' ? '' : { name: '', value: '', secret: false });
     renderTrigger();
+    if (b.dataset.do === 'row-drop') $(`[data-action="${b.closest('[data-action]').dataset.action}"] [data-rows="${list}"] .add`)?.focus(); // the row took the focus with it
     if (b.dataset.do === 'row-add') $(`[data-action="${b.closest('[data-action]').dataset.action}"] [data-rows="${list}"] [data-row]:last-of-type input`)?.focus();
   }
   if (b.dataset.do === 'browse' || b.dataset.do === 'browse-folder') {
@@ -722,8 +752,9 @@ $('#trigger').addEventListener('click', async (e) => {
   }
   if (b.dataset.do === 'reveal') {
     const box = $('[data-f="url"]', b.closest('.card'));
-    box.type = box.type === 'password' ? 'text' : 'password';
-    b.textContent = box.type === 'password' ? 'Show' : 'Hide';
+    revealed[i] = !revealed[i];
+    box.type = revealed[i] ? 'text' : 'password';
+    b.textContent = revealed[i] ? 'Hide' : 'Show';
   }
   if (b.dataset.do === 'test') {
     const line = $(`[data-result="${i}"]`);
@@ -856,7 +887,7 @@ $('#history').addEventListener('click', (e) => {
   if (act === 'pick-start') { hist.picked = new Set(); hist.ask = null; renderHistory(); }
   if (act === 'pick-stop') { hist.picked = null; hist.ask = null; renderHistory(); }
   if (act === 'pick-all') { hist.picked = new Set(hist.picked.size === hist.events.length ? [] : hist.events.map((x) => x.time)); hist.ask = null; renderHistory(); }
-  if (act === 'ask-one' || act === 'ask-picked' || act === 'ask-all') { hist.ask = act.slice(4); renderHistory(); }
+  if (act === 'ask-one' || act === 'ask-picked' || act === 'ask-all') { hist.ask = act.slice(4); renderHistory(); $('#history [data-do="delete-no"]')?.focus(); }
   if (act === 'delete-no') { hist.ask = null; renderHistory(); }
   if (act === 'delete-yes') deleteAsked(b);
 });
@@ -903,7 +934,7 @@ function renderSettings() {
         <button type="button" class="btn small" data-do="open">Open</button><button type="button" class="btn small" data-do="change">Change</button></div></div>
     <div class="field"><span>Version ${esc(state.version)}</span>
       <div class="line">${state.update ? '<button type="button" class="btn small" data-do="update">Update now</button>' : '<button type="button" class="btn small" data-do="check">Check for updates</button>'}<span class="small muted" id="update-note">${state.update ? `Version ${esc(state.update)} is ready.` : ''}</span></div></div>
-    <p class="small muted push-down hint">Region Watch · made by Nando Sangenetto · <button type="button" class="link" data-do="site">project page</button><br>Pictures stay on this computer.</p>`;
+    <div class="line small muted push-down"><span>Pictures stay on this computer. Region Watch is made by Nando Sangenetto.</span><button type="button" class="link push" data-do="site">Project page</button></div>`;
   if (remoteInfo && Date.now() - remoteInfo.at < 10000) showRemote(remoteInfo);
   else invoke('remote_status').then((info) => { remoteInfo = { ...info, at: Date.now() }; if (view === 'settings') showRemote(remoteInfo); }).catch(() => {});
 }

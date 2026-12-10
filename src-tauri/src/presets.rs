@@ -33,12 +33,12 @@ pub fn requests() -> Vec<Preset> {
         Preset { name: "Plain JSON (as before)", note: "The facts of the change as JSON, to any address. With the pictures, a form with that JSON and both files.", action: Action::Web(Request { url: "https://example.com/your/address".into(), ..Request::default() }) },
         Preset {
             name: "Discord: a message",
-            note: "Paste the webhook address from the channel's settings (Integrations, Webhooks).",
+            note: "Paste the webhook address from the channel's settings (Integrations, Webhooks) over the example address, then press Test.",
             action: json("https://discord.com/api/webhooks/YOUR_ID/YOUR_TOKEN", &format!("{{\n  \"content\": \"{SAID}\"\n}}")),
         },
         Preset {
             name: "Discord: a message with both pictures",
-            note: "Paste the webhook address from the channel's settings (Integrations, Webhooks).",
+            note: "Paste the webhook address from the channel's settings (Integrations, Webhooks) over the example address, then press Test.",
             action: Action::Web(Request {
                 url: "https://discord.com/api/webhooks/YOUR_ID/YOUR_TOKEN".into(),
                 body: Body::Multipart {
