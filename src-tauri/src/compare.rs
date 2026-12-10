@@ -250,6 +250,13 @@ pub fn raise(app: &str, title: &str) -> Option<Raised> {
     #[cfg(target_os = "macos")]
     {
         let win = all.iter().find(|w| w.id().ok() == Some(id))?;
+        // macOS lists only the windows that are on the screen now: a minimised window, or one
+        // on another desktop, is not among them, and `match_window` then offers the app's
+        // only other window in its place ("the title has changed"). Bringing the app forward
+        // for that one would be wrong, so here the window must carry the watched title itself.
+        if !same_title(&win.title().unwrap_or_default(), title) {
+            return None;
+        }
         // A minimised window is left alone: bringing its app forward would show another of
         // its windows, or make it open a new one. The system does not say "minimised": it
         // leaves "on the screen" out of what it tells about such a window, which reads as
@@ -282,6 +289,13 @@ pub fn raise(app: &str, title: &str) -> Option<Raised> {
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 fn counts_as_minimised<E>(said: Result<bool, E>) -> bool {
     said.unwrap_or(true)
+}
+
+/// Whether the window found for a watch is the watched window by its own title, and not
+/// one offered in its place because it is the app's only window in the list.
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+fn same_title(found: &str, watched: &str) -> bool {
+    found == watched
 }
 
 impl Raised {
@@ -480,6 +494,18 @@ mod tests {
         assert!(counts_as_minimised::<&str>(Ok(true)));
         assert!(!counts_as_minimised::<&str>(Ok(false)));
         assert!(counts_as_minimised(Err("macOS left \"on the screen\" out")), "not raised, so nothing is minimised again afterwards either");
+    }
+
+    /// On macOS a minimised window is not in the list at all, and the app's other window is
+    /// offered for it: that one is not raised in its place.
+    #[test]
+    fn on_a_mac_only_the_window_with_the_watched_title_is_raised() {
+        // the watched window "A" is minimised: only "B" is listed, and is what the watch is given
+        let listed = [(7u32, "RWTwo".to_string(), "RW Two B".to_string())];
+        let offered = match_window(&listed, "RWTwo", "RW Two A").and_then(|id| listed.iter().find(|w| w.0 == id)).unwrap();
+        assert_eq!(offered.2, "RW Two B");
+        assert!(!same_title(&offered.2, "RW Two A"), "not raised");
+        assert!(same_title("RW Two A", "RW Two A"));
     }
 
     /// By hand: brings the window named as above to the front for some seconds, as "Pick on
