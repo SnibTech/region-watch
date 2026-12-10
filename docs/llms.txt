@@ -34,7 +34,8 @@ Using it well: call status first. Watch a small area around what changes, since 
 - [README](https://raw.githubusercontent.com/SnibTech/region-watch/main/README.md): what the app does, how to use it, web requests and commands with their values, Linux install commands, connecting an agent
 - [Technical reference](https://raw.githubusercontent.com/SnibTech/region-watch/main/TECHNICAL.md): how comparing, triggers, the phone page, updates and each system's screen capture are built
 - [Phone guide](https://snibtech.github.io/region-watch/phone-guide.html): step by step, Tailscale and notifications on a phone
-- [Web requests and commands guide](https://snibtech.github.io/region-watch/automate-guide.html): step by step, with every value, environment variable and limit
+- [Web requests guide](https://snibtech.github.io/region-watch/web-requests-guide.html): step by step, with every value and limit
+- [Commands guide](https://snibtech.github.io/region-watch/commands-guide.html): step by step, with every value, environment variable and limit
 - [Contributing](https://raw.githubusercontent.com/SnibTech/region-watch/main/CONTRIBUTING.md): how to build it and what must stay true
 
 ## Download

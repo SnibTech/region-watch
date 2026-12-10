@@ -3,24 +3,24 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Region Watch: web requests and commands, step by step</title>
-<meta name="description" content="A guide to Region Watch actions: send a web request or run a command when a part of your screen changes, with every value, limit and rule.">
+<title>Region Watch: web requests, step by step</title>
+<meta name="description" content="A guide to Region Watch web requests: call a webhook or any API when a part of your screen changes, with every value, limit and rule.">
 <meta name="theme-color" content="#14161A">
 <meta name="author" content="Nando Sangenetto">
-<link rel="canonical" href="https://snibtech.github.io/region-watch/automate-guide.html">
+<link rel="canonical" href="https://snibtech.github.io/region-watch/web-requests-guide.html">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Region Watch">
-<meta property="og:url" content="https://snibtech.github.io/region-watch/automate-guide.html">
-<meta property="og:title" content="Region Watch: web requests and commands, step by step">
-<meta property="og:description" content="A guide to Region Watch actions: send a web request or run a command when a part of your screen changes, with every value, limit and rule.">
+<meta property="og:url" content="https://snibtech.github.io/region-watch/web-requests-guide.html">
+<meta property="og:title" content="Region Watch: web requests, step by step">
+<meta property="og:description" content="A guide to Region Watch web requests: call a webhook or any API when a part of your screen changes, with every value, limit and rule.">
 <meta property="og:image" content="https://snibtech.github.io/region-watch/og.png">
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="Region Watch: a dashed box around a build status that turned to Passed, and a notification saying it changed.">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="Region Watch: web requests and commands, step by step">
-<meta name="twitter:description" content="A guide to Region Watch actions: send a web request or run a command when a part of your screen changes, with every value, limit and rule.">
+<meta name="twitter:title" content="Region Watch: web requests, step by step">
+<meta name="twitter:description" content="A guide to Region Watch web requests: call a webhook or any API when a part of your screen changes, with every value, limit and rule.">
 <meta name="twitter:image" content="https://snibtech.github.io/region-watch/og.png">
 <link rel="icon" href="icon.png">
 <style>
@@ -236,18 +236,18 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
 <main class="guide">
 <div class="wrap">
   <p class="kicker">Guide</p>
-  <h1>Web requests and commands, step by step.</h1>
-  <p class="intro">A watch can do more than notify: when its area changes it can call an address on the web or run a program on your computer. This guide builds one of each, then lists every value, limit and rule in one place.</p>
+  <h1>Web requests, step by step.</h1>
+  <p class="intro">When a watch's area changes, Region Watch can call an address on the web: a Discord or Slack webhook, a Telegram bot, your own API. This guide builds one, then lists every value, limit and rule.</p>
 
   <h2>Where it lives</h2>
   <ol>
     <li>Open a watch and go to its <b>When it changes</b> page.</li>
-    <li>Press <b>+ Web request</b> or <b>+ Command</b>. A watch can have up to five in all.</li>
+    <li>Press <b>+ Web request</b>. A watch can have up to five web requests and commands in all.</li>
     <li>Fill it in, press <b>Test</b>, then <b>Save</b>.</li>
   </ol>
-  <p><b>Test</b> sends it for real, once, with example values, and shows what was sent and what came back. After that, <b>History</b> shows what each one did for every change.</p>
+  <p><b>Test</b> runs it for real, once, with example values, and shows what was sent and what came back. After that, <b>History</b> shows what it did for every change.</p>
 
-  <h2><span class="n">1</span>A web request: a message in Discord</h2>
+  <h2>An example: a message in Discord</h2>
   <ol>
     <li>In Discord, open the channel's settings, then <b>Integrations → Webhooks</b>, make a webhook and copy its address.</li>
     <li>In Region Watch, add a web request and choose <b>Start from… → Discord: a message</b>.</li>
@@ -284,19 +284,6 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
   </table>
   </div>
 
-  <h2><span class="n">2</span>A command: play a sound, run a script</h2>
-  <ol>
-    <li>Add a command and choose a start: play a sound, run a PowerShell, shell or Python script, open a file or app, copy the after picture to a folder, or run an agent.</li>
-    <li>Or build it yourself: the program in the first field, then its arguments <b>one per row</b>. Each row arrives as exactly one argument, whatever it contains, so there is nothing to quote.
-<pre><code>curl
-  -d
-  {{watch.name}} changed: {{percent}}%
-  https://ntfy.sh/my-topic</code></pre></li>
-    <li>Optionally set a folder to run in, environment values and a time limit.</li>
-    <li>Press <b>Test</b>. The card shows what the program printed and how it ended.</li>
-  </ol>
-  <p>The command is started directly, never through a shell, so a value from the change can never turn into a second command. It runs with your rights on your computer, and is stopped after the time you set (60 seconds unless you change it, 10 minutes at most) together with everything it started.</p>
-
   <h2>Reference</h2>
 
   <h3>Values</h3>
@@ -311,21 +298,9 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
       <tr><td><code>{{percent}}</code></td><td>How much changed, in percent</td></tr>
       <tr><td><code>{{picture.width}}</code>, <code>{{picture.height}}</code></td><td>The size of the pictures</td></tr>
       <tr><td><code>{{test}}</code></td><td><code>true</code> when you pressed Test</td></tr>
-      <tr><td><code>{{before}}</code>, <code>{{after}}</code></td><td>Commands only: the two picture files</td></tr>
-      <tr><td><code>{{folder}}</code></td><td>Commands only: the folder of that watch's pictures</td></tr>
     </tbody>
   </table>
   </div>
-
-  <h3>What a command finds in its environment</h3>
-<pre><code>REGION_WATCH_NAME=Build status
-REGION_WATCH_ID=w1796860800000
-REGION_WATCH_TIME=1796868847000
-REGION_WATCH_PERCENT=64.2
-REGION_WATCH_BEFORE=…/before.png
-REGION_WATCH_AFTER=…/after.png
-REGION_WATCH_FOLDER=…
-REGION_WATCH_TEST=0</code></pre>
 
   <h3>"The change as JSON"</h3>
   <p>With this body the address receives the following, or a form with the two PNG files when you ask for the pictures:</p>
@@ -343,13 +318,13 @@ REGION_WATCH_TEST=0</code></pre>
   <ul>
     <li><b>How many:</b> up to five web requests and commands on one watch.</li>
     <li><b>How often:</b> at most once every 5 seconds and 30 times an hour. Every change is still recorded.</li>
-    <li><b>Time limit for a command:</b> 60 seconds unless you change it, 10 minutes at most.</li>
     <li><b>Secrets:</b> the address and anything ticked Secret show as dots and are kept out of History and the phone page.</li>
     <li><b>A slow action holds the next ones back:</b> while one is still running, that watch's next changes skip their actions. Put a slow one last and raise the watch's quiet time.</li>
     <li><b>Who can add them:</b> only you, in the app. The phone page, the command line and AI agents cannot add, change or run a web request or a command.</li>
   </ul>
 
-  <p class="fine">Every detail, with the retry rules: <a href="https://github.com/SnibTech/region-watch/blob/main/TECHNICAL.md#triggers-when-a-change-counts-and-what-it-does">the technical reference</a>. <a href="./#automate">Back to Region Watch</a>.</p>
+
+  <p class="fine"><a href="commands-guide.html">The guide to commands</a> · Every detail, with the retry rules: <a href="https://github.com/SnibTech/region-watch/blob/main/TECHNICAL.md#triggers-when-a-change-counts-and-what-it-does">the technical reference</a> · <a href="./#automate">Back to Region Watch</a></p>
 </div>
 </main>
 
