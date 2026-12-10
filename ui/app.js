@@ -558,7 +558,7 @@ function renderSettings() {
     <div class="field"><span>Pictures folder</span>
       <div class="folder"><span class="path" title="${esc(s.folder)}"><bdi>${esc(s.folder)}</bdi></span>
         <button type="button" class="btn small" data-do="open">Open</button><button type="button" class="btn small" data-do="change">Change</button></div></div>
-    <p class="small muted push-down">Version ${esc(state.version)} · Pictures stay on this computer.</p>
+    <p class="small muted push-down">Region Watch ${esc(state.version)} · made by Nando Sangenetto · <button type="button" class="link" data-do="site">project page</button><br>Pictures stay on this computer.</p>
     <div>${state.update ? '<button type="button" class="btn small" data-do="update">Update now</button>' : '<button type="button" class="btn small" data-do="check">Check for updates</button>'}</div>
     <p class="small muted hint" id="update-note">${state.update ? `Version ${esc(state.update)} is ready.` : ''}</p>`;
   if (remoteInfo && Date.now() - remoteInfo.at < 10000) showRemote(remoteInfo);
@@ -596,6 +596,7 @@ $('#settings').addEventListener('click', async (e) => {
   const b = e.target.closest('[data-do]');
   if (!b) return;
   if (b.dataset.do === 'open') call('open_folder', { id: null });
+  if (b.dataset.do === 'site') call('open_site');
   if (b.dataset.do === 'change') { await call('choose_folder'); await refresh(); }
   if (b.dataset.do === 'copy') {
     await navigator.clipboard.writeText($('#remote-url bdi').textContent).catch(() => fail('Could not copy the address.'));

@@ -2,6 +2,7 @@
 name = "region-watch"
 version = "0.4.1"
 description = "Watches parts of the screen and tells you when they change"
+authors = ["Nando Sangenetto"]
 edition = "2021"
 
 [build-dependencies]

@@ -623,6 +623,12 @@ fn choose_folder(app: AppHandle, shared: State<App>) -> Result<Option<String>, S
     Ok(Some(folder))
 }
 
+/// The project page, opened in the browser. The address is fixed here, never taken from the window.
+#[tauri::command]
+fn open_site(app: AppHandle) -> Result<(), String> {
+    app.opener().open_url("https://snibtech.github.io/region-watch/", None::<&str>).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn open_folder(app: AppHandle, shared: State<App>, id: Option<String>) -> Result<(), String> {
     let mut dir = shared.folder();
@@ -824,7 +830,7 @@ fn main() {
             check_update,
             install_update,
             choose_folder,
-            open_folder,
+            open_folder, open_site,
             request_screen_access,
             list_windows,
             window_preview,
