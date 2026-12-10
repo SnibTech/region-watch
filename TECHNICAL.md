@@ -278,6 +278,8 @@ A Wayland desktop does not let a program take pictures of the screen. The app as
 - **Units.** A region is kept in the desktop's units, not the screen's pixels, and the picture is cut by the ratio between the two, so a scaled screen works without the region moving. (Tried at 100% only so far.)
 - **Windows.** Watching one window is not possible on Wayland: the desktop does not let a program list or picture other programs' windows. The window says so and points to a region watch or the X11 session.
 - **Notifications on KDE.** Plasma in a Wayland session goes into "Do not disturb" for as long as a program is shown the screen, which is all the time Region Watch watches there, and then only lists notifications without showing them. Urgent ones are still shown, so on KDE with Wayland the app sends its notifications as urgent. Plasma keeps an urgent one on the screen until it is closed; a newer one for the same watch takes its place, so there is one per watch at most. GNOME, and KDE with X11, get ordinary notifications.
+- **No tray.** Tray icons on Linux are a service of the desktop that GNOME does not have by itself: Ubuntu adds it with an extension, Fedora does not. The app asks the session bus whether `org.kde.StatusNotifierWatcher` has an owner. Without one, closing the window minimises it instead of hiding it, a start at sign-in comes up minimised (asked 12 seconds after the start, because the tray may come up later than the app), and Settings says so and how to quit (untick the setting, close the window).
+- **The share token** is written to `screen-share-token` in the settings folder, readable by the owner alone. The folder is made first: on the very first start it does not exist yet when the desktop answers.
 
 ### X11
 

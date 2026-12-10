@@ -582,6 +582,7 @@ fn get_state(app: AppHandle, shared: State<App>) -> serde_json::Value {
         "recent": recent,
         "pausedAll": shared.paused_all.load(Ordering::Relaxed),
         "platform": std::env::consts::OS,
+        "tray": tray_shown(),
         "screenAccess": access::allowed(),
         "sharing": sharing(),
         "version": app.package_info().version.to_string(),
@@ -1266,6 +1267,24 @@ fn show_main(app: &AppHandle) {
     }
 }
 
+/// Whether the desktop shows tray icons. On Linux that is a service of the desktop which
+/// GNOME does not have by itself (Ubuntu adds it with an extension, Fedora does not).
+/// Without it a hidden window could only be brought back by starting the app again, and
+/// nothing would show that it runs.
+#[cfg(target_os = "linux")]
+fn tray_shown() -> bool {
+    use std::sync::OnceLock;
+    static BUS: OnceLock<Option<zbus::Connection>> = OnceLock::new();
+    let Some(bus) = BUS.get_or_init(|| pollster::block_on(zbus::Connection::session()).ok()) else { return true };
+    let asked = pollster::block_on(bus.call_method(Some("org.freedesktop.DBus"), "/org/freedesktop/DBus", Some("org.freedesktop.DBus"), "NameHasOwner", &("org.kde.StatusNotifierWatcher",)));
+    asked.ok().and_then(|answer| answer.body().deserialize::<bool>().ok()).unwrap_or(true)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn tray_shown() -> bool {
+    true
+}
+
 /// Shows a desktop notification.
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn notify(app: &AppHandle, title: &str, body: &str) {
@@ -1617,6 +1636,22 @@ fn main() {
 
             if !std::env::args().any(|a| a == "--hidden") {
                 show_main(&handle);
+            } else if cfg!(target_os = "linux") {
+                // Started with the sign-in, to the tray. Where the desktop shows no tray
+                // icons the window comes up minimised instead, or nothing would show that
+                // the app runs. Asked after a while: at sign-in the tray may start later.
+                let handle = handle.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_secs(12));
+                    if !tray_shown() {
+                        if let Some(w) = handle.get_webview_window("main") {
+                            if !w.is_visible().unwrap_or(true) {
+                                let _ = w.minimize();
+                                let _ = w.show();
+                            }
+                        }
+                    }
+                });
             }
             if remote {
                 // Asking Tailscale takes a moment: not while the app is starting.
@@ -1651,7 +1686,8 @@ fn main() {
                 let shared = window.state::<App>();
                 if shared.config.held().settings.keep_in_tray {
                     api.prevent_close();
-                    let _ = window.hide();
+                    // no tray icon to bring a hidden window back with: it is minimised instead
+                    let _ = if tray_shown() { window.hide() } else { window.minimize() };
                 } else {
                     window.app_handle().exit(0);
                 }

@@ -1049,7 +1049,8 @@ function renderSettings() {
     <h2>General</h2>
     <div class="checks">
       <label class="check"><input type="checkbox" data-key="autostart"${s.autostart ? ' checked' : ''}> Start when I sign in</label>
-      <label class="check"><input type="checkbox" data-key="keepInTray"${s.keepInTray ? ' checked' : ''}> Keep watching in the ${state.platform === 'macos' ? 'menu bar' : 'tray'} when the window is closed</label>
+      <label class="check"><input type="checkbox" data-key="keepInTray"${s.keepInTray ? ' checked' : ''}> Keep watching ${state.tray === false ? '' : `in the ${state.platform === 'macos' ? 'menu bar' : 'tray'} `}when the window is closed</label>
+      ${state.tray === false ? '<p class="small muted hint under">This desktop shows no tray icons, so closing the window only minimises it. To quit Region Watch, untick this and close the window.</p>' : ''}
       <label class="check"><input type="checkbox" data-key="notifications"${s.notifications ? ' checked' : ''}> Desktop notifications</label>
     </div>
     <h2>Phone and other devices</h2>

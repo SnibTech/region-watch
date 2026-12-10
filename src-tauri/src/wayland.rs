@@ -286,6 +286,11 @@ fn session(run: u64, token_file: Option<PathBuf>) {
 fn keep_token(file: &std::path::Path, token: &str) {
     use std::io::Write as _;
     use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+    // on the very first start the folder is not there yet: the token would be lost and the
+    // desktop would ask once more at the next start
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
     // made for the owner alone from the start; an older file may still be open to others
     if let Ok(mut f) = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(file) {
         let _ = f.set_permissions(std::fs::Permissions::from_mode(0o600));
