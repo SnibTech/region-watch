@@ -38,13 +38,16 @@ function dayLabel(ms) {
 }
 
 let toastTimer = 0;
-function fail(error) {
+function toast(text, ok) {
   const el = $('#toast');
-  el.textContent = String(error);
+  el.textContent = String(text);
+  el.className = ok ? 'ok' : '';
   el.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { el.hidden = true; }, 6000);
+  toastTimer = setTimeout(() => { el.hidden = true; }, ok ? 2000 : 6000);
 }
+const fail = (error) => toast(error, false);
+const say = (text) => toast(text, true);
 const call = (cmd, args) => invoke(cmd, args).catch((e) => { fail(e); throw e; });
 
 /** Fills every <img data-pic="watch/file.png"> under `root`. */
@@ -61,6 +64,7 @@ function loadPictures(root, cache) {
 }
 
 function show(next) {
+  if (next !== 'edit') deleteAsk = false;
   view = next;
   for (const s of $$('main > section')) s.hidden = s.id !== view;
   // changes that came in while another page was open are not in the list yet
@@ -91,6 +95,21 @@ async function refresh() {
 
 // ---------- Watches ----------
 
+// Every status pill is as wide as the widest status word in the font in use, so what
+// stands next to it is at the same place in every row.
+function sizePills() {
+  const probe = document.createElement('span');
+  probe.className = 'pill';
+  probe.style.cssText = 'position:absolute;visibility:hidden;width:auto;padding:3px 9px';
+  document.body.append(probe);
+  let widest = 0;
+  for (const word of ['Paused', 'Waiting', 'Problem', 'Changed', 'Watching']) { probe.textContent = word; widest = Math.max(widest, probe.getBoundingClientRect().width); }
+  probe.remove();
+  if (widest) document.documentElement.style.setProperty('--pill-w', Math.ceil(widest) + 'px');
+}
+sizePills();
+document.fonts?.ready.then(sizePills);
+
 function statusOf(item) {
   if (!item.watch.enabled || state.pausedAll) return ['paused', 'Paused'];
   if (item.waiting) return ['paused', 'Waiting'];
@@ -103,25 +122,25 @@ function statusOf(item) {
 // again until the button is pressed.
 function sharingBanner() {
   if (state.sharing !== 'stopped') return '';
-  return '<div class="banner bad"><span>The screen is not being shared with Region Watch, so nothing is watched. Regions are places on the screen you share.</span><button type="button" class="link push" data-do="share">Share the screen again</button></div>';
+  return '<div class="banner bad"><span>The screen is not being shared with Region Watch, so nothing is watched. Regions are places on the screen you share.</span><button type="button" class="link" data-do="share">Share the screen again</button></div>';
 }
 
 // Something that went wrong while starting, such as a settings file that could not be read.
 function noticeBanner() {
   if (!state.notice) return '';
-  return `<div class="banner bad"><span>${esc(state.notice)}</span><button type="button" class="link push" data-do="notice">OK</button></div>`;
+  return `<div class="banner bad"><span>${esc(state.notice)}</span><button type="button" class="link" data-do="notice">OK</button></div>`;
 }
 
 // macOS only: without the Screen Recording permission a capture shows just the wallpaper.
 function accessBanner() {
   if (state.screenAccess !== false) return '';
-  return '<div class="banner bad"><span>Region Watch is not allowed to see the screen. Turn it on under Privacy &amp; Security → Screen Recording, then quit and open Region Watch again. If it already looks on there, remove Region Watch from that list with the minus button, add it again, then quit and open Region Watch.</span><button type="button" class="link push" data-do="access">Open settings</button></div>';
+  return '<div class="banner bad"><span>Region Watch is not allowed to see the screen. Turn it on under Privacy &amp; Security → Screen Recording, then quit and open Region Watch again. If it already looks on there, remove Region Watch from that list with the minus button, add it again, then quit and open Region Watch.</span><button type="button" class="link" data-do="access">Open settings</button></div>';
 }
 
 // A newer version was found. Nothing is installed until the button is pressed.
 function updateBanner() {
   if (!state.update) return '';
-  return `<div class="banner"><span>Version ${esc(state.update)} is ready. Region Watch closes, updates and opens again.</span><button type="button" class="link push" data-do="update">Update now</button></div>`;
+  return `<div class="banner"><span>Version ${esc(state.update)} is ready. Region Watch closes, updates and opens again.</span><button type="button" class="link" data-do="update">Update now</button></div>`;
 }
 
 async function installUpdate(b) {
@@ -146,20 +165,20 @@ function renderWatches() {
       : `<span class="meta">${w.window ? esc(w.window.app) : w.w + ' × ' + w.h} · ${every(w.intervalMs)} · ${w.threshold}%</span>`;
     return `<div class="watch ${cls}">
       <div class="thumb"><img alt="" data-pic="${esc(w.id)}/thumb.png"></div>
-      <button type="button" class="text" data-do="edit" data-id="${esc(w.id)}" aria-label="Edit ${esc(w.name)}"><span class="name">${esc(w.name)}</span>${meta}</button>
+      <button type="button" class="text" data-do="edit" data-id="${esc(w.id)}" aria-label="Edit ${esc(w.name)}" title="${esc(w.name)}"><span class="name">${esc(w.name)}</span>${meta}</button>
       <button type="button" class="icon" data-do="history" data-id="${esc(w.id)}" aria-label="History of ${esc(w.name)}" title="History">${CLOCK}</button>
       <span class="pill ${cls}">${label}</span>
-      <input type="checkbox" data-do="toggle" data-id="${esc(w.id)}" aria-label="Watch ${esc(w.name)}"${w.enabled ? ' checked' : ''}>
+      <label class="tick-box"><input type="checkbox" data-do="toggle" data-id="${esc(w.id)}" aria-label="Watch ${esc(w.name)}"${w.enabled ? ' checked' : ''}></label>
     </div>`;
   }).join('');
   if (dropRecent && !state.recent.some((e) => e.watch + '/' + e.time === dropRecent)) dropRecent = null;
   const recent = state.recent.map((e) => (e.watch + '/' + e.time === dropRecent
-    ? `<div class="banner bad ask"><span>Delete this change of ${esc(e.name)} and its pictures?</span><button type="button" class="link push" data-do="drop-yes" data-id="${esc(e.watch)}" data-time="${e.time}">Delete</button><button type="button" class="link" data-do="drop-no">Cancel</button></div>`
+    ? `<div class="banner bad ask"><span>Delete this change of ${esc(e.name)} and its pictures?</span><button type="button" class="link danger" data-do="drop-yes" data-id="${esc(e.watch)}" data-time="${e.time}">Delete</button><button type="button" class="link" data-do="drop-no">Cancel</button></div>`
     : `<div class="pair"><button type="button" class="row recent" data-do="history" data-id="${esc(e.watch)}" data-time="${e.time}">
-      <span class="time muted">${shortTime(e.time)}</span><span>${esc(e.name)}</span><span class="pct">${pct(e.percent)}</span></button>
+      <span class="time muted">${shortTime(e.time)}</span><span class="name" title="${esc(e.name)}">${esc(e.name)}</span><span class="pct">${pct(e.percent)}</span></button>
       <button type="button" class="icon" data-do="drop" data-id="${esc(e.watch)}" data-time="${e.time}" aria-label="Delete the change of ${esc(e.name)} at ${shortTime(e.time)}" title="Delete">${BIN}</button></div>`)).join('');
   el.innerHTML = `<h1>Watches</h1>
-    ${noticeBanner()}${updateBanner()}${accessBanner()}${sharingBanner()}${state.pausedAll ? '<div class="banner"><span>All watches are paused.</span><button type="button" class="link push" data-do="resume">Resume</button></div>' : ''}
+    ${noticeBanner()}${updateBanner()}${accessBanner()}${sharingBanner()}${state.pausedAll ? '<div class="banner"><span>All watches are paused.</span><button type="button" class="link" data-do="resume">Resume</button></div>' : ''}
     <div class="list">${rows}</div>
     ${recent ? `<h2>Recent changes</h2><div class="list">${recent}</div>` : ''}
     <div class="bottom"><button type="button" class="btn primary" data-do="new">+ New watch</button></div>`;
@@ -217,7 +236,7 @@ function renderPick() {
   else if (wins && !wins.length) list = '<p class="small muted">No open windows found. Minimized windows are not listed.</p>';
   else if (wins) {
     list = '<h2>Open windows</h2><div class="list">' + wins.map((w, i) => `<button type="button" class="row win" data-win="${i}">
-      <span class="thumb"><img alt=""></span><span class="text"><span class="name">${esc(w.title)}</span><span class="meta">${esc(w.app)} · ${w.w} × ${w.h}</span></span></button>`).join('') + '</div>';
+      <span class="thumb"><img alt=""></span><span class="text"><span class="name" title="${esc(w.title)}">${esc(w.title)}</span><span class="meta">${esc(w.app)} · ${w.w} × ${w.h}</span></span></button>`).join('') + '</div>';
   }
   el.innerHTML = `<div class="head"><button type="button" class="link" data-do="cancel" aria-label="Back">←</button><h1>What to watch</h1></div>
     <div class="buttons"><button type="button" class="btn" data-do="region">Part of the screen</button><button type="button" class="btn" data-do="windows" aria-pressed="${wins !== null}">A window</button></div>
@@ -254,7 +273,7 @@ function renderEdit() {
   const el = $('#edit');
   el.innerHTML = `<div class="head"><button type="button" class="link" data-do="cancel" aria-label="Back to watches">←</button><h1>${d.id ? 'Edit watch' : 'New watch'}</h1></div>
     ${d.window ? `<div class="region"><button type="button" class="thumb" data-do="where" title="Show on screen"${d.full ? ' hidden' : ''}><img alt="The watched window" id="preview"></button>
-      <span class="small muted clip">${esc(d.window.app)} · ${esc(d.window.title)}</span><button type="button" class="link push" data-do="where">Show on screen</button><button type="button" class="link" data-do="pick">Pick again</button></div>
+      <span class="small muted clip" title="${esc(d.window.app)} · ${esc(d.window.title)}">${esc(d.window.app)} · ${esc(d.window.title)}</span><button type="button" class="link push" data-do="where">Show on screen</button><button type="button" class="link" data-do="pick">Pick again</button></div>
       ${d.full ? `<div class="crop" id="crop"><img alt="The window" id="full" draggable="false"><span class="mark-box" id="crop-box" hidden>${['n', 's', 'w', 'e', 'nw', 'ne', 'sw', 'se'].map((h) => `<i data-h="${h}"></i>`).join('')}</span></div>
       <p class="small muted hint">${d.window.area ? 'Watching the box: drag it to move it, its edges to resize it, or drag elsewhere for a new one. <button type="button" class="link" data-do="whole">Watch the whole window</button>' : 'Watching the whole window. Drag on the picture to watch only a part of it.'}</p>` : (d.fullWhy ? `<p class="small muted hint">${esc(d.fullWhy)}</p>` : '')}`
     : `<div class="region"><button type="button" class="thumb" data-do="where" title="Show on screen"><img alt="The watched part of the screen" id="preview"></button>
@@ -272,7 +291,8 @@ function renderEdit() {
       <label class="check"><input id="f-faint" type="checkbox"${d.ignoreFaint ? ' checked' : ''}> Ignore faint differences (blinking cursor, noise)</label>
       <label class="check"><input id="f-notify" type="checkbox"${d.notify ? ' checked' : ''}> Show a notification</label>
     </div>
-    <div class="region"><span class="small clip"><b>When it changes</b> · ${esc(triggerSummary(d))}</span><button type="button" class="link push" data-do="trigger">Set up</button></div>
+    <div class="region"><span class="small clip" title="${esc(triggerSummary(d))}"><b>When it changes</b> · ${esc(triggerSummary(d))}</span><button type="button" class="link push" data-do="trigger">Set up</button></div>
+    ${deleteAsk ? '<div class="banner bad ask"><span>Delete this watch? This cannot be undone.</span><button type="button" class="link danger" data-do="delete-yes">Delete</button><button type="button" class="link" data-do="delete-no">Cancel</button></div>' : ''}
     <div class="bottom">
       <button type="button" class="btn primary" data-do="save">${d.id ? 'Save' : 'Start watching'}</button>
       <button type="button" class="btn" data-do="cancel">Cancel</button>
@@ -407,7 +427,7 @@ $('#edit').addEventListener('change', (e) => {
   if (['f-x', 'f-y', 'f-w', 'f-h'].includes(e.target.id)) { readForm(); redraw(renderEdit); }
 });
 
-let deleteArmed = 0;
+let deleteAsk = false; // the question before a watch is deleted is on the page
 $('#edit').addEventListener('click', async (e) => {
   const b = e.target.closest('[data-do]');
   if (!b) return;
@@ -425,21 +445,23 @@ $('#edit').addEventListener('click', async (e) => {
   if (b.dataset.do === 'cancel') show('watches');
   if (b.dataset.do === 'save') {
     const { preview, full, fullWhy, moved, ...watch } = draft;
-    await call('save_watch', { watch });
+    b.disabled = true;
+    try { await call('save_watch', { watch }); } finally { b.disabled = false; }
     await refresh();
     show('watches');
+    say(watch.id ? 'Saved.' : 'Watching.');
   }
-  if (b.dataset.do === 'delete') {
-    if (Date.now() > deleteArmed) { // first press asks, second press within 4 seconds deletes
-      deleteArmed = Date.now() + 4000;
-      b.textContent = 'Really?';
-      setTimeout(() => { if (b.isConnected) b.textContent = 'Delete'; }, 4000);
-      return;
-    }
-    deleteArmed = 0;
+  if (b.dataset.do === 'delete' || b.dataset.do === 'delete-no') {
+    deleteAsk = b.dataset.do === 'delete';
+    renderEdit();
+    if (deleteAsk) $('#edit .banner.ask').scrollIntoView({ block: 'nearest' });
+  }
+  if (b.dataset.do === 'delete-yes') {
+    b.disabled = true;
     await call('delete_watch', { id: draft.id });
     await refresh();
     show('watches');
+    say('Watch deleted.');
   }
 });
 
@@ -476,7 +498,7 @@ const whole = (a) => (a.kind === 'web' ? { ...newWeb(), ...a } : { ...newCommand
 
 // Rows of name and value. `secret`: with the tick that hides the value.
 function pairs(list, rows, what, secret) {
-  const lines = rows.map((r, n) => `<div class="kv" data-row="${n}">
+  const lines = rows.map((r, n) => `<div class="kv${secret ? ' secret' : ''}" data-row="${n}">
       <input type="text" data-n aria-label="Name of the ${what}" placeholder="Name" spellcheck="false" autocomplete="off" value="${esc(r.name)}">
       <input type="${secret && r.secret ? 'password' : 'text'}" data-v data-fill aria-label="Value of the ${what}" placeholder="Value" spellcheck="false" autocomplete="off" value="${esc(r.value)}">
       ${secret ? `<label class="hide" title="Shown as dots here, and never in History or the log"><input type="checkbox" data-s${r.secret ? ' checked' : ''}> Secret</label>` : ''}
@@ -508,7 +530,7 @@ const VALUE_SAYS = {
 function foot(i, sent, got) {
   const said = tested[i];
   const pane = (title, text) => (text ? `<div class="field"><span>${title}</span><pre class="shown">${esc(text)}</pre></div>` : '');
-  return `<div class="line"><button type="button" class="btn small" data-do="test" data-i="${i}">Test</button><button type="button" class="link push" data-do="remove" data-i="${i}">Remove</button></div>
+  return `<div class="line"><button type="button" class="btn small" data-do="test" data-i="${i}">Test</button><button type="button" class="link danger push" data-do="remove" data-i="${i}">Remove</button></div>
     <p class="result${said ? (said.ok ? ' ok' : ' bad') : ''}" data-result="${i}">${said ? esc(said.result) : ''}</p>
     <div data-shown="${i}">${said ? pane(sent, said.sent) + pane(got, said.got) : ''}</div>`;
 }
@@ -523,8 +545,8 @@ function requestCard(a, i) {
   if (b.kind === 'multipart') body = `${pairs('fields', b.fields, 'field', false)}
       <div class="kv two"><div class="field"><label>Field name of the before picture</label><input type="text" data-f="before" spellcheck="false" placeholder="Leave empty to send none" value="${esc(b.before)}"></div>
       <div class="field"><label>Field name of the after picture</label><input type="text" data-f="after" spellcheck="false" placeholder="Leave empty to send none" value="${esc(b.after)}"></div></div>`;
-  if (b.kind === 'text') body = `<input type="text" data-f="contentType" spellcheck="false" aria-label="Content type" placeholder="text/plain; charset=utf-8" value="${esc(b.contentType)}"><textarea data-f="text" data-fill rows="4" spellcheck="false" aria-label="The text">${esc(b.text)}</textarea>`;
-  return `<div class="card" data-action="${i}"><div class="line"><span class="title">Send a web request</span><span class="push"></span>${startFrom(help.requests, i)}</div>
+  if (b.kind === 'text') body = `<div class="field"><label>Content type</label><input type="text" data-f="contentType" spellcheck="false" placeholder="text/plain; charset=utf-8" value="${esc(b.contentType)}"></div><textarea data-f="text" data-fill rows="4" spellcheck="false" aria-label="The text">${esc(b.text)}</textarea>`;
+  return `<div class="card" data-action="${i}"><div class="line"><span class="title clip">Send a web request</span><span class="push"></span>${startFrom(help.requests, i)}</div>
     ${started[i] ? `<p class="small muted hint">${esc(started[i])}</p>` : ''}
     <h3>Request</h3>
     <div class="field"><label>Method and address</label>
@@ -541,7 +563,7 @@ function requestCard(a, i) {
 function commandCard(a, i) {
   const args = a.args.map((arg, n) => `<div class="kv one" data-row="${n}"><input type="text" data-v data-fill aria-label="Argument ${n + 1}" spellcheck="false" autocomplete="off" value="${esc(arg)}">
       <button type="button" class="link" data-do="row-drop" data-list="args" data-n="${n}" aria-label="Remove this argument">×</button></div>`).join('');
-  return `<div class="card" data-action="${i}"><div class="line"><span class="title">Run a command</span><span class="push"></span>${startFrom(help.commands, i)}</div>
+  return `<div class="card" data-action="${i}"><div class="line"><span class="title clip">Run a command</span><span class="push"></span>${startFrom(help.commands, i)}</div>
     ${started[i] ? `<p class="small muted hint">${esc(started[i])}</p>` : ''}
     <p class="warn">This command runs with your rights on this computer, every time this watch fires.</p>
     <h3>Command</h3>
@@ -780,10 +802,10 @@ function renderHistory() {
   const count = hist.picked ? hist.picked.size : 0;
   const name = esc((state.watches.find((i) => i.watch.id === hist.id) || { watch: { name: '' } }).watch.name);
   const question = { one: `Delete the change of ${time(sel.time)} and its pictures?`, picked: `Delete ${count} ${count === 1 ? 'change' : 'changes'} and their pictures?`, all: `Delete all ${hist.events.length} changes of ${name} and their pictures? The watch itself stays.` }[hist.ask];
-  const asking = question ? `<div class="banner bad ask"><span>${question} This cannot be undone.</span><button type="button" class="link push" data-do="delete-yes">Delete</button><button type="button" class="link" data-do="delete-no">Cancel</button></div>` : '';
+  const asking = question ? `<div class="banner bad ask"><span>${question} This cannot be undone.</span><button type="button" class="link danger" data-do="delete-yes">Delete</button><button type="button" class="link" data-do="delete-no">Cancel</button></div>` : '';
   const tools = hist.picked
-    ? `<div class="tools"><span>${count} selected</span><button type="button" class="link push" data-do="pick-all">${count === hist.events.length ? 'None' : 'All'}</button><button type="button" class="link" data-do="ask-picked"${count ? '' : ' disabled'}>Delete</button><button type="button" class="link" data-do="pick-stop">Done</button></div>`
-    : `<div class="tools"><button type="button" class="link push" data-do="pick-start">Select</button><button type="button" class="link" data-do="ask-all">Clear history</button></div>`;
+    ? `<div class="tools"><span>${count} selected</span><button type="button" class="link push" data-do="pick-all">${count === hist.events.length ? 'None' : 'All'}</button><button type="button" class="link danger" data-do="ask-picked"${count ? '' : ' disabled'}>Delete</button><button type="button" class="link" data-do="pick-stop">Done</button></div>`
+    : `<div class="tools"><button type="button" class="link push" data-do="pick-start">Select</button><button type="button" class="link danger" data-do="ask-all">Clear history</button></div>`;
   const did = (hist.done || []).filter((d) => d.change === sel.time).reverse()
     .map((d) => `<p class="result ${d.ok ? 'ok' : 'bad'}">${esc(d.word)} · ${esc(d.label)}: ${esc(d.result)}${d.ms >= 1000 ? ` (${(d.ms / 1000).toFixed(1)} s)` : ''}</p>`).join('');
   el.innerHTML = `${picker}
@@ -869,19 +891,19 @@ function renderSettings() {
       <label class="check"><input type="checkbox" data-key="keepInTray"${s.keepInTray ? ' checked' : ''}> Keep watching in the ${state.platform === 'macos' ? 'menu bar' : 'tray'} when the window is closed</label>
       <label class="check"><input type="checkbox" data-key="notifications"${s.notifications ? ' checked' : ''}> Desktop notifications</label>
       <label class="check"><input type="checkbox" data-key="remote" id="s-remote"${s.remote ? ' checked' : ''} disabled> Show on my other devices over Tailscale</label>
-      <p class="small muted hint" id="remote-note">Looking for Tailscale…</p>
-      <div class="folder" id="remote-url" hidden><span class="path"><bdi></bdi></span>
+      <p class="small muted hint under" id="remote-note">Looking for Tailscale…</p>
+      <div class="folder under" id="remote-url" hidden><span class="path"><bdi></bdi></span>
         <button type="button" class="btn small" data-do="copy">Copy</button><button type="button" class="btn small" data-do="test">Test</button></div>
-      <div class="qr" id="remote-qr" hidden><img alt="The address as a QR code" width="132" height="132"><p class="small muted hint">On your phone: be signed in to Tailscale, point the camera here, then press <b>Turn on notifications</b> at the top of the page. On an iPhone or iPad first add the page to the Home Screen (Share, then Add to Home Screen) and open it from there.</p></div>
+      <div class="qr under" id="remote-qr" hidden><img alt="The address as a QR code" width="132" height="132"><p class="small muted hint">On your phone: be signed in to Tailscale, point the camera here, then press <b>Turn on notifications</b> at the top of the page. On an iPhone or iPad first add the page to the Home Screen (Share, then Add to Home Screen) and open it from there.</p></div>
       <label class="check"><input type="checkbox" data-key="updates"${s.updates ? ' checked' : ''}> Look for updates</label>
     </div>
     <div class="field"><label for="s-keep">Keep changes for</label><select id="s-keep" data-key="keepDays">${options(KEEP, s.keepDays)}</select></div>
     <div class="field"><span>Pictures folder</span>
       <div class="folder"><span class="path" title="${esc(s.folder)}"><bdi>${esc(s.folder)}</bdi></span>
         <button type="button" class="btn small" data-do="open">Open</button><button type="button" class="btn small" data-do="change">Change</button></div></div>
-    <p class="small muted push-down">Region Watch ${esc(state.version)} · made by Nando Sangenetto · <button type="button" class="link" data-do="site">project page</button><br>Pictures stay on this computer.</p>
-    <div>${state.update ? '<button type="button" class="btn small" data-do="update">Update now</button>' : '<button type="button" class="btn small" data-do="check">Check for updates</button>'}</div>
-    <p class="small muted hint" id="update-note">${state.update ? `Version ${esc(state.update)} is ready.` : ''}</p>`;
+    <div class="field"><span>Version ${esc(state.version)}</span>
+      <div class="line">${state.update ? '<button type="button" class="btn small" data-do="update">Update now</button>' : '<button type="button" class="btn small" data-do="check">Check for updates</button>'}<span class="small muted" id="update-note">${state.update ? `Version ${esc(state.update)} is ready.` : ''}</span></div></div>
+    <p class="small muted push-down hint">Region Watch · made by Nando Sangenetto · <button type="button" class="link" data-do="site">project page</button><br>Pictures stay on this computer.</p>`;
   if (remoteInfo && Date.now() - remoteInfo.at < 10000) showRemote(remoteInfo);
   else invoke('remote_status').then((info) => { remoteInfo = { ...info, at: Date.now() }; if (view === 'settings') showRemote(remoteInfo); }).catch(() => {});
 }
@@ -937,6 +959,23 @@ $('#settings').addEventListener('click', async (e) => {
     const told = await call('remote_test').finally(() => { b.disabled = false; });
     $('#remote-note').textContent = told ? `Sent to ${told} ${told === 1 ? 'browser' : 'browsers'}.` : 'No browser has turned on notifications yet. Open the address on the other device first.';
   }
+});
+
+// ---------- keys ----------
+
+// Esc goes back or takes a question away; Enter in a field of Edit watch saves.
+window.addEventListener('keydown', (e) => {
+  if (e.isComposing || e.ctrlKey || e.altKey || e.metaKey) return;
+  const press = (sel) => { const b = $(sel); if (b && !b.disabled) { e.preventDefault(); b.click(); } };
+  if (e.key === 'Escape' && e.target.tagName !== 'SELECT') {
+    if (!$('#where').hidden) { $('#where').hidden = true; return; }
+    if (view === 'watches') press('#watches [data-do="drop-no"]');
+    if (view === 'pick') press('#pick [data-do="cancel"]');
+    if (view === 'edit') press(deleteAsk ? '#edit [data-do="delete-no"]' : '#edit [data-do="cancel"]');
+    if (view === 'trigger') press('#trigger [data-do="back"]');
+    if (view === 'history') press(hist.ask ? '#history [data-do="delete-no"]' : '#history [data-do="pick-stop"]');
+  }
+  if (e.key === 'Enter' && view === 'edit' && e.target.matches('#edit input[type=text], #edit input[type=number]')) press('#edit [data-do="save"]');
 });
 
 // ---------- start ----------

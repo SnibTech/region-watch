@@ -18,10 +18,24 @@ function when(ms) {
 }
 const pct = (p) => (p >= 10 ? p.toFixed(0) : p.toFixed(1)) + '%';
 
+// Every status pill as wide as the widest status word in the font in use.
+function sizePills() {
+  const probe = document.createElement('span');
+  probe.className = 'pill';
+  probe.style.cssText = 'position:absolute;visibility:hidden;width:auto;padding:3px 10px';
+  document.body.append(probe);
+  let widest = 0;
+  for (const word of Object.values(LABEL)) { probe.textContent = word; widest = Math.max(widest, probe.getBoundingClientRect().width); }
+  probe.remove();
+  if (widest) document.documentElement.style.setProperty('--pill-w', Math.ceil(widest) + 'px');
+}
+sizePills();
+if (document.fonts) document.fonts.ready.then(sizePills);
+
 function draw(state) {
   $('#watches').innerHTML = state.watches.length ? state.watches.map((w) => `<div class="card">
       <img class="thumb" alt="" src="pic/${esc(w.id)}/thumb.png?${Math.floor(state.now / 10000)}">
-      <div class="text"><b>${esc(w.name)}</b><span class="muted">${esc(w.note && w.status !== 'watching' ? w.note : w.lastChange ? 'Last change ' + when(w.lastChange) : w.window ? w.window : 'No change yet')}</span></div>
+      <div class="text"><b title="${esc(w.name)}">${esc(w.name)}</b><span class="muted">${esc(w.note && w.status !== 'watching' ? w.note : w.lastChange ? 'Last change ' + when(w.lastChange) : w.window ? w.window : 'No change yet')}</span></div>
       <span class="pill ${esc(w.status)}">${LABEL[w.status] || esc(w.status)}</span></div>`).join('')
     : '<p class="muted">Nothing is being watched on the computer yet.</p>';
   $('#recent').innerHTML = state.recent.length ? state.recent.map((e) => {
@@ -32,7 +46,7 @@ function draw(state) {
     const sure = key === asking ? `<div class="ask"><span>Delete this change and its pictures? This cannot be undone.</span>
         <button type="button" class="yes" data-delete="${esc(key)}">Delete</button><button type="button" data-cancel>Cancel</button></div>` : '';
     return `<div class="change${key === open ? ' on' : ''}"><div class="line"><button type="button" class="row" data-key="${esc(key)}" aria-expanded="${key === open}">
-        <span class="time">${when(e.time)}</span><span class="name">${esc(e.name)}</span><span class="pct">${pct(e.percent)}</span></button>
+        <span class="time">${when(e.time)}</span><span class="name" title="${esc(e.name)}">${esc(e.name)}</span><span class="pct">${pct(e.percent)}</span></button>
         <button type="button" class="bin" data-ask="${esc(key)}" aria-label="Delete the change of ${esc(e.name)} at ${when(e.time)}">${BIN}</button></div>${sure}${shots}</div>`;
   }).join('') : '<p class="muted">When something changes, the before and after show up here.</p>';
 }
