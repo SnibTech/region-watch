@@ -129,7 +129,9 @@ fn state(shared: &Shared) -> serde_json::Value {
             } else {
                 "watching"
             };
-            json!({ "id": w.id, "name": w.name, "window": w.window.as_ref().map(|t| &t.app), "status": how, "note": s.error, "lastChange": s.last_change })
+            // of a watch's actions only the kind is told here: never an address, a program or its arguments
+            let does: Vec<&str> = w.trigger.actions.iter().map(|a| a.word()).collect();
+            json!({ "id": w.id, "name": w.name, "window": w.window.as_ref().map(|t| &t.app), "status": how, "note": s.error, "lastChange": s.last_change, "does": does })
         })
         .collect();
     json!({ "watches": watches, "recent": recent, "now": store::now_ms() })
@@ -224,7 +226,7 @@ mod tests {
         std::fs::write(pictures.join("w1").join("thumb.png"), b"png-bytes").unwrap();
         std::fs::write(dir.join("secret.txt"), b"not a picture").unwrap();
         let mut config = store::load_config(&dir.join("config.json"), &pictures.to_string_lossy());
-        config.watches.push(store::Watch { id: "w1".into(), name: "Build status".into(), x: 0, y: 0, w: 30, h: 20, interval_ms: 2000, threshold: 1.5, ignore_faint: true, quiet_s: 30, notify: true, enabled: true, window: None });
+        config.watches.push(store::Watch { id: "w1".into(), name: "Build status".into(), x: 0, y: 0, w: 30, h: 20, interval_ms: 2000, threshold: 1.5, ignore_faint: true, quiet_s: 30, notify: true, enabled: true, window: None, trigger: crate::trigger::Trigger { actions: vec![crate::trigger::Action::Web { url: "https://hooks.example.com/SECRET?k=1".into(), pictures: false }, crate::trigger::Action::Command { program: "C:/tools/hidden-program.exe".into(), args: vec!["hidden-argument".into()] }], ..Default::default() } });
         let shared = Arc::new(Shared {
             config_file: dir.join("config.json"),
             config: std::sync::Mutex::new(config),
@@ -234,6 +236,7 @@ mod tests {
             push: push::Push::new(dir.clone()),
             web: Default::default(),
             remote: Default::default(),
+            acting: Default::default(),
         });
         let web = Web::start_on(shared, Some("someone@example.com".into()), 0).unwrap();
         let port = web.server.server_addr().to_ip().unwrap().port();
@@ -248,6 +251,15 @@ mod tests {
         assert_eq!(state["watches"][0]["name"], "Build status");
         assert_eq!(state["watches"][0]["status"], "watching");
         assert!(!body.contains("pictures"), "the folder's place on disk is not told");
+        assert_eq!(state["watches"][0]["does"], serde_json::json!(["Web address", "Command"]));
+        for secret in ["SECRET", "hooks.example.com", "hidden-program", "hidden-argument"] {
+            assert!(!body.contains(secret), "{secret} is not told to the page");
+        }
+        // and the page has no way to change a watch
+        for path in ["/api/watch", "/api/save_watch", "/api/trigger", "/api/state"] {
+            let post = ask(port, &format!("POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nX-Region-Watch: 1\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}")).0;
+            assert!(post == 404 || post == 405, "{path} answered {post}");
+        }
         assert_eq!(get("/pic/w1/thumb.png", ""), (200, "png-bytes".into()));
         assert_eq!(get("/pic/w1/../secret.txt", "").0, 404);
         assert_eq!(get("/pic/../secret.txt", "").0, 404);

@@ -29,6 +29,9 @@ pub struct Watch {
     /// Then `x` and `y` are unused and `w`, `h` are the picture's size when it was picked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window: Option<WindowTarget>,
+    /// When a change counts, and what happens besides the notification.
+    #[serde(default)]
+    pub trigger: crate::trigger::Trigger,
 }
 
 /// The window a watch follows. Window ids do not outlive the window, so it is found
@@ -89,6 +92,9 @@ pub struct Event {
     pub notified: bool,
     /// True when the alert was skipped because of the quiet time.
     pub quiet: bool,
+    /// Why the change did not fire, when a condition said no. None when it fired.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<String>,
 }
 
 pub fn now_ms() -> i64 {
@@ -143,6 +149,7 @@ pub fn sweep(folder: &Path, keep_days: u32) {
     let cutoff = now_ms() - keep_days as i64 * 86_400_000;
     let Ok(dirs) = std::fs::read_dir(folder) else { return };
     for dir in dirs.flatten().map(|d| d.path()).filter(|p| p.join(LOG).is_file()) {
+        crate::trigger::sweep(&dir, cutoff);
         let events = all_events(&dir);
         let (keep, old): (Vec<_>, Vec<_>) = events.into_iter().partition(|e| e.time >= cutoff);
         if old.is_empty() {
@@ -165,7 +172,7 @@ mod tests {
     use super::*;
 
     fn event(time: i64) -> Event {
-        Event { time, watch: "w1".into(), name: "Build status".into(), percent: 4.5, before: format!("{time}_before.png"), after: format!("{time}_after.png"), bbox: Some([1, 2, 3, 4]), w: 10, h: 10, notified: true, quiet: false }
+        Event { time, watch: "w1".into(), name: "Build status".into(), percent: 4.5, before: format!("{time}_before.png"), after: format!("{time}_after.png"), bbox: Some([1, 2, 3, 4]), w: 10, h: 10, notified: true, quiet: false, skipped: None }
     }
 
     fn temp(name: &str) -> std::path::PathBuf {
@@ -224,7 +231,7 @@ mod tests {
         let file = root.join("config.json");
         let mut cfg = load_config(&file, "D:/pictures");
         assert_eq!(cfg.settings.folder, "D:/pictures");
-        cfg.watches.push(Watch { id: "w1".into(), name: "Price chart".into(), x: -100, y: 5, w: 300, h: 200, interval_ms: 2000, threshold: 1.5, ignore_faint: true, quiet_s: 30, notify: true, enabled: true, window: None });
+        cfg.watches.push(Watch { id: "w1".into(), name: "Price chart".into(), x: -100, y: 5, w: 300, h: 200, interval_ms: 2000, threshold: 1.5, ignore_faint: true, quiet_s: 30, notify: true, enabled: true, window: None, trigger: Default::default() });
         let target = WindowTarget { app: "Notepad".into(), title: "notes.txt".into(), area: Some([0.5, 0.0, 0.5, 0.25]) };
         cfg.watches.push(Watch { id: "w2".into(), window: Some(target.clone()), ..cfg.watches[0].clone() });
         save_config(&file, &cfg).unwrap();

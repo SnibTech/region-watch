@@ -14,6 +14,37 @@ A window watch finds its window again by the app's name and the window's title. 
 
 Some windows cannot be captured on Windows and come out black: video with copy protection and a few games.
 
+## Triggers: when a change counts, and what it does
+
+Each watch has a **When it changes** screen (Edit watch → Set up).
+
+**It counts** when all of these hold:
+
+- more than the watch's share of the area changed (as before);
+- **it stayed changed** for the chosen time. A change that goes back before that is not recorded at all;
+- **colour:** only when the area turns to a colour, or away from it. The colour has to cover the chosen share of the area, as close as chosen;
+- **hours:** only between two times of day, on the chosen days. From 22:00 to 06:00 runs through the night and belongs to the day it started on.
+
+A change that fails the colour or the hours is still recorded, and History says why it did not fire ("Not the colour", "Outside the hours", "Quiet time", "Hourly limit").
+
+**Then** any of these happen:
+
+- the desktop notification, as before;
+- **a web address is called:** a POST with JSON (`app`, `test`, `watch.id`, `watch.name`, `time`, `timeMs`, `percent`, `picture.width`, `picture.height`). With "Send the before and after pictures along" it is a multipart form instead: the same JSON as the field `event`, and the files `before` and `after` (PNG). It waits 10 seconds for an answer. No answer, a 5xx or a 429 is tried again after 5 and after 30 seconds, then given up; any other refusal is not tried again;
+- **a program is run:** the program and its arguments, one per line. It is started directly: no shell reads the line, so `;`, `&`, `|`, `$VAR` and `%VAR%` are plain text, and nothing from the screen or the network is ever put on the command line. The change comes in the environment: `REGION_WATCH_NAME`, `REGION_WATCH_ID`, `REGION_WATCH_TIME` (milliseconds since 1970), `REGION_WATCH_PERCENT`, `REGION_WATCH_BEFORE` and `REGION_WATCH_AFTER` (the picture files), `REGION_WATCH_TEST` (1 for the Test button). It is stopped after 60 seconds. To run a script, name its interpreter as the program and the script as the first argument.
+
+Every action has a **Test** button that runs it once, marked as a test, with the watch's latest picture.
+
+Limits that cannot be switched off:
+
+- A watch with a web address or a program fires at most every 5 seconds, whatever its quiet time, and at most 30 times in an hour. A watch that only notifies behaves as before.
+- A watch runs one batch of actions at a time; a change that fires while the last batch is still running is noted as skipped.
+- A program runs with your rights on this computer. The screen says so where you set it up.
+- A web address may hold a secret. It is kept in the settings file on this computer and typed in a hidden field; History, the log and the page for other devices only ever show `https://host/…`.
+- Only this window can create or change actions. The page for other devices is read-only and is told nothing but the words "Web address" and "Command".
+
+History shows under each change what its actions did (answered 200, gave up after 3 tries, ended with code 1 and the last 2,000 characters the program printed, stopped after 60 seconds). The log is `triggers.jsonl` in the watch's folder and is cleaned up with the changes.
+
 ## On your other devices, over Tailscale
 
 When [Tailscale](https://tailscale.com) is installed and connected on the computer, **Settings → Show on my other devices over Tailscale** puts a small web page on your tailnet: the watches, the recent changes with their before and after pictures, and a button that turns on notifications in that browser. So a phone is told about a change without an app of its own.
@@ -51,6 +82,7 @@ The private key is not in this repository. `tools/latest.mjs` reads it from `~/.
 - `src-tauri/src/tailnet.rs`: finds Tailscale and puts the web page on the tailnet.
 - `src-tauri/src/web.rs` and `src-tauri/remote/`: the web page for other devices and the small server behind it.
 - `src-tauri/src/push.rs`: notifications in those browsers (web push).
+- `src-tauri/src/trigger.rs`: when a change counts (stays, colour, hours, limits) and what it does (web address, program), with the log.
 - `src-tauri/src/update.rs`: looks for a newer version on GitHub and installs it when asked. `tools/latest.mjs` signs a release's files.
 - `src-tauri/src/access.rs`: the macOS Screen Recording permission (always allowed on Windows).
 - `src-tauri/src/store.rs`: the settings file, the per-watch change log and the clean-up of old changes.

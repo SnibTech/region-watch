@@ -82,7 +82,7 @@ input[type=checkbox] { width: 20px; height: 20px; flex: none; margin: 0; accent-
 .field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
 .field > label, .field > span { font-size: 12px; color: var(--soft); }
 .field b { font: 500 12px var(--mono); color: var(--amber-text); }
-input[type=text], select { width: 100%; min-height: 40px; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--line-strong); background: var(--well); color: var(--text); }
+input[type=text], input[type=password], input[type=time], textarea, select { width: 100%; min-height: 40px; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--line-strong); background: var(--well); color: var(--text); }
 input[type=range] { width: 100%; height: 28px; margin: 0; accent-color: var(--amber); }
 .two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .check { display: flex; align-items: center; gap: 10px; min-height: 40px; }
@@ -94,6 +94,22 @@ input[type=range] { width: 100%; height: 28px; margin: 0; accent-color: var(--am
 .clip { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hint { margin: 0; }
 .hint .link { padding: 0 4px; }
+
+/* when a watch fires and what it does */
+textarea { resize: vertical; min-height: 64px; font: 12px var(--mono); }
+input[type=color] { width: 44px; height: 40px; flex: none; padding: 2px; border-radius: 8px; border: 1px solid var(--line-strong); background: var(--well); cursor: pointer; }
+.line { display: flex; align-items: center; gap: 8px; }
+.line > select, .line > input[type=time] { flex: 1; min-width: 0; }
+.days { display: flex; gap: 4px; }
+.days label { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 6px 0; border-radius: 8px; background: var(--panel); font-size: 11px; color: var(--soft); }
+.card { display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); flex: none; }
+.card .title { font-weight: 600; }
+.card .btn.small { min-height: 36px; }
+.warn { margin: 0; padding: 8px 10px; border-radius: 8px; background: var(--amber-bg); color: var(--amber-text); font-size: 12px; }
+.result { margin: 0; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; user-select: text; }
+.result.ok { color: var(--green-text); }
+.result.bad { color: var(--red-text); }
+.done { display: flex; flex-direction: column; gap: 2px; flex: none; }
 
 /* the open windows, and the picture of one to drag a box on */
 .row.win { gap: 12px; padding: 8px; flex: none; }

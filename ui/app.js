@@ -16,7 +16,7 @@ const CLOCK = '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24
 let state = null;
 let view = 'watches';
 let draft = null; // the watch being made or edited
-let hist = { id: null, events: [], time: null, showDiff: false };
+let hist = { id: null, events: [], done: [], time: null, showDiff: false };
 const pictures = new Map(); // saved change pictures never change, so they are fetched once
 
 const time = (ms) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
@@ -59,7 +59,7 @@ function loadPictures(root, cache) {
 function show(next) {
   view = next;
   for (const s of $$('main > section')) s.hidden = s.id !== view;
-  const tab = view === 'edit' || view === 'pick' ? 'watches' : view;
+  const tab = view === 'edit' || view === 'pick' || view === 'trigger' ? 'watches' : view;
   for (const b of $$('.tabs button')) {
     if (b.dataset.tab === tab) b.setAttribute('aria-current', 'page');
     else b.removeAttribute('aria-current');
@@ -72,6 +72,7 @@ function render() {
   if (view === 'watches') renderWatches();
   if (view === 'pick') renderPick();
   if (view === 'edit') renderEdit();
+  if (view === 'trigger') renderTrigger();
   if (view === 'history') renderHistory();
   if (view === 'settings') renderSettings();
 }
@@ -79,7 +80,7 @@ function render() {
 async function refresh() {
   state = await call('get_state');
   if (view === 'history' && hist.id) await loadHistory(hist.id, hist.time);
-  else if (view !== 'edit') render(); // never redraw a form someone is typing in
+  else if (view !== 'edit' && view !== 'trigger') render(); // never redraw a form someone is typing in
 }
 
 // ---------- Watches ----------
@@ -148,12 +149,13 @@ $('#watches').addEventListener('click', (e) => {
   if (!b) return;
   const id = b.dataset.id;
   if (b.dataset.do === 'new') {
-    draft = { id: '', name: 'Watch ' + (state.watches.length + 1), x: 0, y: 0, w: 0, h: 0, intervalMs: 2000, threshold: 1.5, ignoreFaint: true, quietS: 30, notify: true, enabled: true, preview: null };
+    draft = { id: '', name: 'Watch ' + (state.watches.length + 1), x: 0, y: 0, w: 0, h: 0, intervalMs: 2000, threshold: 1.5, ignoreFaint: true, quietS: 30, notify: true, enabled: true, preview: null, trigger: noTrigger() };
     wins = null;
     show('pick');
   }
   if (b.dataset.do === 'edit') {
-    draft = { ...state.watches.find((i) => i.watch.id === id).watch, preview: null };
+    draft = { ...structuredClone(state.watches.find((i) => i.watch.id === id).watch), preview: null };
+    draft.trigger = { ...noTrigger(), ...draft.trigger };
     show('edit');
   }
   if (b.dataset.do === 'history') openHistory(id, b.dataset.time ? Number(b.dataset.time) : null);
@@ -227,6 +229,7 @@ function renderEdit() {
       <label class="check"><input id="f-faint" type="checkbox"${d.ignoreFaint ? ' checked' : ''}> Ignore faint differences (blinking cursor, noise)</label>
       <label class="check"><input id="f-notify" type="checkbox"${d.notify ? ' checked' : ''}> Show a desktop notification</label>
     </div>
+    <div class="region"><span class="small clip"><b>When it changes</b> · ${esc(triggerSummary(d))}</span><button type="button" class="link push" data-do="trigger">Set up</button></div>
     <div class="bottom">
       <button type="button" class="btn primary" data-do="save">${d.id ? 'Save' : 'Start watching'}</button>
       <button type="button" class="btn" data-do="cancel">Cancel</button>
@@ -303,6 +306,7 @@ $('#edit').addEventListener('click', async (e) => {
     draft.h = draft.full.h;
     renderEdit();
   }
+  if (b.dataset.do === 'trigger') show('trigger');
   if (b.dataset.do === 'cancel') show('watches');
   if (b.dataset.do === 'save') {
     const { preview, full, ...watch } = draft;
@@ -321,6 +325,115 @@ $('#edit').addEventListener('click', async (e) => {
     await call('delete_watch', { id: draft.id });
     await refresh();
     show('watches');
+  }
+});
+
+// ---------- When it changes: conditions and actions ----------
+
+const HOLD = [[0, 'At once'], [5, 'After it stayed 5 seconds'], [15, 'After it stayed 15 seconds'], [60, 'After it stayed 1 minute'], [300, 'After it stayed 5 minutes']];
+const SHARE = [[10, '10%'], [25, '25%'], [50, 'half'], [75, '75%'], [90, '90%']];
+const NEAR = [[8, 'Exactly this colour'], [24, 'Close to it'], [48, 'Roughly it']];
+const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const noTrigger = () => ({ holdS: 0, colour: null, hours: null, actions: [] });
+const hex = (rgb) => '#' + rgb.map((v) => v.toString(16).padStart(2, '0')).join('');
+const clock = (m) => String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
+const minutes = (text) => { const [h, m] = text.split(':').map(Number); return (h || 0) * 60 + (m || 0); };
+let tested = {}; // what each action's Test button said, by its place in the list
+
+function triggerSummary(d) {
+  const t = d.trigger || noTrigger();
+  const does = [...(d.notify ? ['Notification'] : []), ...t.actions.map((a) => (a.kind === 'web' ? 'Web address' : 'Command'))];
+  const when = [t.holdS ? 'has to last' : '', t.colour ? 'colour' : '', t.hours ? 'hours' : ''].filter(Boolean);
+  return (does.join(', ') || 'Only recorded') + (when.length ? ' · ' + when.join(', ') : '');
+}
+
+function renderTrigger() {
+  const t = draft.trigger;
+  const c = t.colour;
+  const h = t.hours;
+  const cards = t.actions.map((a, i) => {
+    const said = tested[i];
+    const foot = `<div class="line"><button type="button" class="btn small" data-do="test" data-i="${i}">Test</button><button type="button" class="link push" data-do="remove" data-i="${i}">Remove</button></div>
+      <p class="result${said ? (said.ok ? ' ok' : ' bad') : ''}" data-result="${i}">${said ? esc(said.result) : ''}</p>`;
+    if (a.kind === 'web') {
+      return `<div class="card" data-action="${i}"><span class="title">Call a web address</span>
+        <div class="line"><input type="password" data-f="url" aria-label="Web address" placeholder="https://…" autocomplete="off" spellcheck="false" value="${esc(a.url)}"><button type="button" class="link" data-do="reveal" data-i="${i}">Show</button></div>
+        <label class="check"><input type="checkbox" data-f="pictures"${a.pictures ? ' checked' : ''}> Send the before and after pictures along</label>
+        ${foot}</div>`;
+    }
+    return `<div class="card" data-action="${i}"><span class="title">Run a program</span>
+      <p class="warn">This program runs with your rights on this computer, every time this watch fires.</p>
+      <div class="field"><label>Program</label><input type="text" data-f="program" spellcheck="false" placeholder="${state.platform === 'windows' ? 'C:\\Tools\\notify.exe' : '/usr/local/bin/notify'}" value="${esc(a.program)}"></div>
+      <div class="field"><label>Arguments, one per line. No shell reads them.</label><textarea data-f="args" rows="3" spellcheck="false">${esc(a.args.join('\n'))}</textarea></div>
+      <p class="small muted hint">The change is handed over as REGION_WATCH_NAME, _TIME, _PERCENT, _BEFORE and _AFTER (the picture files).</p>
+      ${foot}</div>`;
+  }).join('');
+  $('#trigger').innerHTML = `<div class="head"><button type="button" class="link" data-do="back" aria-label="Back to the watch">←</button><h1>When it changes</h1></div>
+    <h2>It counts</h2>
+    <div class="field"><label for="t-hold">When</label><select id="t-hold">${options(HOLD, t.holdS)}</select></div>
+    <div class="field"><label for="t-colour">Colour</label>
+      <div class="line"><select id="t-colour">${options([['', 'Any change'], ['to', 'Only when it turns to'], ['away', 'Only when it turns away from']], c ? (c.away ? 'away' : 'to') : '')}</select>
+        <input type="color" id="t-rgb" aria-label="The colour" value="${hex(c ? c.rgb : [220, 20, 60])}"${c ? '' : ' hidden'}></div>
+      <div class="line"${c ? '' : ' hidden'}><select id="t-near" aria-label="How close to the colour">${options(NEAR, c ? c.tolerance : 24)}</select>
+        <select id="t-share" aria-label="How much of the area">${options(SHARE.map(([v, l]) => [v, 'covering ' + l]), c ? c.share : 50)}</select></div></div>
+    <div class="field"><label class="check"><input type="checkbox" id="t-hours"${h ? ' checked' : ''}> Only at certain hours</label>
+      <div class="line"${h ? '' : ' hidden'}><input type="time" id="t-from" aria-label="From" value="${clock(h ? h.from : 540)}"><span class="muted">to</span><input type="time" id="t-to" aria-label="To" value="${clock(h ? h.to : 1020)}"></div>
+      <div class="days"${h ? '' : ' hidden'}>${DAYS.map((d, i) => `<label>${d}<input type="checkbox" data-day="${i}"${!h || h.days[i] ? ' checked' : ''}></label>`).join('')}</div></div>
+    <h2>Then</h2>
+    <label class="check"><input type="checkbox" id="t-notify"${draft.notify ? ' checked' : ''}> Show a desktop notification</label>
+    ${cards}
+    <div class="line"><button type="button" class="btn small" data-do="add-web"${t.actions.length >= 5 ? ' disabled' : ''}>+ Web address</button><button type="button" class="btn small" data-do="add-command"${t.actions.length >= 5 ? ' disabled' : ''}>+ Program</button></div>
+    <p class="small muted hint">A watch with a web address or a program fires at most every 5 seconds and 30 times an hour. Every change is still recorded, and History shows what each action did.</p>
+    <div class="bottom"><button type="button" class="btn primary" data-do="back">Done</button></div>`;
+}
+
+function readTrigger() {
+  if (view !== 'trigger' || !$('#t-hold')) return;
+  const t = draft.trigger;
+  t.holdS = Number($('#t-hold').value);
+  const how = $('#t-colour').value;
+  const rgb = $('#t-rgb').value;
+  t.colour = how ? { away: how === 'away', rgb: [1, 3, 5].map((i) => parseInt(rgb.slice(i, i + 2), 16)), tolerance: Number($('#t-near').value), share: Number($('#t-share').value) } : null;
+  t.hours = $('#t-hours').checked ? { from: minutes($('#t-from').value), to: minutes($('#t-to').value), days: $$('#trigger [data-day]').map((b) => b.checked) } : null;
+  draft.notify = $('#t-notify').checked;
+  for (const card of $$('#trigger [data-action]')) {
+    const a = t.actions[Number(card.dataset.action)];
+    const f = (name) => $(`[data-f="${name}"]`, card);
+    if (a.kind === 'web') { a.url = f('url').value.trim(); a.pictures = f('pictures').checked; }
+    else { a.program = f('program').value.trim(); a.args = f('args').value.split('\n').map((l) => l.trim()).filter(Boolean); }
+  }
+}
+
+$('#trigger').addEventListener('change', (e) => {
+  if (['t-colour', 't-hours'].includes(e.target.id)) { readTrigger(); renderTrigger(); }
+});
+$('#trigger').addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-do]');
+  if (!b) return;
+  readTrigger();
+  const i = Number(b.dataset.i);
+  const t = draft.trigger;
+  if (b.dataset.do === 'back') { tested = {}; show('edit'); }
+  if (b.dataset.do === 'add-web') { t.actions.push({ kind: 'web', url: '', pictures: false }); renderTrigger(); }
+  if (b.dataset.do === 'add-command') { t.actions.push({ kind: 'command', program: '', args: [] }); renderTrigger(); }
+  if (b.dataset.do === 'remove') { t.actions.splice(i, 1); tested = {}; renderTrigger(); }
+  if (b.dataset.do === 'reveal') {
+    const box = $('[data-f="url"]', b.closest('.card'));
+    box.type = box.type === 'password' ? 'text' : 'password';
+    b.textContent = box.type === 'password' ? 'Show' : 'Hide';
+  }
+  if (b.dataset.do === 'test') {
+    const line = $(`[data-result="${i}"]`);
+    b.disabled = true;
+    line.className = 'result';
+    line.textContent = 'Running…';
+    const { preview, full, ...watch } = draft;
+    tested[i] = await invoke('test_action', { watch, index: i }).catch((err) => ({ ok: false, result: String(err) }));
+    if (view === 'trigger' && b.isConnected) {
+      b.disabled = false;
+      line.className = 'result ' + (tested[i].ok ? 'ok' : 'bad');
+      line.textContent = tested[i].result;
+    }
   }
 });
 
@@ -343,10 +456,11 @@ async function openHistory(id, selectTime) {
 
 async function loadHistory(id, selectTime) {
   const events = await call('history', { id });
+  const done = await invoke('trigger_log', { id }).catch(() => []);
   const item = state.watches.find((i) => i.watch.id === id);
   if (item) item.unseen = false;
   const keep = events.find((e) => e.time === selectTime);
-  hist = { ...hist, id, events, time: keep ? keep.time : events[0] ? events[0].time : null };
+  hist = { ...hist, id, events, done, time: keep ? keep.time : events[0] ? events[0].time : null };
   if (view === 'history') renderHistory();
 }
 
@@ -371,11 +485,14 @@ function renderHistory() {
     const day = dayLabel(e.time);
     const head = day !== lastDay ? `<h2>${day} · ${hist.events.filter((x) => dayLabel(x.time) === day).length} changes</h2>` : '';
     lastDay = day;
-    const mark = e.notified ? 'Notified' : e.quiet ? 'Quiet time' : '';
+    const ran = (hist.done || []).filter((d) => d.change === e.time);
+    const mark = [e.notified ? 'Notified' : e.skipped || (e.quiet ? 'Quiet time' : ''), ran.length ? (ran.every((d) => d.ok) ? `${ran.length} done` : 'Action failed') : ''].filter(Boolean).join(' · ');
     return `${head}<button type="button" class="row${e.time === sel.time ? ' on' : ''}" data-time="${e.time}"${e.time === sel.time ? ' aria-current="true"' : ''}>
       <span class="time">${time(e.time)}</span><span class="mark">${mark}</span><span class="pct">${pct(e.percent)}</span></button>`;
   }).join('');
   const scroll = $('.scroll', el) ? $('.scroll', el).scrollTop : 0;
+  const did = (hist.done || []).filter((d) => d.change === sel.time).reverse()
+    .map((d) => `<p class="result ${d.ok ? 'ok' : 'bad'}">${esc(d.word)} · ${esc(d.label)}: ${esc(d.result)}${d.ms >= 1000 ? ` (${(d.ms / 1000).toFixed(1)} s)` : ''}</p>`).join('');
   el.innerHTML = `${picker}
     <div class="shots">
       <div class="shot"><span class="cap">Before</span><div class="stage"><span class="frame"><img alt="Before the change" data-pic="${esc(hist.id)}/${esc(sel.before)}"></span></div></div>
@@ -385,6 +502,7 @@ function renderHistory() {
       <button type="button" class="btn small" data-do="diff" aria-pressed="${hist.showDiff}">Show what changed</button>
       <button type="button" class="btn small" data-do="folder">Open folder</button>
     </div>
+    ${did ? `<div class="done">${did}</div>` : ''}
     <div class="scroll">${rows}</div>`;
   $('.scroll', el).scrollTop = scroll;
   const box = $('.mark-box', el);

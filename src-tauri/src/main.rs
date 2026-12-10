@@ -5,6 +5,7 @@ mod compare;
 mod push;
 mod store;
 mod tailnet;
+mod trigger;
 mod update;
 mod web;
 
@@ -55,6 +56,8 @@ struct Shared {
     /// The web page for other devices, while it is switched on and running.
     web: Mutex<Option<web::Web>>,
     remote: Mutex<Remote>,
+    /// Watches whose actions are running right now. A watch runs one batch at a time.
+    acting: Mutex<HashSet<String>>,
 }
 
 /// How the page for other devices is doing: its address on the tailnet, or why it is not up.
@@ -86,6 +89,10 @@ struct Local {
     last_alert: Option<Instant>,
     /// The id the watched window had at the last look.
     window_id: Option<u32>,
+    /// Since when the picture has been different from the baseline without a break.
+    changed_since: Option<Instant>,
+    /// When the watch's actions fired, for the hourly limit.
+    fired: trigger::Fired,
 }
 
 fn engine(app: AppHandle, shared: App) {
@@ -157,8 +164,10 @@ fn engine(app: AppHandle, shared: App) {
             let (percent, bbox) = compare::diff(base, &img, tolerance);
             if percent < w.threshold {
                 st.pending = None;
+                st.changed_since = None; // it went back: a change that did not last is none
                 continue;
             }
+            let since = *st.changed_since.get_or_insert(now);
             // Wait until two looks in a row match, so an animation gives one change, not twenty.
             let settled = st.pending.as_ref().is_some_and(|p| compare::diff(p, &img, tolerance).0 < w.threshold);
             if !settled {
@@ -166,10 +175,21 @@ fn engine(app: AppHandle, shared: App) {
                 st.next_due = Some(now + SETTLE.min(Duration::from_millis(w.interval_ms.max(250))));
                 continue;
             }
+            // "Stays changed for": keep looking until it has lasted that long.
+            if now.duration_since(since) < Duration::from_secs(w.trigger.hold_s) {
+                st.pending = Some(img);
+                st.next_due = Some(now + SETTLE.min(Duration::from_millis(w.interval_ms.max(250))));
+                continue;
+            }
             st.pending = None;
+            st.changed_since = None;
             let time = now_ms();
-            let quiet = st.last_alert.is_some_and(|t| now.duration_since(t) < Duration::from_secs(w.quiet_s));
-            let notified = !quiet && w.notify && cfg.settings.notifications;
+            let (minute, weekday) = trigger::local_now();
+            let moment = trigger::Moment { minute, weekday, since_last: st.last_alert.map(|t| now.duration_since(t)), cap_full: st.fired.full(now) };
+            let verdict = trigger::decide(&w.trigger, w.quiet_s, base, &img, &moment);
+            let quiet = verdict == Err(trigger::Skip::Quiet);
+            let notified = verdict.is_ok() && w.notify && cfg.settings.notifications;
+            let acts = verdict.is_ok() && !w.trigger.actions.is_empty();
             let event = Event {
                 time,
                 watch: w.id.clone(),
@@ -182,6 +202,7 @@ fn engine(app: AppHandle, shared: App) {
                 h: img.height(),
                 notified,
                 quiet,
+                skipped: verdict.err().map(|why| why.text().to_string()),
             };
             let _ = std::fs::create_dir_all(&dir);
             let saved = base.save(dir.join(&event.before)).and_then(|_| img.save(dir.join(&event.after))).map_err(|e| e.to_string()).and_then(|_| store::append_event(&dir, &event));
@@ -190,8 +211,15 @@ fn engine(app: AppHandle, shared: App) {
             if let Err(e) = saved {
                 set_error(&app, &shared, &w.id, Some(format!("Could not save the change: {e}")));
             }
-            if notified {
+            if notified || acts {
                 st.last_alert = Some(now);
+            }
+            if acts {
+                st.fired.add(now);
+                let fact = trigger::Fact { watch_id: w.id.clone(), watch_name: w.name.clone(), time, percent, w: event.w, h: event.h, before: dir.join(&event.before), after: dir.join(&event.after), test: false };
+                act(&app, &shared, w.trigger.actions.clone(), fact, dir.clone());
+            }
+            if notified {
                 let (title, body) = (format!("{} changed", w.name), format!("{percent:.1}% of the area is different."));
                 let _ = app.notification().builder().title(&title).body(&body).show();
                 if cfg.settings.remote {
@@ -209,6 +237,27 @@ fn engine(app: AppHandle, shared: App) {
             let _ = app.emit("state", ());
         }
     }
+}
+
+/// Runs a watch's actions one after the other, away from the watching loop, and writes
+/// down how each went. While a batch is still running, the next one is only noted as skipped.
+fn act(app: &AppHandle, shared: &App, actions: Vec<trigger::Action>, fact: trigger::Fact, dir: PathBuf) {
+    let (app, shared) = (app.clone(), shared.clone());
+    std::thread::spawn(move || {
+        let free = shared.acting.lock().unwrap().insert(fact.watch_id.clone());
+        for action in &actions {
+            let done = if free {
+                trigger::run(action, &fact)
+            } else {
+                trigger::Done { time: now_ms(), change: fact.time, word: action.word().into(), label: action.label(), ok: false, result: "Skipped: the last run was still going".into(), ms: 0, test: false }
+            };
+            trigger::append(&dir, &done);
+            let _ = app.emit("state", ());
+        }
+        if free {
+            shared.acting.lock().unwrap().remove(&fact.watch_id);
+        }
+    });
 }
 
 fn set_error(app: &AppHandle, shared: &Shared, id: &str, error: Option<String>) {
@@ -286,6 +335,7 @@ fn save_watch(app: AppHandle, shared: State<App>, mut watch: Watch) -> Result<St
             a[3] = a[3].clamp(0.01, 1.0 - a[1]);
         }
     }
+    watch.trigger.check()?;
     watch.interval_ms = watch.interval_ms.clamp(250, 3_600_000);
     watch.threshold = watch.threshold.clamp(0.1, 100.0);
     {
@@ -339,6 +389,28 @@ fn history(shared: State<App>, id: String) -> Vec<Event> {
         s.unseen = false;
     }
     store::read_events(&shared.folder().join(&id), 2000)
+}
+
+/// What the watch's actions did, newest first.
+#[tauri::command]
+fn trigger_log(shared: State<App>, id: String) -> Vec<trigger::Done> {
+    trigger::read(&shared.folder().join(&id), 500)
+}
+
+/// The Test button of one action: runs it once, now, marked as a test, with the watch's
+/// latest picture. Works on the watch as it is in the window, saved or not.
+#[tauri::command(async)]
+fn test_action(shared: State<App>, mut watch: Watch, index: usize) -> Result<trigger::Done, String> {
+    watch.trigger.check()?;
+    let action = watch.trigger.actions.get(index).ok_or("That action is gone.")?.clone();
+    let dir = shared.folder().join(if watch.id.is_empty() { "test" } else { &watch.id });
+    let picture = dir.join("thumb.png");
+    let fact = trigger::Fact { watch_id: watch.id.clone(), watch_name: watch.name.trim().to_string(), time: now_ms(), percent: 100.0, w: watch.w, h: watch.h, before: picture.clone(), after: picture, test: true };
+    let done = trigger::run(&action, &fact);
+    if !watch.id.is_empty() {
+        trigger::append(&dir, &done);
+    }
+    Ok(done)
 }
 
 /// A saved picture as a data URL. `path` is "<watch id>/<file>" inside the captures folder.
@@ -645,6 +717,8 @@ fn main() {
             set_enabled,
             set_paused_all,
             history,
+            trigger_log,
+            test_action,
             picture,
             save_settings,
             remote_status,
@@ -673,6 +747,7 @@ fn main() {
                 push: push::Push::new(config_file.parent().map(PathBuf::from).unwrap_or_default()),
                 web: Mutex::new(None),
                 remote: Mutex::new(Remote::default()),
+                acting: Mutex::new(HashSet::new()),
                 config_file,
                 config: Mutex::new(config),
                 status: Mutex::new(HashMap::new()),
