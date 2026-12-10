@@ -5,7 +5,8 @@
 //! shows only the wallpaper and this app's own windows, so a watch would never see a change.
 //! Windows has no such permission, so there the answer is always yes.
 
-pub const DENIED: &str = "Region Watch is not allowed to see the screen. Turn it on in System Settings → Privacy & Security → Screen Recording, then quit and open Region Watch again. If it already looks on there, remove Region Watch from that list with the minus button, add it again, then quit and open Region Watch.";
+/// Short, for a watch's row. The banner in the window says more.
+pub const DENIED: &str = "Region Watch is not allowed to see the screen. Turn it on in System Settings → Privacy & Security → Screen Recording, then quit and open Region Watch again.";
 
 #[cfg(target_os = "macos")]
 mod imp {

@@ -128,6 +128,7 @@ CI=true npm run tauri build
 APP="src-tauri/target/release/bundle/macos/Region Watch.app"
 DMG=$(ls src-tauri/target/release/bundle/dmg/*.dmg)
 codesign -dv --verbose=2 "$APP"                # Authority=Developer ID Application, flags=runtime
+codesign -dvv "$DMG"                           # Tauri signs the disk image too
 xcrun notarytool submit "$DMG" --keychain-profile region-watch-notary --wait
 xcrun stapler staple "$DMG"
 xcrun stapler staple "$APP"                    # the app in the .dmg was notarized with it
@@ -135,7 +136,9 @@ spctl -a -vv "$APP"                            # accepted, source=Notarized Deve
 spctl -a -vv -t open --context context:primary-signature "$DMG"
 ```
 
-Pack the app for the updater only after it is stapled. The environment variable wins over the ad-hoc `"-"` in `tauri.macos.conf.json`, and Tauri turns the hardened runtime on by itself. The app needs no entitlements file: it is not sandboxed, and Screen Recording is a permission the user gives, not an entitlement. The first build signed this way makes macOS ask for Screen Recording once more; after that the permission survives updates, because the signature then names the same developer every time.
+The Developer ID Application certificate made in December 2026 for team `DK6QC9F3VR` ends on **9 January 2028**. Renew it before then: a new signing request from the Mac, a new certificate at developer.apple.com. Builds signed and notarized before that date keep opening afterwards.
+
+Pack the app for the updater only after it is stapled. The environment variable wins over the ad-hoc `"-"` in `tauri.macos.conf.json`, and Tauri turns the hardened runtime on by itself. The app needs no entitlements file: it is not sandboxed, and Screen Recording is a permission the user gives, not an entitlement. The first build signed this way loses the Screen Recording permission of the ad-hoc builds once more, and on the Mac where this was tried the app did not come back into the list by itself: it had to be added with the plus button under Privacy & Security → Screen Recording. After that the permission survives updates, because the signature then names the same developer every time.
 
 ### Checking the Mac code from Windows
 

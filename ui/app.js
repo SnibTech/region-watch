@@ -431,8 +431,8 @@ function renderSettings() {
       <div class="folder"><span class="path" title="${esc(s.folder)}"><bdi>${esc(s.folder)}</bdi></span>
         <button type="button" class="btn small" data-do="open">Open</button><button type="button" class="btn small" data-do="change">Change</button></div></div>
     <p class="small muted push-down">Version ${esc(state.version)} · Pictures stay on this computer.</p>
-    <div class="folder"><span class="path small muted" id="update-note">${state.update ? `Version ${esc(state.update)} is ready.` : ''}</span>
-      ${state.update ? '<button type="button" class="btn small" data-do="update">Update now</button>' : '<button type="button" class="btn small" data-do="check">Check for updates</button>'}</div>`;
+    <div>${state.update ? '<button type="button" class="btn small" data-do="update">Update now</button>' : '<button type="button" class="btn small" data-do="check">Check for updates</button>'}</div>
+    <p class="small muted hint" id="update-note">${state.update ? `Version ${esc(state.update)} is ready.` : ''}</p>`;
   if (remoteInfo && Date.now() - remoteInfo.at < 10000) showRemote(remoteInfo);
   else invoke('remote_status').then((info) => { remoteInfo = { ...info, at: Date.now() }; if (view === 'settings') showRemote(remoteInfo); }).catch(() => {});
 }
