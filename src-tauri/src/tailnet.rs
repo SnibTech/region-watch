@@ -92,8 +92,18 @@ fn run(args: &[&str], limit: Duration) -> Result<String, String> {
     if status.success() {
         Ok(out)
     } else {
-        Err(if err.trim().is_empty() { "Tailscale refused the command.".into() } else { err.trim().to_string() })
+        Err(refusal(&err))
     }
+}
+
+/// What to tell the user when Tailscale said no. On Linux only the administrator may change
+/// what Tailscale serves until the user is made its operator; Tailscale's own words for that
+/// are long, so say what to do.
+fn refusal(err: &str) -> String {
+    if err.contains("Access denied") {
+        return "Tailscale only lets the administrator change what it serves. Run this once in a terminal, then try again: sudo tailscale set --operator=$USER".into();
+    }
+    if err.trim().is_empty() { "Tailscale refused the command.".into() } else { err.trim().to_string() }
 }
 
 /// Reads the answer of `tailscale status --json`.
@@ -214,6 +224,17 @@ mod tests {
         let gui = "The Tailscale GUI failed to start: The operation could not be completed. (Tailscale.CLIError error 3.)\n";
         assert!(matches!(parse_status(gui), State::Failed(said) if said.starts_with("The Tailscale GUI failed to start")));
         assert_eq!(parse_status(""), State::Failed("it printed nothing".into()));
+    }
+
+    #[test]
+    fn a_refusal_for_lack_of_rights_says_what_to_do() {
+        let said = refusal("Access denied: serve config denied
+
+Use 'sudo tailscale serve --bg 8765' or 'tailscale up --operator=$USER' to not require root.");
+        assert!(said.contains("sudo tailscale set --operator=$USER"), "{said}");
+        assert_eq!(refusal("  "), "Tailscale refused the command.");
+        assert_eq!(refusal("no such port
+"), "no such port");
     }
 
     #[test]

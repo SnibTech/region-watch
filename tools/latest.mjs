@@ -1,6 +1,8 @@
 // Prepares the files of a release that the app's updater reads.
 //
-//   node tools/latest.mjs <out folder> <Windows setup.exe> [macOS .app.tar.gz]
+//   node tools/latest.mjs <out folder> <Windows setup.exe> [macOS .app.tar.gz] [Linux .AppImage] [Linux .deb]
+//
+// A file that is not there yet is given as "-".
 //
 // Copies each file into the out folder under the name it gets on GitHub, signs it with the
 // updater key, and writes latest.json. Upload everything in the out folder to the release
@@ -15,9 +17,10 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const [out, windows, mac] = process.argv.slice(2);
+const [out, windows, ...rest] = process.argv.slice(2);
+const [mac, appimage, deb] = rest.map((file) => (file === '-' ? undefined : file));
 if (!out || !windows) {
-  console.error('usage: node tools/latest.mjs <out folder> <Windows setup.exe> [macOS .app.tar.gz]');
+  console.error('usage: node tools/latest.mjs <out folder> <Windows setup.exe> [macOS .app.tar.gz] [Linux .AppImage] [Linux .deb]');
   process.exit(2);
 }
 const key = process.env.REGION_WATCH_UPDATER_KEY || join(homedir(), '.tauri', 'region-watch-updater.key');
@@ -45,6 +48,9 @@ function signed(file, name) {
 
 const platforms = { 'windows-x86_64': signed(windows, `Region.Watch_${version}_x64-setup.exe`) };
 if (mac) platforms['darwin-aarch64'] = signed(mac, `Region.Watch_${version}_aarch64.app.tar.gz`);
+// On Linux the app asks for the kind of file it was installed from.
+if (appimage) platforms['linux-x86_64-appimage'] = signed(appimage, `Region.Watch_${version}_amd64.AppImage`);
+if (deb) platforms['linux-x86_64-deb'] = signed(deb, `Region.Watch_${version}_amd64.deb`);
 const latest = { version, notes: `https://github.com/SnibTech/region-watch/releases/tag/v${version}`, pub_date: new Date().toISOString(), platforms };
 writeFileSync(join(out, 'latest.json'), JSON.stringify(latest, null, 2) + '\n');
 console.log(`latest.json for ${version}: ${Object.keys(platforms).join(', ')}`);
