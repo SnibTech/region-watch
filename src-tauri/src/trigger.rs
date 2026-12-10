@@ -313,51 +313,152 @@ impl Request {
     }
 }
 
-/// The options in front of a program's script or code: every argument that starts with a
-/// dash up to the first that does not, leaving out the value that follows one of `valued`.
-fn options<'a>(args: &'a [String], valued: &[&str]) -> Vec<&'a str> {
-    let mut found = Vec::new();
-    let mut args = args.iter();
-    while let Some(a) = args.next() {
-        if !a.starts_with('-') || a == "--" {
-            break;
-        }
-        found.push(a.as_str());
-        if valued.contains(&a.as_str()) {
-            args.next();
-        }
-    }
-    found
+/// How one interpreter reads the options in front of its script, as far as the guard needs it.
+struct Options {
+    /// One-letter options whose argument is code.
+    code: &'static [char],
+    /// Long options whose argument is code, attached with `=` or as the next argument.
+    long_code: &'static [&'static str],
+    /// One-letter options that always take a value: what follows the letter in the same
+    /// argument is that value, and with nothing behind it the value is the next argument.
+    valued: &'static [char],
+    /// One-letter options that name what is run (`python -m module`): the rest belongs to it.
+    runs: &'static [char],
+    /// One-letter options known to take no value at all.
+    plain: &'static [char],
 }
 
-/// A group of one-letter options, as in `-Bc` or `-lne`, that holds one of `letters`.
-fn holds(option: &str, letters: &[char]) -> bool {
-    !option.starts_with("--") && option.len() > 1 && option[1..].chars().all(|c| c.is_ascii_alphanumeric()) && option.contains(letters)
+/// What one argument that starts with a dash is, for `reads_code`.
+#[derive(PartialEq, Debug)]
+enum Kind {
+    /// Its argument is code.
+    Code,
+    /// It names what is run: everything behind it is that program's own.
+    Runs,
+    /// It takes no value, or carries its value in itself.
+    Plain,
+    /// It may take the next argument as its value: there is no telling.
+    Open,
 }
+
+impl Options {
+    fn kind(&self, arg: &str) -> Kind {
+        if let Some(long) = arg.strip_prefix("--") {
+            let name = long.split('=').next().unwrap_or_default();
+            if self.long_code.iter().any(|c| c.trim_start_matches('-') == name) {
+                return Kind::Code;
+            }
+            return if long.contains('=') || name.starts_with("no-") { Kind::Plain } else { Kind::Open };
+        }
+        // a group of letters, read as the program reads it: from the left
+        let mut open = false;
+        let letters: Vec<char> = arg[1..].chars().collect();
+        for (n, c) in letters.iter().enumerate() {
+            if self.code.contains(c) {
+                return Kind::Code;
+            }
+            if self.runs.contains(c) {
+                return Kind::Runs;
+            }
+            if self.valued.contains(c) {
+                // the rest of the group is its value; with no rest, the next argument is
+                return if n + 1 == letters.len() || open { Kind::Open } else { Kind::Plain };
+            }
+            if !self.plain.contains(c) {
+                // a letter this table does not know: it may take a value, and what follows it
+                // in the group may be that value or more letters. Looked at as letters, so a
+                // code letter among them counts; a value that holds one is refused for nothing.
+                open = true;
+            }
+        }
+        if open { Kind::Open } else { Kind::Plain }
+    }
+
+    /// Is one of the arguments in front of the script an option whose argument is code?
+    ///
+    /// Where the script begins cannot always be told: behind an option that may take a value,
+    /// the next word is that value or the script. Then both are assumed, and the search goes
+    /// on one word further. That refuses a few harmless commands (a script that has an option
+    /// of its own named like the interpreter's code option, right behind such a word), and
+    /// lets no code option through: no argument is ever skipped unread.
+    fn reads_code(&self, args: &[String]) -> bool {
+        // every option so far is known to take no further argument
+        let mut sure = true;
+        for a in args {
+            let word = !a.starts_with('-') || a == "-";
+            if word || a == "--" {
+                if sure {
+                    return false; // the script, or the end of the options: the rest is the script's own
+                }
+                sure = true; // the value of the option before it, or the script: one more word is looked at
+                continue;
+            }
+            match self.kind(a) {
+                Kind::Code => return true,
+                Kind::Runs => return false,
+                Kind::Plain => {}
+                Kind::Open => sure = false,
+            }
+        }
+        false
+    }
+}
+
+const PYTHON: Options = Options { code: &['c'], long_code: &[], valued: &['W', 'X'], runs: &['m'], plain: &['b', 'B', 'd', 'E', 'i', 'I', 'O', 'P', 'q', 'R', 's', 'S', 'u', 'v', 'x', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '.'] };
+const NODE: Options = Options { code: &['e', 'p'], long_code: &["eval", "print"], valued: &['r', 'C'], runs: &[], plain: &['c', 'i', 'v', 'h'] };
+const PERL: Options = Options { code: &['e', 'E'], long_code: &[], valued: &['I', 'M', 'm'], runs: &[], plain: &['a', 'c', 'n', 'p', 's', 'S', 't', 'T', 'u', 'U', 'v', 'w', 'W', 'X'] };
+// -W, -K, -x, -T and -0 take a value only when it is attached, and -We is -W -e: they are
+// left unknown, so the letters behind them are read as letters
+const RUBY: Options = Options { code: &['e'], long_code: &[], valued: &['r', 'I', 'C', 'E', 'F'], runs: &[], plain: &['a', 'c', 'd', 'l', 'n', 'p', 's', 'S', 'v', 'w', 'y', 'h'] };
+const PHP: Options = Options { code: &['r', 'B', 'R', 'E'], long_code: &["run", "process-begin", "process-code", "process-end"], valued: &['d', 'c', 'z', 't', 'S'], runs: &['f', 'F'], plain: &['n', 'a', 'q', 'C', 'H', 'e', 's', 'w', 'v', 'm', 'i', 'l'] };
+const OSASCRIPT: Options = Options { code: &['e'], long_code: &[], valued: &['l', 's'], runs: &[], plain: &['i'] };
 
 /// What PowerShell is handed as commands, if anything. It takes any beginning of an
-/// option's name (-c, -com, -e, -enc), and only a -File in front of the script makes the
-/// rest plain arguments: behind the script, "-File" is one of the script's own.
+/// option's name that is long enough to be only that option (-c, -com, -noprof, -nonint),
+/// and only a -File in front of the script makes the rest plain arguments: behind the
+/// script, "-File" is one of the script's own. An option this table does not know is not
+/// guessed at: Windows PowerShell runs it as a command, and for pwsh there is no telling
+/// whether it takes the next argument.
 fn powershell(old: bool, args: &[String]) -> Option<&'static str> {
-    let is = |name: &str, full: &str| !name.is_empty() && full.starts_with(name);
+    // the full name, and the shortest beginning PowerShell takes for it
+    const VALUED: [(&str, &str); 11] = [("executionpolicy", "ex"), ("windowstyle", "w"), ("workingdirectory", "wo"), ("inputformat", "inp"), ("outputformat", "o"), ("configurationname", "config"), ("configurationfile", "configurationf"), ("settingsfile", "settings"), ("custompipename", "cus"), ("psconsolefile", "psc"), ("version", "v")];
+    const SWITCHES: [(&str, &str); 11] = [("noprofileloadtime", "noprofilel"), ("noprofile", "nop"), ("nologo", "nol"), ("noninteractive", "noni"), ("noexit", "noe"), ("sta", "sta"), ("mta", "mta"), ("login", "l"), ("interactive", "i"), ("help", "h"), ("skipprofilesonnonwindows", "skip")];
+    let is = |name: &str, (full, least): (&str, &str)| full.starts_with(name) && name.starts_with(least);
     let mut args = args.iter();
     while let Some(a) = args.next() {
-        let Some(name) = a.strip_prefix(['-', '/']).map(|n| n.trim_end_matches(':').to_ascii_lowercase()) else {
+        let Some(name) = a.strip_prefix(['-', '/']).map(|n| n.trim_start_matches('-').trim_end_matches(':').to_ascii_lowercase()) else {
             // the first word that is no option: a script for pwsh, commands for Windows PowerShell
             return old.then_some("Without -File, PowerShell reads its arguments as commands");
         };
+        let name = name.as_str();
         // -ex… and -ep are the execution policy, though they begin like -EncodedCommand
-        if is(&name, "executionpolicy") && name.len() > 1 || name == "ep" {
+        if VALUED.iter().any(|v| is(name, *v)) || ["ep", "wd", "if", "of"].contains(&name) {
             args.next();
-        } else if is(&name, "command") || is(&name, "encodedcommand") || name == "ec" || is(&name, "commandwithargs") || name == "cwa" {
-            return Some("With -Command, PowerShell reads its arguments as commands");
-        } else if is(&name, "file") {
+        } else if is(name, ("file", "f")) {
             return None;
-        } else if !["noprofile", "nop", "nologo", "nol", "noninteractive", "noni", "noexit", "noe", "sta", "mta", "login", "l", "help", "h", "?"].contains(&name.as_str()) {
-            args.next(); // an option with a value: -WindowStyle Hidden, -WorkingDirectory C:\x
+        } else if is(name, ("command", "c")) || is(name, ("encodedcommand", "e")) || name == "ec" || is(name, ("commandwithargs", "commandw")) || name == "cwa" || is(name, ("encodedarguments", "encodeda")) || name == "ea" {
+            return Some("With -Command, PowerShell reads its arguments as commands");
+        } else if !SWITCHES.iter().any(|s| is(name, *s)) && name != "?" {
+            return Some("PowerShell is given an option Region Watch does not know, so it cannot tell whether what follows is read as commands");
         }
     }
     old.then_some("Without -File, PowerShell reads its arguments as commands")
+}
+
+/// wsl hands its arguments to a shell in Linux, unless -e or --exec says to start the
+/// program directly: then that program is what counts.
+fn wsl(args: &[String]) -> Option<&'static str> {
+    let shell = Some("wsl hands its arguments to a shell inside Linux, which reads them a second time");
+    let mut n = 0;
+    while n < args.len() {
+        match args[n].as_str() {
+            "-e" | "--exec" => return args.get(n + 1).and_then(|program| reads_again(program, &args[n + 2..])),
+            "-d" | "--distribution" | "-u" | "--user" | "--cd" => n += 2,
+            a if a.starts_with('-') && a != "--" => n += 1,
+            _ => return shell,
+        }
+    }
+    shell
 }
 
 /// Why this command reads its arguments a second time, when it does: then a value in an
@@ -367,10 +468,6 @@ pub fn reads_again(program: &str, args: &[String]) -> Option<&'static str> {
     let name = Path::new(program.trim_end_matches(['.', ' '])).file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     let stem = name.strip_suffix(".exe").unwrap_or(&name);
     let flag = |flags: &[&str]| args.iter().any(|a| flags.contains(&a.to_ascii_lowercase().as_str()));
-    // an option in front of the script's name; what comes after the name is the script's own
-    let leading = |valued: &[&str], flags: &[&str], letters: &[char]| {
-        options(args, valued).iter().any(|a| flags.contains(a) || flags.iter().any(|f| f.starts_with("--") && a.strip_prefix(f).is_some_and(|rest| rest.starts_with('='))) || holds(a, letters))
-    };
     if name.ends_with(".bat") || name.ends_with(".cmd") {
         return Some("A .bat or .cmd file is run by cmd.exe, which reads the arguments a second time");
     }
@@ -387,15 +484,15 @@ pub fn reads_again(program: &str, args: &[String]) -> Option<&'static str> {
         return Some("The computer at the other end runs what ssh hands over through its shell");
     }
     if stem == "wsl" {
-        return Some("wsl hands its arguments to a shell inside Linux, which reads them a second time");
+        return wsl(args);
     }
     let code = match stem {
-        s if s.starts_with("python") || s == "py" => leading(&["-W", "-X"], &[], &['c']),
-        "node" | "nodejs" | "deno" | "bun" => leading(&["-r", "--require", "--import", "--loader", "-C", "--conditions", "--input-type"], &["--eval", "--print"], &['e', 'p']) || flag(&["eval"]),
-        s if s.starts_with("perl") => args.iter().take_while(|a| a.starts_with('-')).any(|a| !a.starts_with("--") && a.contains(['e', 'E'])),
-        s if s.starts_with("ruby") => options(args, &["-r", "-I", "-C", "-E", "-W", "-K"]).iter().any(|a| holds(a, &['e']) && !["-r", "-I", "-C", "-E", "-W", "-K", "-x", "-T", "-F"].iter().any(|v| a.starts_with(v))),
-        s if s.starts_with("php") => leading(&["-d", "-c"], &[], &['r']),
-        "osascript" => leading(&["-l"], &[], &['e']),
+        s if s.starts_with("python") || s == "py" || s == "pyw" => PYTHON.reads_code(args),
+        "node" | "nodejs" | "deno" | "bun" => NODE.reads_code(args) || flag(&["eval"]),
+        s if s.starts_with("perl") => PERL.reads_code(args),
+        s if s.starts_with("ruby") => RUBY.reads_code(args),
+        s if s.starts_with("php") => PHP.reads_code(args),
+        "osascript" => OSASCRIPT.reads_code(args),
         _ => false,
     };
     if code {
@@ -1636,6 +1733,94 @@ mod tests {
         let mut t = Trigger { actions: vec![with("http://192.168.1.20:8123/api", Some(true), None)], ..Trigger::default() };
         t.check().unwrap();
         assert_eq!(warning(&t.actions[0]), Some(PLAIN));
+    }
+
+    /// Each of these was run against the real program (Windows PowerShell 5.1, Python 3.12,
+    /// Node, Perl 5, Ruby 3.2, PHP 8.3) on 2026-12-10: the refused ones ran the code.
+    #[test]
+    fn no_option_in_front_of_the_code_hides_it() {
+        let why = |program: &str, args: &[&str]| reads_again(program, &args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+        for (program, args) in [
+            // PowerShell: a switch by a beginning of its name, and switches it has
+            ("pwsh", vec!["-noprof", "-c", "x"]),
+            ("pwsh", vec!["-nonint", "-noprof", "-com", "x"]),
+            ("pwsh", vec!["-nolog", "-noex", "-c", "x"]),
+            ("pwsh", vec!["-Interactive", "-c", "x"]),
+            ("pwsh", vec!["-i", "-NoProfileLoadTime", "-c", "x"]),
+            ("pwsh", vec!["-wi", "hidden", "-c", "x"]),
+            ("pwsh", vec!["--noprofile", "--command", "x"]),
+            // an option nobody knows, in front of anything
+            ("pwsh", vec!["-unknownthing", "-c", "x"]),
+            ("pwsh", vec!["-unknownthing", "s.ps1", "x"]),
+            ("powershell", vec!["-unknownthing", "-File", "s.ps1", "x"]),
+            // a letter that takes a value, at the end of a group: the value is the next argument
+            ("python3", vec!["-BW", "ignore", "-c", "x"]),
+            ("python3", vec!["-X", "dev", "-c", "x"]),
+            ("python3", vec!["-q", "-c", "x"]),
+            // Ruby's -W and -K take a value only when it is attached
+            ("ruby", vec!["-W", "-e", "x"]),
+            ("ruby", vec!["-We", "x"]),
+            ("ruby", vec!["-W2", "-e", "x"]),
+            ("ruby", vec!["-K", "-e", "x"]),
+            ("ruby", vec!["-x", "-e", "x"]),
+            ("ruby", vec!["-r", "set", "-e", "x"]),
+            ("ruby", vec!["-I", "lib", "-e", "x"]),
+            ("ruby", vec!["--disable", "gems", "-e", "x"]),
+            ("ruby", vec!["--disable=gems", "-e", "x"]),
+            ("php", vec!["--run", "x"]),
+            ("php", vec!["-B", "x"]),
+            ("php", vec!["-R", "x"]),
+            ("php", vec!["-E", "x"]),
+            ("php", vec!["-nr", "x"]),
+            ("php", vec!["-d", "display_errors=1", "-r", "x"]),
+            ("php", vec!["--define", "a=b", "--run", "x"]),
+            ("php", vec!["--no-php-ini", "-r", "x"]),
+            ("osascript", vec!["-s", "h", "-e", "x"]),
+            ("osascript", vec!["-l", "JavaScript", "-e", "x"]),
+            ("node", vec!["--title", "x", "-e", "x"]),
+            ("node", vec!["--env-file", "f.env", "-e", "x"]),
+            ("node", vec!["--no-warnings", "-e", "x"]),
+            ("node", vec!["--title", "x", "--eval", "x"]),
+            ("perl", vec!["-I", "lib", "-e", "x"]),
+            ("perl", vec!["-Ilib", "-e", "x"]),
+            ("perl", vec!["-Mstrict", "-e", "x"]),
+            ("perl", vec!["-i.bak", "-e", "x"]),
+            ("perl", vec!["-s", "-E", "x"]),
+            // wsl starts the program itself with -e, and that program is looked at
+            ("wsl", vec!["-e", "bash", "-c", "x"]),
+            ("wsl", vec!["-d", "Ubuntu", "--exec", "python3", "-c", "x"]),
+            ("wsl", vec!["-d", "Ubuntu", "bash", "-e", "x"]),
+            ("wsl", vec!["--", "prog", "x"]),
+        ] {
+            assert!(why(program, &args).is_some(), "{program} {args:?} runs the code");
+        }
+        for (program, args) in [
+            // a c, an e or an r inside an attached value is no code option
+            ("python3", vec!["-Wonce", "s.py", "x"]),
+            ("python3", vec!["-Xtracemalloc", "s.py", "x"]),
+            ("python3", vec!["-W", "once", "s.py", "-c", "x"]),
+            ("python3", vec!["-m", "http.server", "-c", "x"]),
+            ("python3", vec!["-um", "module", "-c", "x"]),
+            ("ruby", vec!["-rjson", "-Ilib/here", "s.rb", "-e", "x"]),
+            ("php", vec!["-dmemory_limit=1G", "s.php", "-r", "x"]),
+            ("php", vec!["-f", "s.php", "-r", "x"]),
+            ("perl", vec!["-w", "s.pl", "-e", "x"]),
+            ("perl", vec!["-Mstrict", "s.pl"]),
+            ("node", vec!["--max-old-space-size=4096", "s.js", "-e", "x"]),
+            ("node", vec!["--no-warnings", "s.js", "-p", "x"]),
+            ("osascript", vec!["-l", "JavaScript", "s.scpt"]),
+            // no shell between wsl and the program
+            ("wsl", vec!["-e", "notify-send", "x"]),
+            ("wsl", vec!["-d", "Ubuntu", "-u", "me", "--exec", "/usr/bin/python3", "s.py", "x"]),
+            ("pwsh", vec!["-noprof", "-nonint", "-File", "s.ps1", "-c", "x"]),
+            ("pwsh", vec!["-wo", "C:/x", "-NoLogo", "s.ps1", "-c", "x"]),
+            ("powershell", vec!["-nop", "-w", "hidden", "-ep", "bypass", "-f", "s.ps1", "x"]),
+        ] {
+            assert_eq!(why(program, &args), None, "{program} {args:?}");
+        }
+        // where the script begins cannot be told behind an option that may take a value:
+        // refused for nothing rather than let through
+        assert!(why("node", &["--title", "notify.js", "-e", "x"]).is_some());
     }
 
     #[test]
