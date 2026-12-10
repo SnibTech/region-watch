@@ -80,7 +80,7 @@ Then it sits in the tray (the menu bar on a Mac) and watches.
 
 ## Automate: webhooks and commands
 
-Every watch can do more than notify. On its **When it changes** page, add up to five web requests and commands. Each has a **Test** button that shows what was sent and what came back, and History shows what every one did.
+Every watch can do more than notify. On its **When it changes** page, add up to five web requests and commands. Each has a **Test** button that shows what was sent and what came back, and History shows what every one did. [The same as a step-by-step guide on the website](https://snibtech.github.io/region-watch/automate-guide.html).
 
 ### Send a web request
 

@@ -1,0 +1,363 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Region Watch: web requests and commands, step by step</title>
+<meta name="description" content="A guide to Region Watch actions: send a web request or run a command when a part of your screen changes, with every value, limit and rule.">
+<meta name="theme-color" content="#14161A">
+<meta name="author" content="Nando Sangenetto">
+<link rel="canonical" href="https://snibtech.github.io/region-watch/automate-guide.html">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Region Watch">
+<meta property="og:url" content="https://snibtech.github.io/region-watch/automate-guide.html">
+<meta property="og:title" content="Region Watch: web requests and commands, step by step">
+<meta property="og:description" content="A guide to Region Watch actions: send a web request or run a command when a part of your screen changes, with every value, limit and rule.">
+<meta property="og:image" content="https://snibtech.github.io/region-watch/og.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Region Watch: a dashed box around a build status that turned to Passed, and a notification saying it changed.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Region Watch: web requests and commands, step by step">
+<meta name="twitter:description" content="A guide to Region Watch actions: send a web request or run a command when a part of your screen changes, with every value, limit and rule.">
+<meta name="twitter:image" content="https://snibtech.github.io/region-watch/og.png">
+<link rel="icon" href="icon.png">
+<style>
+:root {
+  --ground: #14161A; --panel: #1B1E23; --raised: #23272E; --well: #0F1114;
+  --line: #2E333B; --line-strong: #3A404A;
+  --text: #ECEEF1; --soft: #C9CED6; --muted: #A3AAB4;
+  --amber: #F2A93B; --amber-text: #FFC466; --amber-ink: #1A1406; --amber-bg: #3A2A0C;
+  --green-text: #7DDBA9; --green-bg: #123524;
+  --red-text: #FF9A91; --red-bg: #3A1614;
+  --sans: "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, Roboto, sans-serif;
+  --display: "Segoe UI Variable Display", "Segoe UI", -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, Roboto, sans-serif;
+  --mono: "Cascadia Mono", "SF Mono", ui-monospace, Consolas, Menlo, monospace;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; scroll-padding-top: 72px; }
+body { margin: 0; background: var(--ground); color: var(--text); font: 16px/1.55 var(--sans); -webkit-font-smoothing: antialiased; }
+a { color: var(--amber-text); text-underline-offset: 3px; }
+a:hover { color: var(--amber); }
+:focus-visible { outline: 2px solid var(--amber); outline-offset: 3px; border-radius: 4px; }
+img, svg { max-width: 100%; }
+.wrap { max-width: 1080px; margin: 0 auto; padding-inline: 24px; }
+h1, h2, h3 { font-family: var(--display); text-wrap: balance; margin: 0; }
+p { margin: 0; }
+
+/* top bar */
+.top { position: sticky; top: 0; z-index: 5; background: color-mix(in srgb, var(--ground) 88%, transparent); backdrop-filter: blur(10px); border-bottom: 1px solid var(--line); }
+.top .wrap { display: flex; align-items: center; gap: 20px; min-height: 56px; }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 700; color: var(--text); text-decoration: none; }
+.brand img { width: 28px; height: 28px; border-radius: 6px; }
+.top nav { display: flex; gap: 20px; margin-left: auto; flex-wrap: wrap; }
+.top nav a { color: var(--soft); text-decoration: none; font-size: 15px; }
+.top nav a:hover { color: var(--text); }
+
+/* hero */
+.hero { padding-block: 72px 56px; }
+.hero .wrap { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: 48px; align-items: center; }
+.eyebrow { font: 600 12px/1 var(--mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--amber-text); }
+.herodl { grid-column: 1 / -1; }
+.herodl .get { grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%; margin-top: 0; }
+.hero h1 { font-size: clamp(36px, 5.4vw, 58px); line-height: 1.05; letter-spacing: -0.02em; margin-top: 18px; }
+.lede { font-size: 19px; color: var(--soft); margin-top: 20px; max-width: 34em; }
+.get { display: grid; grid-template-columns: minmax(0, 1fr); width: fit-content; max-width: 100%; gap: 12px; margin-top: 30px; }
+.btn { display: inline-flex; flex-direction: column; justify-content: center; min-height: 56px; padding: 8px 22px; border-radius: 10px; border: 1px solid var(--line-strong); background: var(--raised); color: var(--text); text-decoration: none; font-weight: 600; line-height: 1.25; }
+.btn small { font: 400 12px/1.3 var(--mono); color: var(--muted); }
+.btn:hover { border-color: var(--amber); color: var(--text); }
+.btn.primary { background: var(--amber); border-color: var(--amber); color: var(--amber-ink); }
+.btn.primary small { color: #5a4310; }
+.btn.primary:hover { background: var(--amber-text); color: var(--amber-ink); }
+.fine { margin-top: 14px; font-size: 13px; color: var(--muted); }
+.art { border: 1px solid var(--line); border-radius: 14px; background: var(--well); overflow: hidden; box-shadow: 0 30px 80px -40px #000; }
+.art svg { display: block; width: 100%; height: auto; }
+@keyframes march { to { stroke-dashoffset: -24; } }
+.ants { animation: march 1.2s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .ants { animation: none; } html { scroll-behavior: auto; } }
+
+/* sections */
+section { padding-block: 64px; border-top: 1px solid var(--line); }
+.kicker { font: 600 12px/1 var(--mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); }
+section h2 { font-size: clamp(26px, 3.4vw, 36px); line-height: 1.15; letter-spacing: -0.01em; margin-top: 12px; }
+.intro { color: var(--soft); max-width: 44em; margin-top: 14px; }
+
+.steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0; margin-top: 36px; border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+.steps li { list-style: none; padding: 24px; background: var(--panel); }
+.steps li + li { border-left: 1px solid var(--line); }
+.steps { padding: 0; }
+.steps b { display: block; font: 600 12px/1 var(--mono); color: var(--amber-text); letter-spacing: 0.1em; }
+.steps h3 { font-size: 19px; margin-top: 12px; }
+.steps p { color: var(--soft); margin-top: 8px; font-size: 15px; }
+
+.features { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 36px 56px; margin-top: 40px; }
+.features h3 { font-size: 18px; }
+.features p { color: var(--soft); margin-top: 6px; font-size: 15.5px; }
+.features div { padding-left: 16px; border-left: 2px solid var(--amber); }
+
+.cases { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-top: 40px; }
+.case { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 22px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.case h3 { font-size: 18px; line-height: 1.25; }
+.case p { color: var(--soft); font-size: 15px; }
+.recipe { margin: auto 0 0; padding: 12px 0 0; border-top: 1px dashed var(--line-strong); display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 12px; font: 13px/1.45 var(--mono); }
+.recipe dt { color: var(--amber-text); letter-spacing: 0.06em; }
+.recipe dd { margin: 0; color: var(--soft); overflow-wrap: anywhere; }
+
+.phone .wrap { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr); gap: 48px; align-items: center; }
+.ticks { margin: 20px 0 0; padding: 0; display: grid; gap: 10px; }
+.ticks li { list-style: none; padding-left: 26px; position: relative; color: var(--soft); }
+.ticks li::before { content: ""; position: absolute; left: 2px; top: 0.5em; width: 12px; height: 6px; border-left: 2px solid var(--green-text); border-bottom: 2px solid var(--green-text); transform: rotate(-45deg); }
+.handset { justify-self: center; width: min(280px, 100%); border: 1px solid var(--line-strong); border-radius: 30px; background: var(--well); padding: 14px; }
+.handset .screen { border-radius: 20px; background: var(--ground); padding: 16px 14px 18px; display: grid; gap: 10px; }
+.handset .bar { display: flex; justify-content: space-between; align-items: center; font-weight: 700; }
+.pill { font: 600 11px/1 var(--sans); padding: 7px 10px; border-radius: 99px; background: var(--green-bg); color: var(--green-text); }
+.row { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; display: grid; gap: 2px; font-size: 13px; }
+.row span { color: var(--muted); font: 12px/1.4 var(--mono); }
+.toast { background: var(--raised); border: 1px solid var(--line-strong); border-radius: 12px; padding: 10px 12px; display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 10px; align-items: center; font-size: 13px; }
+.toast img { width: 26px; height: 26px; border-radius: 6px; }
+.toast span { display: block; color: var(--muted); font-size: 12px; }
+
+.linux .get { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.looks { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 20px; margin-top: 36px; }
+.looks figure { margin: 0; min-width: 0; }
+.looks img { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 30px 80px -40px #000; }
+.looks figcaption { margin-top: 10px; font-size: 13px; color: var(--muted); }
+@media (max-width: 900px) { .looks { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.shot { margin: 0; border: 1px solid var(--line); border-radius: 14px; overflow: hidden; background: var(--well); box-shadow: 0 30px 80px -40px #000; }
+.shot img { display: block; width: 100%; height: auto; }
+.auto { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 32px; }
+.code { min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; display: flex; flex-direction: column; gap: 12px; }
+.code .label { font: 600 12px/1.3 var(--mono); letter-spacing: 0.08em; color: var(--amber-text); }
+.code pre { margin: 0; padding: 14px; background: var(--well); border: 1px solid var(--line); border-radius: 8px; overflow-x: auto; font: 13px/1.55 var(--mono); color: var(--soft); }
+.code .after { color: var(--soft); font-size: 14.5px; margin-top: auto; }
+.know { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 40px; margin-top: 28px; padding: 0; }
+.know li { list-style: none; color: var(--soft); font-size: 15px; padding-left: 18px; position: relative; }
+.know li::before { content: ""; position: absolute; left: 0; top: 0.72em; width: 8px; height: 1px; background: var(--muted); }
+
+.download { text-align: center; }
+.download .get { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-inline: auto; text-align: left; }
+.download .intro { margin-inline: auto; }
+.needs { margin-top: 22px; color: var(--muted); font-size: 14px; }
+
+footer { border-top: 1px solid var(--line); padding-block: 28px 40px; color: var(--muted); font-size: 14px; }
+footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: space-between; }
+
+@media (max-width: 860px) {
+  .hero { padding-block: 44px 40px; }
+  .herodl .get { grid-template-columns: minmax(0, 1fr); }
+  .hero .wrap, .phone .wrap { grid-template-columns: minmax(0, 1fr); gap: 32px; }
+  .steps, .features, .know, .auto { grid-template-columns: minmax(0, 1fr); }
+  .steps li + li { border-left: 0; border-top: 1px solid var(--line); }
+  .cases { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  section { padding-block: 48px; }
+}
+@media (max-width: 560px) {
+  .wrap { padding-inline: 18px; }
+  .cases { grid-template-columns: minmax(0, 1fr); }
+  .top nav a.opt { display: none; }
+  .get, .download .get, .herodl .get, .linux .get { grid-template-columns: minmax(0, 1fr); width: auto; }
+}
+.guide { padding-block: 56px 72px; }
+.guide .wrap { max-width: 760px; display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); }
+.guide h1 { font-size: clamp(28px, 4.4vw, 42px); line-height: 1.12; letter-spacing: -0.015em; text-wrap: balance; margin: 0; }
+.guide h2 { font-size: 22px; line-height: 1.25; margin: 28px 0 0; padding-top: 28px; border-top: 1px solid var(--line); display: flex; gap: 12px; align-items: baseline; }
+.guide h2 .n { font: 600 13px/1 var(--mono); color: var(--amber-ink); background: var(--amber); border-radius: 999px; min-width: 24px; height: 24px; display: inline-grid; place-items: center; transform: translateY(-2px); }
+.guide h3 { font-size: 16px; margin: 0 0 10px; }
+.guide .wrap > h3 { margin: 14px 0 0; color: var(--text); }
+.guide .wrap > pre { margin: 0; }
+.guide p, .guide ul, .guide ol { margin: 0; color: var(--soft); }
+.guide .intro { margin: 0; max-width: none; }
+.guide ul, .guide ol { padding-left: 22px; display: grid; gap: 8px; grid-template-columns: minmax(0, 1fr); }
+.guide b { color: var(--text); font-weight: 600; }
+.guide code { font: 0.9em var(--mono); overflow-wrap: anywhere; }
+.guide pre { margin: 10px 0 0; padding: 12px 14px; background: var(--well); border: 1px solid var(--line); border-radius: 8px; overflow-x: auto; font: 13px/1.55 var(--mono); }
+.guide .two { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
+.guide .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; min-width: 0; }
+.guide .scroll { overflow-x: auto; }
+.guide table { border-collapse: collapse; width: 100%; font-size: 15px; }
+.guide th { text-align: left; font: 600 12px/1.3 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); padding: 0 16px 10px 0; }
+.guide td { vertical-align: top; padding: 12px 16px 12px 0; border-top: 1px solid var(--line); color: var(--soft); }
+.guide td:first-child { color: var(--text); width: 42%; }
+.guide .fine { margin-top: 20px; }
+.ic { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.top nav a { display: inline-flex; align-items: center; gap: 7px; }
+.top nav a .ic { color: var(--muted); }
+.top nav a:hover .ic { color: var(--amber-text); }
+.btn { flex-direction: row; align-items: center; gap: 14px; }
+.btn .t { display: flex; flex-direction: column; min-width: 0; }
+.btn .ic { width: 24px; height: 24px; }
+.guide h3 { display: flex; align-items: center; gap: 10px; }
+.guide h3 .ic { width: 20px; height: 20px; color: var(--amber-text); }
+.guide .os { list-style: none; margin: 6px 0 0 -22px; padding: 14px 16px; background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--amber); border-radius: 10px; display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); }
+.guide .tag { display: inline-flex; align-items: center; gap: 7px; justify-self: start; font: 600 11px/1 var(--mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--amber-text); background: var(--amber-bg); border-radius: 999px; padding: 6px 10px 6px 8px; white-space: nowrap; }
+.guide .tag .ic { width: 14px; height: 14px; }
+.guide td .tag { margin-right: 8px; vertical-align: 1px; }
+.guide .os pre { margin: 0; }
+.guide .need { list-style: none; padding: 0; }
+.guide .need li { display: flex; gap: 12px; align-items: flex-start; }
+.guide .need .ic { width: 20px; height: 20px; color: var(--amber-text); margin-top: 3px; }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <symbol id="i-win" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M3 5.1 10.6 4v7.4H3zM11.6 3.9 21 2.5v8.9h-9.400zM3 12.400h7.600v7.500L3 18.800zM11.600 12.400H21v9.100l-9.400-1.400z"/></symbol>
+  <symbol id="i-mac" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M13 3.5c.73-.83 1.94-1.46 2.94-1.5.13 1.17-.34 2.35-1.04 3.19-.69.85-1.83 1.51-2.95 1.42-.15-1.15.41-2.35 1.05-3.11z"/></symbol>
+  <symbol id="i-linux" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" fill-rule="evenodd" d="M12 2c-2.200 0-3.600 1.700-3.600 4 0 1.300.2 2.300-.5 3.600C6.700 11.800 5 14.200 5 17c0 1 .2 1.800.6 2.400L4 21.500h5.500c.8.3 1.600.5 2.500.5s1.700-.2 2.500-.5H20l-1.600-2.100c.4-.6.6-1.400.6-2.400 0-2.800-1.700-5.200-2.900-7.400-.7-1.300-.5-2.300-.5-3.600 0-2.300-1.400-4-3.600-4zm0 8.200c-1.800 0-3.400 3.100-3.400 6 0 2.300 1.400 3.800 3.400 3.800s3.400-1.500 3.400-3.800c0-2.900-1.600-6-3.400-6zM10.600 5.200a.8.8 0 1 0 0 1.600.8.8 0 0 0 0-1.600zm2.800 0a.8.8 0 1 0 0 1.600.8.8 0 0 0 0-1.600z"/><path fill="currentColor" stroke="none" d="M10.900 7.700h2.200L12 9z"/></symbol>
+  <symbol id="i-android" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" fill-rule="evenodd" d="M7.200 4.300 5.900 2.500l.8-.6 1.400 1.900A8 8 0 0 1 12 2.900c1.400 0 2.700.3 3.900.9l1.400-1.900.8.6-1.300 1.800A7.300 7.300 0 0 1 20 10.500H4a7.300 7.300 0 0 1 3.200-6.200zM8.700 6.600a.9.900 0 1 0 0 1.800.9.900 0 0 0 0-1.800zm6.600 0a.9.900 0 1 0 0 1.800.9.900 0 0 0 0-1.800zM4 12h16v6.500a2 2 0 0 1-2 2h-1.500V23h-2v-2.500h-5V23h-2v-2.500H6a2 2 0 0 1-2-2z"/></symbol>
+  <symbol id="i-github" viewBox="0 0 16 16"><path fill="currentColor" stroke="none" d="M8 0C3.580 0 0 3.580 0 8c0 3.540 2.290 6.530 5.470 7.590.4.070.55-.17.55-.38 0-.19-.01-.82-.01-1.490-2.010.37-2.530-.49-2.690-.94-.09-.23-.48-.94-.82-1.130-.28-.15-.68-.52-.01-.53.63-.01 1.080.58 1.230.82.72 1.210 1.870.87 2.330.66.070-.52.28-.87.51-1.070-1.780-.2-3.640-.89-3.640-3.950 0-.87.31-1.590.82-2.150-.08-.2-.36-1.020.08-2.120 0 0 .67-.21 2.200.82.64-.18 1.320-.27 2-.27.68 0 1.360.09 2 .27 1.530-1.040 2.200-.82 2.200-.82.44 1.100.16 1.920.08 2.120.51.56.82 1.270.82 2.150 0 3.070-1.870 3.750-3.650 3.950.29.25.54.73.54 1.480 0 1.070-.01 1.930-.01 2.200 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.420-3.580-8-8-8z"/></symbol>
+  <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+  <symbol id="i-features" viewBox="0 0 24 24"><rect x="4" y="4" width="6.500" height="6.500" rx="1.500"/><rect x="13.500" y="4" width="6.500" height="6.500" rx="1.500"/><rect x="4" y="13.500" width="6.500" height="6.500" rx="1.500"/><rect x="13.500" y="13.500" width="6.500" height="6.500" rx="1.500"/></symbol>
+  <symbol id="i-uses" viewBox="0 0 24 24"><path d="M9.500 18h5M10.500 21h3M12 3a6 6 0 0 0-4 10.500c.7.7 1 1.500 1 2.500h6c0-1 .3-1.800 1-2.500A6 6 0 0 0 12 3z"/></symbol>
+  <symbol id="i-automate" viewBox="0 0 24 24"><path d="M13 2.500 4.500 14H11l-1 7.500L18.500 10H12z"/></symbol>
+  <symbol id="i-agents" viewBox="0 0 24 24"><rect x="4" y="8" width="16" height="11" rx="3"/><path d="M12 8V5M9 13v1.500M15 13v1.500M2 13v2M22 13v2"/><circle cx="12" cy="3.800" r="1.200"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7 10.500l5 5 5-5M5 20h14"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4.500 20.500c.8-3.600 3.800-5.500 7.500-5.500s6.700 1.900 7.500 5.500"/></symbol>
+  <symbol id="i-phone" viewBox="0 0 24 24"><rect x="7" y="2.500" width="10" height="19" rx="2.500"/><path d="M11 18.500h2"/></symbol>
+  </g>
+</svg>
+
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="./"><img src="icon.png" alt="" width="28" height="28">Region Watch</a>
+    <nav aria-label="Sections">
+      <a class="opt" href="./#features"><svg class="ic" aria-hidden="true"><use href="#i-features"/></svg>Features</a>
+      <a class="opt" href="./#uses"><svg class="ic" aria-hidden="true"><use href="#i-uses"/></svg>Use cases</a>
+      <a class="opt" href="./#automate"><svg class="ic" aria-hidden="true"><use href="#i-automate"/></svg>Automate</a>
+      <a class="opt" href="./#linux"><svg class="ic" aria-hidden="true"><use href="#i-linux"/></svg>Linux</a>
+      <a class="opt" href="./#faq"><svg class="ic" aria-hidden="true"><use href="#i-agents"/></svg>Agents</a>
+      <a href="./#download"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg>Download</a>
+      <a href="https://github.com/SnibTech/region-watch"><svg class="ic" aria-hidden="true"><use href="#i-github"/></svg>GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main class="guide">
+<div class="wrap">
+  <p class="kicker">Guide</p>
+  <h1>Web requests and commands, step by step.</h1>
+  <p class="intro">A watch can do more than notify: when its area changes it can call an address on the web or run a program on your computer. This guide builds one of each, then lists every value, limit and rule in one place.</p>
+
+  <h2>Where it lives</h2>
+  <ol>
+    <li>Open a watch and go to its <b>When it changes</b> page.</li>
+    <li>Press <b>+ Web request</b> or <b>+ Command</b>. A watch can have up to five in all.</li>
+    <li>Fill it in, press <b>Test</b>, then <b>Save</b>.</li>
+  </ol>
+  <p><b>Test</b> sends it for real, once, with example values, and shows what was sent and what came back. After that, <b>History</b> shows what each one did for every change.</p>
+
+  <h2><span class="n">1</span>A web request: a message in Discord</h2>
+  <ol>
+    <li>In Discord, open the channel's settings, then <b>Integrations → Webhooks</b>, make a webhook and copy its address.</li>
+    <li>In Region Watch, add a web request and choose <b>Start from… → Discord: a message</b>.</li>
+    <li>Paste the webhook address. The method and the body are already filled in:
+<pre><code>POST  https://discord.com/api/webhooks/…
+
+{
+  "content": "{{watch.name}} changed: {{percent}}% of the area, {{time.local}}"
+}</code></pre></li>
+    <li>Press <b>Test</b>. The message appears in the channel, and the card shows the answer.</li>
+  </ol>
+  <p>The parts in double braces are values from the change. They can go in the address, a parameter, a header or the body, and each is written safely for the place it lands in.</p>
+
+  <h3>Building your own</h3>
+  <ul>
+    <li><b>Method:</b> GET, POST, PUT, PATCH or DELETE.</li>
+    <li><b>Parameters and headers:</b> one per row. Tick <b>Secret</b> on a token or key: it shows as dots and never appears in History or on the phone page. The address is treated the same way.</li>
+    <li><b>Body:</b> JSON, a form, a form with the two pictures, or plain text.</li>
+    <li><b>Moved pages are not followed</b>, so put the final address in.</li>
+  </ul>
+
+  <h3>Ready-made starts</h3>
+  <div class="scroll">
+  <table>
+    <thead><tr><th>Start</th><th>What you paste in</th></tr></thead>
+    <tbody>
+      <tr><td>Discord: a message, or a message with both pictures</td><td>The channel's webhook address</td></tr>
+      <tr><td>Slack: a message</td><td>The incoming webhook address</td></tr>
+      <tr><td>Telegram: a message, or both pictures</td><td>Your bot's token and the chat id</td></tr>
+      <tr><td>ntfy: a notification</td><td>Your topic</td></tr>
+      <tr><td>Home Assistant: a webhook trigger</td><td>Your webhook address</td></tr>
+      <tr><td>Plain JSON</td><td>Any address of your own</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h2><span class="n">2</span>A command: play a sound, run a script</h2>
+  <ol>
+    <li>Add a command and choose a start: play a sound, run a PowerShell, shell or Python script, open a file or app, copy the after picture to a folder, or run an agent.</li>
+    <li>Or build it yourself: the program in the first field, then its arguments <b>one per row</b>. Each row arrives as exactly one argument, whatever it contains, so there is nothing to quote.
+<pre><code>curl
+  -d
+  {{watch.name}} changed: {{percent}}%
+  https://ntfy.sh/my-topic</code></pre></li>
+    <li>Optionally set a folder to run in, environment values and a time limit.</li>
+    <li>Press <b>Test</b>. The card shows what the program printed and how it ended.</li>
+  </ol>
+  <p>The command is started directly, never through a shell, so a value from the change can never turn into a second command. It runs with your rights on your computer, and is stopped after the time you set (60 seconds unless you change it, 10 minutes at most) together with everything it started.</p>
+
+  <h2>Reference</h2>
+
+  <h3>Values</h3>
+  <div class="scroll">
+  <table>
+    <thead><tr><th>Written as</th><th>Becomes</th></tr></thead>
+    <tbody>
+      <tr><td><code>{{watch.name}}</code>, <code>{{watch.id}}</code></td><td>The watch's name and id</td></tr>
+      <tr><td><code>{{time}}</code></td><td>The time, as <code>2026-01-31T14:05:09Z</code></td></tr>
+      <tr><td><code>{{time.local}}</code></td><td>The time in your own time zone</td></tr>
+      <tr><td><code>{{timeMs}}</code></td><td>The time in milliseconds</td></tr>
+      <tr><td><code>{{percent}}</code></td><td>How much changed, in percent</td></tr>
+      <tr><td><code>{{picture.width}}</code>, <code>{{picture.height}}</code></td><td>The size of the pictures</td></tr>
+      <tr><td><code>{{test}}</code></td><td><code>true</code> when you pressed Test</td></tr>
+      <tr><td><code>{{before}}</code>, <code>{{after}}</code></td><td>Commands only: the two picture files</td></tr>
+      <tr><td><code>{{folder}}</code></td><td>Commands only: the folder of that watch's pictures</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h3>What a command finds in its environment</h3>
+<pre><code>REGION_WATCH_NAME=Build status
+REGION_WATCH_ID=w1796860800000
+REGION_WATCH_TIME=1796868847000
+REGION_WATCH_PERCENT=64.2
+REGION_WATCH_BEFORE=…/before.png
+REGION_WATCH_AFTER=…/after.png
+REGION_WATCH_FOLDER=…
+REGION_WATCH_TEST=0</code></pre>
+
+  <h3>"The change as JSON"</h3>
+  <p>With this body the address receives the following, or a form with the two PNG files when you ask for the pictures:</p>
+<pre><code>{
+  "app": "Region Watch",
+  "test": false,
+  "watch": { "id": "w1796860800000", "name": "Build status" },
+  "time": "2026-12-10T02:14:07Z",
+  "timeMs": 1796868847000,
+  "percent": 64.2,
+  "picture": { "width": 240, "height": 104 }
+}</code></pre>
+
+  <h3>Limits and rules</h3>
+  <ul>
+    <li><b>How many:</b> up to five web requests and commands on one watch.</li>
+    <li><b>How often:</b> at most once every 5 seconds and 30 times an hour. Every change is still recorded.</li>
+    <li><b>Time limit for a command:</b> 60 seconds unless you change it, 10 minutes at most.</li>
+    <li><b>Secrets:</b> the address and anything ticked Secret show as dots and are kept out of History and the phone page.</li>
+    <li><b>A slow action holds the next ones back:</b> while one is still running, that watch's next changes skip their actions. Put a slow one last and raise the watch's quiet time.</li>
+    <li><b>Who can add them:</b> only you, in the app. The phone page, the command line and AI agents cannot add, change or run a web request or a command.</li>
+  </ul>
+
+  <p class="fine">Every detail, with the retry rules: <a href="https://github.com/SnibTech/region-watch/blob/main/TECHNICAL.md#triggers-when-a-change-counts-and-what-it-does">the technical reference</a>. <a href="./#automate">Back to Region Watch</a>.</p>
+</div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>Region Watch · made by <a href="https://github.com/NandoSangenetto">Nando Sangenetto</a></span>
+    <span><a href="https://github.com/SnibTech/region-watch">Source on GitHub</a> · <a href="https://github.com/SnibTech/region-watch/issues">Report a problem</a></span>
+  </div>
+</footer>
+</body>
+</html>
