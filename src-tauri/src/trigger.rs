@@ -161,14 +161,22 @@ pub const PLAIN: &str = "This address starts with http://, so what is ticked Sec
 /// device at home may speak nothing else. An address on this computer goes over no network.
 pub fn warning(action: &Action) -> Option<&'static str> {
     let Action::Web(request) = action else { return None };
-    let url = request.url.trim();
-    let rest = url.get(..7).filter(|start| start.eq_ignore_ascii_case("http://")).map(|_| &url[7..])?;
-    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host = host.rsplit('@').next().unwrap_or_default();
-    // [::1]:8080, 127.0.0.1:8080, localhost
-    let name = if let Some(v6) = host.strip_prefix('[') { v6.split(']').next().unwrap_or_default() } else { host.split(':').next().unwrap_or_default() };
-    let name = name.trim_end_matches('.').to_ascii_lowercase();
-    let here = name == "localhost" || name.ends_with(".localhost") || name.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
+    // the address as it is sent, read by the parser the request itself uses: the host this
+    // looks at is the host that is asked. Cut by hand, "http://a.example\@localhost/" would
+    // look local. An address that parser cannot read is never sent; it counts as not local.
+    let url = fill::fill(&request.url, &Values::sample(true), As::Url);
+    let plain = url.trim_start().get(..5).is_some_and(|start| start.eq_ignore_ascii_case("http:"));
+    let here = match url.parse::<http::Uri>() {
+        Ok(uri) if uri.scheme_str() == Some("http") => {
+            // [::1], 127.0.0.1, localhost
+            let host = uri.host().unwrap_or_default();
+            let name = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(host).trim_end_matches('.').to_ascii_lowercase();
+            name == "localhost" || name.ends_with(".localhost") || name.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+        }
+        Ok(_) => return None, // https, or nothing that is sent
+        Err(_) if plain => false,
+        Err(_) => return None,
+    };
     // every row of a request that can be marked secret: the window offers the tick on headers
     // and parameters; a field of a form marked so in the settings file counts as well
     let fields: &[Pair] = match &request.body {
@@ -1723,6 +1731,15 @@ mod tests {
             assert_eq!(warning(&with(url, Some(true), Some(true))), None, "{url}");
         }
         assert_eq!(warning(&Action::command("curl", &["http://example.com"])), None);
+        // the host is the one the request's own parser finds, not one cut out by hand: an
+        // address that only looks local, or that the parser reads differently, is not local
+        for url in ["http://evil.example\\@localhost/", "http:/example.com", "http://localhost@evil.example/", "http://evil.example#@localhost/", "http://evil.example?@127.0.0.1/", "http:\\\\evil.example/", " http://example.com/x", "http://{{watch.name}}/x"] {
+            assert_eq!(warning(&with(url, Some(true), None)), Some(PLAIN), "{url}");
+            // and where the parser does read a host, it is not this computer
+            if let Ok(uri) = url.parse::<http::Uri>() {
+                assert!(!matches!(uri.host(), Some("localhost" | "127.0.0.1")), "{url}: sent to {:?}", uri.host());
+            }
+        }
         // a field of a form marked secret counts like a header
         let field = |secret| vec![pair("password", "abc", secret)];
         let form = |body| Action::Web(Request { url: "http://example.com/login".into(), body, ..Request::default() });
