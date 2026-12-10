@@ -4086,6 +4086,8 @@ dependencies = [
  "http",
  "image",
  "libc",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
  "pipewire",
  "pollster",
  "qrcode",

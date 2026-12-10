@@ -47,6 +47,12 @@ gtk = "0.19"
 # Asking the X11 window manager to bring a watched window to the front, and to minimise it again.
 x11rb = "0.13"
 
+# macOS: the list of all windows, also the ones not on the screen (the same crates and
+# versions the capture library uses).
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFArray", "CFCGTypes", "CFDictionary", "CFNumber", "CFString"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGGeometry", "CGWindow"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Dwm", "Win32_System_Pipes", "Win32_System_IO", "Win32_Storage_FileSystem", "Win32_Security_Authorization", "Win32_System_Threading", "Win32_System_Console"] }
 
