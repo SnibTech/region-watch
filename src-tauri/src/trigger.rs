@@ -287,6 +287,53 @@ impl Request {
     }
 }
 
+/// The options in front of a program's script or code: every argument that starts with a
+/// dash up to the first that does not, leaving out the value that follows one of `valued`.
+fn options<'a>(args: &'a [String], valued: &[&str]) -> Vec<&'a str> {
+    let mut found = Vec::new();
+    let mut args = args.iter();
+    while let Some(a) = args.next() {
+        if !a.starts_with('-') || a == "--" {
+            break;
+        }
+        found.push(a.as_str());
+        if valued.contains(&a.as_str()) {
+            args.next();
+        }
+    }
+    found
+}
+
+/// A group of one-letter options, as in `-Bc` or `-lne`, that holds one of `letters`.
+fn holds(option: &str, letters: &[char]) -> bool {
+    !option.starts_with("--") && option.len() > 1 && option[1..].chars().all(|c| c.is_ascii_alphanumeric()) && option.contains(letters)
+}
+
+/// What PowerShell is handed as commands, if anything. It takes any beginning of an
+/// option's name (-c, -com, -e, -enc), and only a -File in front of the script makes the
+/// rest plain arguments: behind the script, "-File" is one of the script's own.
+fn powershell(old: bool, args: &[String]) -> Option<&'static str> {
+    let is = |name: &str, full: &str| !name.is_empty() && full.starts_with(name);
+    let mut args = args.iter();
+    while let Some(a) = args.next() {
+        let Some(name) = a.strip_prefix(['-', '/']).map(|n| n.trim_end_matches(':').to_ascii_lowercase()) else {
+            // the first word that is no option: a script for pwsh, commands for Windows PowerShell
+            return old.then_some("Without -File, PowerShell reads its arguments as commands");
+        };
+        // -ex… and -ep are the execution policy, though they begin like -EncodedCommand
+        if is(&name, "executionpolicy") && name.len() > 1 || name == "ep" {
+            args.next();
+        } else if is(&name, "command") || is(&name, "encodedcommand") || name == "ec" || is(&name, "commandwithargs") || name == "cwa" {
+            return Some("With -Command, PowerShell reads its arguments as commands");
+        } else if is(&name, "file") {
+            return None;
+        } else if !["noprofile", "nop", "nologo", "nol", "noninteractive", "noni", "noexit", "noe", "sta", "mta", "login", "l", "help", "h", "?"].contains(&name.as_str()) {
+            args.next(); // an option with a value: -WindowStyle Hidden, -WorkingDirectory C:\x
+        }
+    }
+    old.then_some("Without -File, PowerShell reads its arguments as commands")
+}
+
 /// Why this command reads its arguments a second time, when it does: then a value in an
 /// argument could be read as more than the one argument it is.
 pub fn reads_again(program: &str, args: &[String]) -> Option<&'static str> {
@@ -295,18 +342,17 @@ pub fn reads_again(program: &str, args: &[String]) -> Option<&'static str> {
     let stem = name.strip_suffix(".exe").unwrap_or(&name);
     let flag = |flags: &[&str]| args.iter().any(|a| flags.contains(&a.to_ascii_lowercase().as_str()));
     // an option in front of the script's name; what comes after the name is the script's own
-    let leading = |flags: &[&str]| args.iter().take_while(|a| a.starts_with('-')).any(|a| flags.contains(&a.as_str()));
+    let leading = |valued: &[&str], flags: &[&str], letters: &[char]| {
+        options(args, valued).iter().any(|a| flags.contains(a) || flags.iter().any(|f| f.starts_with("--") && a.strip_prefix(f).is_some_and(|rest| rest.starts_with('='))) || holds(a, letters))
+    };
     if name.ends_with(".bat") || name.ends_with(".cmd") {
         return Some("A .bat or .cmd file is run by cmd.exe, which reads the arguments a second time");
     }
     if stem == "cmd" {
         return Some("cmd.exe reads its arguments a second time");
     }
-    if stem == "powershell" && !flag(&["-file", "-f"]) {
-        return Some("Without -File, PowerShell reads its arguments as commands");
-    }
-    if (stem == "powershell" || stem == "pwsh") && flag(&["-command", "-c", "-encodedcommand", "-e", "-ec"]) {
-        return Some("With -Command, PowerShell reads its arguments as commands");
+    if stem == "powershell" || stem == "pwsh" {
+        return powershell(stem == "powershell", args);
     }
     if ["sh", "bash", "zsh", "dash", "ksh", "fish", "ash", "csh", "tcsh"].contains(&stem) && args.iter().any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains('c')) {
         return Some("With -c, a shell reads its argument as commands");
@@ -314,13 +360,16 @@ pub fn reads_again(program: &str, args: &[String]) -> Option<&'static str> {
     if ["ssh", "plink"].contains(&stem) {
         return Some("The computer at the other end runs what ssh hands over through its shell");
     }
+    if stem == "wsl" {
+        return Some("wsl hands its arguments to a shell inside Linux, which reads them a second time");
+    }
     let code = match stem {
-        s if s.starts_with("python") || s == "py" => leading(&["-c"]),
-        "node" | "nodejs" | "deno" | "bun" => leading(&["-e", "--eval", "-p", "--print"]) || flag(&["eval"]),
+        s if s.starts_with("python") || s == "py" => leading(&["-W", "-X"], &[], &['c']),
+        "node" | "nodejs" | "deno" | "bun" => leading(&["-r", "--require", "--import", "--loader", "-C", "--conditions", "--input-type"], &["--eval", "--print"], &['e', 'p']) || flag(&["eval"]),
         s if s.starts_with("perl") => args.iter().take_while(|a| a.starts_with('-')).any(|a| !a.starts_with("--") && a.contains(['e', 'E'])),
-        s if s.starts_with("ruby") => leading(&["-e"]),
-        s if s.starts_with("php") => leading(&["-r"]),
-        "osascript" => leading(&["-e"]),
+        s if s.starts_with("ruby") => options(args, &["-r", "-I", "-C", "-E", "-W", "-K"]).iter().any(|a| holds(a, &['e']) && !["-r", "-I", "-C", "-E", "-W", "-K", "-x", "-T", "-F"].iter().any(|v| a.starts_with(v))),
+        s if s.starts_with("php") => leading(&["-d", "-c"], &[], &['r']),
+        "osascript" => leading(&["-l"], &[], &['e']),
         _ => false,
     };
     if code {
@@ -1499,6 +1548,25 @@ mod tests {
             ("env", vec!["A=1", "sh", "-c", "echo {{watch.name}}"]),
             ("sudo", vec!["-n", "/bin/bash", "-c", "echo {{watch.name}}"]),
             ("timeout", vec!["5", "cmd", "/c", "echo {{watch.name}}"]),
+            // PowerShell takes any beginning of an option's name, pwsh too
+            ("powershell", vec!["-NoProfile", "-com", "Write-Host {{watch.name}}"]),
+            ("powershell", vec!["-enc", "{{watch.name}}"]),
+            ("powershell", vec!["/c", "Write-Host {{watch.name}}"]),
+            ("pwsh", vec!["-NoProfile", "-comm", "echo {{watch.name}}"]),
+            ("pwsh.exe", vec!["-en", "{{watch.name}}"]),
+            ("pwsh", vec!["-ExecutionPolicy", "Bypass", "-e", "{{watch.name}}"]),
+            // "-File" behind the commands is not PowerShell's own -File
+            ("powershell", vec!["-Command", "Write-Host {{watch.name}}", "-File"]),
+            ("powershell", vec!["Write-Host {{watch.name}}", "-File", "x.ps1"]),
+            // the code letter among other one-letter options
+            ("python3", vec!["-Bc", "print('{{watch.name}}')"]),
+            ("python", vec!["-W", "ignore", "-c", "print('{{watch.name}}')"]),
+            ("ruby", vec!["-ne", "puts '{{watch.name}}'"]),
+            ("node", vec!["--eval=console.log('{{watch.name}}')"]),
+            ("node", vec!["--print={{watch.name}}"]),
+            ("node", vec!["-r", "./setup.js", "-pe", "'{{watch.name}}'"]),
+            ("wsl", vec!["echo", "{{watch.name}}"]),
+            ("wsl.exe", vec!["-d", "Ubuntu", "--", "notify", "{{watch.name}}"]),
         ] {
             let why = said(program, &args).expect_err(program);
             assert!(why.contains("cannot go into its arguments") && why.contains("REGION_WATCH_"), "{program}: {why}");
@@ -1517,6 +1585,13 @@ mod tests {
             ("node", vec!["notify.js", "-e", "{{watch.name}}"]),
             ("env", vec!["A=1", "python3", "s.py", "{{watch.name}}"]),
             ("osascript", vec!["notify.scpt", "{{watch.name}}"]),
+            ("powershell", vec!["-NoProfile", "-ExecutionPolicy", "Bypass", "-f", "C:\\s.ps1", "-Command", "{{watch.name}}"]),
+            ("powershell", vec!["-ex", "Bypass", "-fi", "C:\\s.ps1", "{{watch.name}}"]),
+            ("pwsh", vec!["-NoProfile", "-File", "s.ps1", "-e", "{{watch.name}}"]),
+            ("pwsh", vec!["-WorkingDirectory", "C:\\x", "s.ps1", "{{watch.name}}"]),
+            ("python3", vec!["-B", "-X", "dev", "s.py", "-c", "{{watch.name}}"]),
+            ("ruby", vec!["-rjson", "s.rb", "-e", "{{watch.name}}"]),
+            ("node", vec!["--require", "./setup.js", "notify.js", "--eval={{watch.name}}"]),
         ] {
             said(program, &args).unwrap_or_else(|e| panic!("{program} {args:?}: {e}"));
         }
