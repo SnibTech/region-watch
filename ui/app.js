@@ -21,6 +21,7 @@ const back = (act, label) => `<button type="button" class="icon" data-do="${act}
 
 let state = null;
 let view = 'watches';
+const infoOpen = new Set(); // the "i" explanations in Settings that are open
 let whereUp = false; // the outline of the watch being edited is on the screen
 let draft = null; // the watch being made or edited
 const BIN = SVG(18, '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>');
@@ -86,6 +87,7 @@ function loadPictures(root, cache) {
 
 function show(next) {
   if (next !== 'edit') hideWhere(); // the outline belongs to the watch's own screen
+  if (next !== 'settings' && infoOpen.size) closeInfos();
   if (next !== 'edit') deleteAsk = false;
   leaveAsk = false;
   view = next;
@@ -1130,17 +1132,32 @@ $('#history').addEventListener('change', (e) => {
 
 // The "i" beside a setting that has more to say than its one line, and the words it opens
 // under the row. Which ones are open is kept here, so a redraw leaves them as they were.
-const infoOpen = new Set();
 const info = (key, about) => `<button type="button" class="info" data-info="${key}" aria-label="About ${about}" aria-expanded="${infoOpen.has(key)}" aria-controls="info-${key}">i</button>`;
-const infoText = (key, html) => `<p class="small muted hint under" id="info-${key}"${infoOpen.has(key) ? '' : ' hidden'}>${html}</p>`;
+const infoText = (key, html) => `<p class="small tip" id="info-${key}"${infoOpen.has(key) ? '' : ' hidden'}>${html}</p>`;
+// The words behind an "i": a bubble under the button, over the page, so nothing moves.
+// One at a time; a press on the button again, a press anywhere else, Esc or scrolling closes it.
 function setInfo(key, open) {
+  if (open) for (const other of [...infoOpen]) if (other !== key) setInfo(other, false);
   if (open) infoOpen.add(key); else infoOpen.delete(key);
   const b = $(`#settings [data-info="${key}"]`);
   if (!b) return;
   b.setAttribute('aria-expanded', String(open));
   const text = $(`#info-${key}`);
   text.hidden = !open || !text.textContent;
+  if (text.hidden) return;
+  // placed by the button: below it when there is room, else above; never off the window
+  const at = b.getBoundingClientRect();
+  const wide = Math.min(300, window.innerWidth - 24);
+  text.style.width = wide + 'px';
+  text.style.left = Math.round(Math.min(Math.max(12, at.left + at.width / 2 - wide / 2), window.innerWidth - wide - 12)) + 'px';
+  const tall = text.getBoundingClientRect().height;
+  text.style.top = Math.round(at.bottom + 8 + tall <= window.innerHeight - 8 ? at.bottom + 8 : Math.max(8, at.top - 8 - tall)) + 'px';
 }
+const closeInfos = () => { for (const key of [...infoOpen]) setInfo(key, false); };
+// a press that is not on an "i" or in its bubble, and any scrolling, closes the bubble
+document.addEventListener('click', (e) => { if (infoOpen.size && !e.target.closest('[data-info], .tip')) closeInfos(); });
+document.addEventListener('scroll', () => { if (infoOpen.size) closeInfos(); }, true);
+window.addEventListener('resize', closeInfos);
 
 function renderSettings() {
   const s = state.settings;
@@ -1163,7 +1180,7 @@ function renderSettings() {
       ${infoText('remote', '')}
       <div class="folder under" id="remote-url" hidden><span class="path"><bdi></bdi></span>
         <button type="button" class="btn small" data-do="copy">Copy</button><button type="button" class="btn small" data-do="test">Test</button></div>
-      <div class="qr under" id="remote-qr" hidden><img alt="The address as a QR code" width="132" height="132"><div class="with-info"><p class="small muted hint">Point your phone's camera here.</p>${info('qr', 'the QR code')}</div>${infoText('qr', 'Be signed in to Tailscale on the phone, then press <b>Turn on notifications</b> at the top of the page. On an iPhone or iPad first add the page to the Home Screen (Share, then Add to Home Screen) and open it from there.').replace(' under"', '"')}</div>
+      <div class="qr under" id="remote-qr" hidden><img alt="The address as a QR code" width="132" height="132"><div class="with-info"><p class="small muted hint">Point your phone's camera here.</p>${info('qr', 'the QR code')}</div>${infoText('qr', 'Be signed in to Tailscale on the phone, then press <b>Turn on notifications</b> at the top of the page. On an iPhone or iPad first add the page to the Home Screen (Share, then Add to Home Screen) and open it from there.')}</div>
     </div>
     <h2>Command line and agents</h2>
     <div class="checks">
@@ -1189,6 +1206,7 @@ function renderSettings() {
     <h2>About</h2>
     <div class="line small muted"><span>Pictures stay on this computer. Region Watch is made by Nando Sangenetto.</span><button type="button" class="link push" data-do="site">Project page</button></div>`;
   for (const d of $$('#settings details')) d.open = open.includes(d.dataset.k);
+  for (const key of [...infoOpen]) setInfo(key, true); // drawn anew: an open bubble goes back to its button
   if (remoteInfo && Date.now() - remoteInfo.at < 10000) showRemote(remoteInfo);
   else invoke('remote_status').then((info) => { remoteInfo = { ...info, at: Date.now() }; if (view === 'settings') showRemote(remoteInfo); }).catch(() => {});
 }
