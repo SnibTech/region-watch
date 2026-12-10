@@ -6,7 +6,7 @@
 //! signed in to Tailscale on this computer gets an answer. Tailscale is also the only one
 //! who knows the path the page lives under (see `secret`), so another program or another
 //! user account on this computer cannot ask in Tailscale's name. The page can look, turn
-//! its own notifications on and off, and delete single changes (see `delete_one`). It cannot
+//! its own notifications on and off, and delete changes it names (see `delete_some`). It cannot
 //! change watches, settings or actions, and cannot delete anything else.
 
 use crate::Held as _;
@@ -165,26 +165,45 @@ pub fn plain(s: &str) -> bool {
     !s.is_empty() && !s.contains("..") && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
 }
 
-/// The page may delete this many changes a minute. A person pressing a button stays far below.
-const DELETES_A_MINUTE: usize = 20;
+/// The page may delete this many changes a minute, however they are spread over requests.
+const CHANGES_A_MINUTE: usize = 100;
+/// The most changes one request may name. The page lists fewer than that.
+const MOST_AT_ONCE: usize = 50;
 /// Where it is written down what the page deleted, beside the settings file.
 const DELETED_LOG: &str = "page-deletions.jsonl";
 /// The log of the page's deletions keeps this many lines.
 const DELETED_KEPT: usize = 1000;
 static DELETED_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Deletes one change because the page asked: the only thing the page can change besides its
-/// own notifications. The watch must be one that exists, and the change one in its log; of
-/// the request nothing but these two ids is used. Each deletion is written down with its time.
-fn delete_one(shared: &Shared, body: &str) -> (u16, &'static str) {
-    let Ok(asked) = serde_json::from_str::<serde_json::Value>(body) else { return (400, "Bad request") };
-    let (Some(watch), Some(time)) = (asked["watch"].as_str(), asked["time"].as_i64()) else { return (400, "Bad request") };
-    if !plain(watch) {
-        return (400, "Bad request");
+/// Deletes the changes the page named: the only thing the page can change besides its own
+/// notifications. The request is a list of at most `MOST_AT_ONCE` pairs of a watch's id and
+/// the time of one change, and nothing but those ids is used of it. A pair counts only when
+/// the watch exists and the change is in its log; the others are answered as not found.
+/// Each deletion is written down with its time. A request that would go over what a minute
+/// allows is refused whole: nothing of it is deleted.
+///
+/// Answers the status and, for 200 and 500, JSON: how many were deleted, which were not
+/// found, and which could not be deleted.
+fn delete_some(shared: &Shared, body: &str) -> (u16, String) {
+    let bad = || (400, "Bad request".to_string());
+    let Ok(asked) = serde_json::from_str::<serde_json::Value>(body) else { return bad() };
+    let Some(list) = asked["changes"].as_array().filter(|l| !l.is_empty() && l.len() <= MOST_AT_ONCE) else { return bad() };
+    let mut pairs: Vec<(&str, i64)> = Vec::new();
+    for one in list {
+        let (Some(watch), Some(time)) = (one["watch"].as_str(), one["time"].as_i64()) else { return bad() };
+        if !plain(watch) {
+            return bad();
+        }
+        if !pairs.contains(&(watch, time)) {
+            pairs.push((watch, time));
+        }
     }
-    let Some(name) = shared.config.held().watches.iter().find(|w| w.id == watch).map(|w| w.name.clone()) else { return (404, "No such change") };
-    if !store::has_event(&shared.folder().join(watch), time) {
-        return (404, "No such change");
+    let folder = shared.folder();
+    let names: std::collections::HashMap<String, String> = shared.config.held().watches.iter().map(|w| (w.id.clone(), w.name.clone())).collect();
+    let said = |pairs: &[(&str, i64)]| pairs.iter().map(|(watch, time)| json!({ "watch": watch, "time": time })).collect::<Vec<_>>();
+    let (found, missing): (Vec<(&str, i64)>, Vec<(&str, i64)>) = pairs.iter().partition(|(watch, time)| names.contains_key(*watch) && store::has_event(&folder.join(watch), *time));
+    if found.is_empty() {
+        return (200, json!({ "deleted": 0, "notFound": said(&missing), "failed": [] }).to_string());
     }
     {
         let mut recent = shared.page_deletes.held();
@@ -192,20 +211,36 @@ fn delete_one(shared: &Shared, body: &str) -> (u16, &'static str) {
         while recent.front().is_some_and(|t| now.duration_since(*t) > std::time::Duration::from_secs(60)) {
             recent.pop_front();
         }
-        if recent.len() >= DELETES_A_MINUTE {
-            return (429, "Too many at once, try again in a minute");
+        if recent.len() + found.len() > CHANGES_A_MINUTE {
+            return (429, "Too many at once, try again in a minute".into());
         }
-        recent.push_back(now);
+        recent.extend(std::iter::repeat_n(now, found.len()));
     }
-    match shared.delete_changes(watch, Some(&[time])) {
-        Ok(1) => {
-            note_deleted(shared.config_file.parent().unwrap_or(Path::new(".")), watch, &name, time);
-            shared.stale.store(true, Ordering::Relaxed);
-            (200, "ok")
+    // watch by watch, in the order they were first named
+    let mut watches: Vec<&str> = Vec::new();
+    for (watch, _) in &found {
+        if !watches.contains(watch) {
+            watches.push(watch);
         }
-        Ok(_) => (404, "No such change"),
-        Err(_) => (500, "Could not delete"),
     }
+    let (mut deleted, mut failed) = (0, Vec::new());
+    for watch in watches {
+        let times: Vec<i64> = found.iter().filter(|(w, _)| *w == watch).map(|(_, t)| *t).collect();
+        let _ = shared.delete_changes(watch, Some(&times));
+        for time in times {
+            // gone from the log is what counts, whoever took it
+            if store::has_event(&folder.join(watch), time) {
+                failed.push((watch, time));
+            } else {
+                note_deleted(shared.config_file.parent().unwrap_or(Path::new(".")), watch, &names[watch], time);
+                deleted += 1;
+            }
+        }
+    }
+    if deleted > 0 {
+        shared.stale.store(true, Ordering::Relaxed);
+    }
+    (if failed.is_empty() { 200 } else { 500 }, json!({ "deleted": deleted, "notFound": said(&missing), "failed": said(&failed) }).to_string())
 }
 
 /// Writes down that the page deleted a change, and when.
@@ -334,12 +369,15 @@ fn answer(mut request: Request, shared: &Shared, path: &str) {
             if header(&request, "X-Region-Watch") != Some("1") {
                 return text(request, 403, "Not allowed");
             }
+            // 50 pairs are well under this; a longer body is cut and then no JSON
             let mut body = String::new();
-            if request.as_reader().take(1024).read_to_string(&mut body).is_err() {
+            if request.as_reader().take(8192).read_to_string(&mut body).is_err() {
                 return text(request, 400, "Bad request");
             }
-            let (code, said) = delete_one(shared, &body);
-            text(request, code, said)
+            match delete_some(shared, &body) {
+                (code @ (200 | 500), said) => reply(request, code, "application/json", said.into_bytes(), "no-store"),
+                (code, said) => text(request, code, &said),
+            }
         }
         _ => text(request, 404, "Not found"),
     }
@@ -419,7 +457,7 @@ mod tests {
             stale: AtomicBool::new(false),
             page_deletes: Default::default(), cli: Default::default(),
         });
-        let web = Web::start_on(shared, Some("someone@example.com".into()), "5ec2e7".into(), 0).unwrap();
+        let web = Web::start_on(shared.clone(), Some("someone@example.com".into()), "5ec2e7".into(), 0).unwrap();
         let port = web.server.server_addr().to_ip().unwrap().port();
         const OWNER: &str = "Tailscale-User-Login: someone@example.com\r\n";
         // as Tailscale sends it on: under the secret path, with the owner's login
@@ -491,23 +529,50 @@ mod tests {
         store::append_event(&pictures.join("gone"), &Event { time: 100, watch: "gone".into(), name: "Old".into(), percent: 1.0, before: "100_before.png".into(), after: "100_after.png".into(), bbox: None, w: 1, h: 1, notified: false, quiet: false, skipped: None }).unwrap();
         let delete = |path: &str, login: &str, extra: &str, body: &str| ask(port, &format!("POST {path} HTTP/1.1\r\nHost: pc.example.ts.net:8443\r\nConnection: close\r\n{login}Content-Type: application/json\r\nContent-Length: {}\r\n{extra}\r\n{body}", body.len())).0;
         const MINE: &str = "X-Region-Watch: 1\r\n";
-        let one = r#"{"watch":"w1","time":200}"#;
+        let one = r#"{"changes":[{"watch":"w1","time":200}]}"#;
         assert_eq!(delete("/api/delete", OWNER, MINE, one), 404, "without the secret path");
         assert_eq!(delete("/5ec2e7/api/delete", "", MINE, one), 403, "without a login");
         assert_eq!(delete("/5ec2e7/api/delete", "Tailscale-User-Login: other@example.com\r\n", MINE, one), 403, "someone else on the tailnet");
         assert_eq!(delete("/5ec2e7/api/delete", OWNER, "", one), 403, "without the page's own header: another site's form");
         assert_eq!(ask(port, &format!("GET /5ec2e7/api/delete?watch=w1&time=200 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{OWNER}{MINE}\r\n")).0, 404, "a link cannot delete");
-        for bad in [r#"{}"#, r#"not json"#, r#"{"watch":"w1"}"#, r#"{"watch":"w1","time":"200"}"#, r#"{"watch":"../w1","time":200}"#, r#"{"watch":"w1/..","time":200}"#, r#"{"watch":"..","time":200}"#, r#"{"watch":"w1\x","time":200}"#, r#"{"watch":"","time":200}"#] {
+        let too_many = format!(r#"{{"changes":[{}]}}"#, (0..=MOST_AT_ONCE).map(|t| format!(r#"{{"watch":"w1","time":{t}}}"#)).collect::<Vec<_>>().join(","));
+        for bad in [
+            r#"{}"#,
+            r#"not json"#,
+            r#"{"changes":[]}"#,
+            r#"{"changes":"all"}"#,
+            r#"{"changes":null,"watch":"w1"}"#,
+            // one bad pair refuses the whole list: the good one beside it stays
+            r#"{"changes":[{"watch":"w1","time":100},{"watch":"w1"}]}"#,
+            r#"{"changes":[{"watch":"w1","time":100},{"watch":"w1","time":"200"}]}"#,
+            r#"{"changes":[{"watch":"w1","time":100},{"watch":"../w1","time":200}]}"#,
+            r#"{"changes":[{"watch":"w1/..","time":200}]}"#,
+            r#"{"changes":[{"watch":"..","time":200}]}"#,
+            r#"{"changes":[{"watch":"","time":200}]}"#,
+            r#"{"changes":[{"watch":"w1","time":2.5}]}"#,
+            r#"{"changes":[["w1",200]]}"#,
+            // the shapes that would name more than single changes
+            r#"{"watch":"w1","time":200}"#,
+            r#"{"watch":"w1","times":[100,300]}"#,
+            r#"{"watch":"w1"}"#,
+            r#"{"watch":"w1","all":true}"#,
+            too_many.as_str(),
+        ] {
             assert_eq!(delete("/5ec2e7/api/delete", OWNER, MINE, bad), 400, "{bad}");
         }
-        assert_eq!(delete("/5ec2e7/api/delete", OWNER, MINE, r#"{"watch":"w1","time":250}"#), 404, "a change that is not in the log");
-        assert_eq!(delete("/5ec2e7/api/delete", OWNER, MINE, r#"{"watch":"w9","time":200}"#), 404, "a watch that does not exist");
-        assert_eq!(delete("/5ec2e7/api/delete", OWNER, MINE, r#"{"watch":"gone","time":100}"#), 404, "a folder that is no watch of the settings");
-        assert_eq!(delete("/5ec2e7/api/delete", OWNER, MINE, r#"{"watch":"pictures","time":200}"#), 404);
         assert_eq!(store::read_events(&w1, 9).len(), 3, "nothing went so far");
+        // what is not in a watch's log is not found, and nothing is touched for it
+        let answer = |body: &str| -> (u16, serde_json::Value) {
+            let (code, said) = ask(port, &format!("POST /5ec2e7/api/delete HTTP/1.1\r\nHost: pc.example.ts.net:8443\r\nConnection: close\r\n{OWNER}Content-Type: application/json\r\nContent-Length: {}\r\n{MINE}\r\n{body}", body.len()));
+            (code, serde_json::from_str(&said).unwrap_or(serde_json::Value::String(said)))
+        };
+        let (code, said) = answer(r#"{"changes":[{"watch":"w1","time":250},{"watch":"w9","time":200},{"watch":"gone","time":100},{"watch":"pictures","time":200},{"watch":"log.jsonl","time":100},{"watch":"secret.txt","time":1}]}"#);
+        assert_eq!((code, said["deleted"].as_i64(), said["notFound"].as_array().map(Vec::len), said["failed"].as_array().map(Vec::len)), (200, Some(0), Some(6), Some(0)), "{said}");
+        assert_eq!(store::read_events(&w1, 9).len(), 3);
         assert!(!dir.join(DELETED_LOG).exists());
 
-        assert_eq!(delete("/5ec2e7/api/delete", OWNER, MINE, one), 200);
+        let (code, said) = answer(one);
+        assert_eq!((code, said["deleted"].as_i64(), said["notFound"].as_array().map(Vec::len)), (200, Some(1), Some(0)), "{said}");
         assert_eq!(store::read_events(&w1, 9).iter().map(|e| e.time).collect::<Vec<_>>(), vec![300, 100], "exactly that line");
         assert!(!w1.join("200_before.png").exists() && !w1.join("200_after.png").exists(), "its two pictures");
         assert_eq!(crate::trigger::read(&w1, 9).iter().map(|d| d.change).collect::<Vec<_>>(), vec![300, 100], "and what its actions did");
@@ -515,27 +580,73 @@ mod tests {
         left.sort();
         assert_eq!(left, ["100_after.png", "100_before.png", "300_after.png", "300_before.png", "log.jsonl", "thumb.png", "triggers.jsonl"]);
         assert!(dir.join("secret.txt").exists() && pictures.join("gone").join("log.jsonl").exists());
-        assert_eq!(delete("/5ec2e7/api/delete", OWNER, MINE, one), 404, "it is gone, a second time finds nothing");
-        let noted = std::fs::read_to_string(dir.join(DELETED_LOG)).unwrap();
-        let noted: Vec<serde_json::Value> = noted.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
-        assert_eq!(noted.len(), 1, "each deletion from the page is written down once");
-        assert_eq!((noted[0]["watch"].as_str(), noted[0]["change"].as_i64(), noted[0]["name"].as_str()), (Some("w1"), Some(200), Some("Build status")));
-        assert!(noted[0]["time"].as_i64().unwrap() > 1_700_000_000_000);
+        let (code, said) = answer(one);
+        assert_eq!((code, said["deleted"].as_i64(), said["notFound"].to_string()), (200, Some(0), r#"[{"time":200,"watch":"w1"}]"#.to_string()), "it is gone, a second time finds nothing");
+        let noted = || -> Vec<serde_json::Value> { std::fs::read_to_string(dir.join(DELETED_LOG)).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect() };
+        assert_eq!(noted().len(), 1, "each deletion from the page is written down once");
+        assert_eq!((noted()[0]["watch"].as_str(), noted()[0]["change"].as_i64(), noted()[0]["name"].as_str()), (Some("w1"), Some(200), Some("Build status")));
+        assert!(noted()[0]["time"].as_i64().unwrap() > 1_700_000_000_000);
         let state: serde_json::Value = serde_json::from_str(&get("/api/state", "").1).unwrap();
         assert_eq!(state["recent"].as_array().unwrap().iter().map(|e| e["time"].as_i64().unwrap()).collect::<Vec<_>>(), vec![300, 100], "the page's list follows");
-        // nothing else of the page became writable, and the page deletes one at a time only
-        for path in ["/api/clear", "/api/delete/w1", "/api/delete_changes", "/api/clear_history", "/api/watch", "/api/settings"] {
-            assert_eq!(delete(&format!("/5ec2e7{path}"), OWNER, MINE, r#"{"watch":"w1","times":[100,300]}"#), 404, "{path}");
+
+        // several at once, of two watches, one named twice, two that are not there
+        let w2 = pictures.join("w2");
+        std::fs::create_dir_all(&w2).unwrap();
+        {
+            let mut cfg = shared.config.lock().unwrap();
+            let second = store::Watch { id: "w2".into(), name: "Other".into(), ..cfg.watches[0].clone() };
+            cfg.watches.push(second);
         }
-        assert_eq!(delete("/5ec2e7/api/delete", OWNER, MINE, r#"{"watch":"w1","times":[100,300]}"#), 400, "no several at once");
-        // held to a few a minute
-        for t in 1000..1040i64 {
+        let add = |dir: &Path, id: &str, t: i64| {
+            store::append_event(dir, &Event { time: t, watch: id.into(), name: "x".into(), percent: 1.0, before: format!("{t}_before.png"), after: format!("{t}_after.png"), bbox: None, w: 1, h: 1, notified: false, quiet: false, skipped: None }).unwrap();
+            std::fs::write(dir.join(format!("{t}_before.png")), b"b").unwrap();
+            std::fs::write(dir.join(format!("{t}_after.png")), b"a").unwrap();
+        };
+        for t in [10i64, 20, 30] {
+            add(&w2, "w2", t);
+        }
+        let (code, said) = answer(r#"{"changes":[{"watch":"w1","time":100},{"watch":"w2","time":20},{"watch":"w1","time":100},{"watch":"w2","time":25},{"watch":"w2","time":10},{"watch":"nobody","time":10}]}"#);
+        assert_eq!((code, said["deleted"].as_i64(), said["failed"].to_string()), (200, Some(3), "[]".to_string()), "{said}");
+        assert_eq!(said["notFound"].to_string(), r#"[{"time":25,"watch":"w2"},{"time":10,"watch":"nobody"}]"#);
+        assert_eq!(store::read_events(&w1, 9).iter().map(|e| e.time).collect::<Vec<_>>(), vec![300]);
+        assert_eq!(store::read_events(&w2, 9).iter().map(|e| e.time).collect::<Vec<_>>(), vec![30]);
+        assert!(!w2.join("20_before.png").exists() && !w2.join("10_after.png").exists() && w2.join("30_before.png").exists());
+        let mut written: Vec<(String, i64)> = noted().iter().map(|n| (n["watch"].as_str().unwrap().to_string(), n["change"].as_i64().unwrap())).collect();
+        written.sort();
+        assert_eq!(written, [("w1".to_string(), 100), ("w1".to_string(), 200), ("w2".to_string(), 10), ("w2".to_string(), 20)], "each one written down, once");
+
+        // nothing else of the page became writable: no watch, no setting, no action, no
+        // clearing of a history, and no file that a log does not name
+        for path in ["/api/clear", "/api/delete/w1", "/api/delete_changes", "/api/clear_history", "/api/watch", "/api/watches", "/api/settings", "/api/trigger", "/api/action", "/api/delete_watch", "/pic/w1/300_before.png", "/api/state"] {
+            assert_eq!(delete(&format!("/5ec2e7{path}"), OWNER, MINE, r#"{"changes":[{"watch":"w1","time":300}],"watch":"w1"}"#), 404, "{path}");
+        }
+        let settings = || serde_json::to_string(&*shared.config.lock().unwrap()).unwrap();
+        let before = settings();
+        answer(r#"{"changes":[{"watch":"w1","time":300}],"clear":true,"all":true,"watch":"w2","deleteWatch":true,"settings":{"remote":false}}"#);
+        assert_eq!(store::read_events(&w2, 9).len(), 1, "what stands beside the list is not used");
+        assert_eq!(settings(), before, "the settings, the watches and their actions are as they were");
+        assert!(w1.join("thumb.png").exists() && w1.join("triggers.jsonl").exists() && dir.join("secret.txt").exists());
+
+        // held to a number of changes a minute, counted in changes and not in requests: a
+        // list that would go over it is refused whole, and nothing of it is deleted
+        let used = noted().len();
+        for t in 1000..1200i64 {
             store::append_event(&w1, &Event { time: t, watch: "w1".into(), name: "Build status".into(), percent: 1.0, before: format!("{t}_before.png"), after: format!("{t}_after.png"), bbox: None, w: 1, h: 1, notified: false, quiet: false, skipped: None }).unwrap();
         }
-        let answers: Vec<u16> = (1000..1040i64).map(|t| delete("/5ec2e7/api/delete", OWNER, MINE, &format!(r#"{{"watch":"w1","time":{t}}}"#))).collect();
-        assert_eq!(answers.iter().filter(|c| **c == 200).count(), DELETES_A_MINUTE - 1, "one was used above");
-        assert!(answers.iter().all(|c| *c == 200 || *c == 429), "{answers:?}");
-        assert_eq!(store::read_events(&w1, 99).len(), 2 + 40 - (DELETES_A_MINUTE - 1));
+        let list = |from: i64, n: i64| format!(r#"{{"changes":[{}]}}"#, (from..from + n).map(|t| format!(r#"{{"watch":"w1","time":{t}}}"#)).collect::<Vec<_>>().join(","));
+        let room = (CHANGES_A_MINUTE - used) as i64;
+        assert!(room > 50 && room < 100);
+        assert_eq!(answer(&list(1000, 50)).1["deleted"].as_i64(), Some(50));
+        let (code, _) = answer(&list(1050, 50));
+        assert_eq!(code, 429, "50 more would go over {CHANGES_A_MINUTE} a minute");
+        assert_eq!(store::read_events(&w1, 999).len(), 150, "refused whole: none of the 50 went");
+        // what is left of the minute can still be used, to the last one, and then no more
+        assert_eq!(answer(&list(1050, room - 50)).1["deleted"].as_i64(), Some(room - 50));
+        assert_eq!(answer(&list(1150, 1)).0, 429);
+        assert_eq!(noted().len(), CHANGES_A_MINUTE);
+        assert_eq!(store::read_events(&w1, 999).len(), 200 - room as usize);
+        // asking for what is not there costs nothing and deletes nothing
+        assert_eq!(answer(r#"{"changes":[{"watch":"w1","time":5}]}"#).0, 200);
 
         let began = std::time::Instant::now();
         drop(web);

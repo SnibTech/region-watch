@@ -1,5 +1,6 @@
 // The page for the owner's other devices. It looks: watches, recent changes, pictures. It
-// can change two things only: this browser's own notifications, and delete one change.
+// can change two things only: this browser's own notifications, and delete changes that
+// are in its list, one by its bin or several that were ticked.
 // Every address is relative, so it works wherever Tailscale mounts it.
 const $ = (sel) => document.querySelector(sel);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -7,6 +8,9 @@ const LABEL = { watching: 'Watching', paused: 'Paused', waiting: 'Waiting', prob
 const asked = new URLSearchParams(location.search);
 let open = asked.get('t') ? asked.get('watch') + '/' + asked.get('t') : null; // the change whose pictures are shown
 let asking = null; // the change the user is asked about deleting
+let picked = null; // while changes are being selected: the ones that are ticked
+let askPicked = false; // the question about deleting the ticked ones is showing
+const GONE = "This can't be undone.";
 let last = '';
 const BIN = '<svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>';
 
@@ -46,24 +50,57 @@ function draw(state) {
     const shots = key === open ? `<div class="shots">
         <figure><figcaption>Before</figcaption><img alt="Before the change" src="pic/${esc(e.watch)}/${esc(e.before)}"></figure>
         <figure><figcaption>After</figcaption><img alt="After the change" src="pic/${esc(e.watch)}/${esc(e.after)}"></figure></div>` : '';
-    const sure = key === asking ? `<div class="ask"><span>Delete the change of ${esc(e.name)} at ${when(e.time)} and its pictures? This can't be undone.</span>
+    if (picked) {
+      const on = picked.has(key);
+      return `<div class="change"><div class="line"><button type="button" class="row" role="checkbox" aria-checked="${on}" data-pick="${esc(key)}">
+        <span class="tick" aria-hidden="true"></span><span class="time">${when(e.time)}</span><span class="name">${esc(e.name)}</span><span class="pct">${pct(e.percent)}</span></button></div></div>`;
+    }
+    const sure = key === asking ? `<div class="ask"><span>Delete the change of ${esc(e.name)} at ${when(e.time)} and its pictures? ${GONE}</span>
         <div class="acts"><button type="button" class="yes" data-delete="${esc(key)}">Delete</button><button type="button" data-cancel>Cancel</button></div></div>` : '';
     return `<div class="change${key === open ? ' on' : ''}"><div class="line"><button type="button" class="row" data-key="${esc(key)}" aria-expanded="${key === open}">
         <span class="time">${when(e.time)}</span><span class="name">${esc(e.name)}</span><span class="pct">${pct(e.percent)}</span></button>
         <button type="button" class="bin" data-ask="${esc(key)}" aria-label="Delete the change of ${esc(e.name)} at ${when(e.time)}">${BIN}</button></div>${sure}${shots}</div>`;
   }).join('') : '<p class="muted">When something changes, the before and after show up here.</p>';
+  // beside the title: "Select", and while selecting how many are ticked and what to do with them
+  const count = picked ? picked.size : 0;
+  $('#tools').innerHTML = !state.recent.length ? ''
+    : picked ? `<span class="count" role="status">${count} selected</span><button type="button" data-do="all">${count === state.recent.length ? 'None' : 'All'}</button><button type="button" class="danger" data-do="ask"${count ? '' : ' disabled'}>Delete${count ? ' ' + count : ''}</button><button type="button" data-do="done">Done</button>`
+    : '<button type="button" data-do="select">Select</button>';
+  $('#sure').innerHTML = picked && askPicked && count ? `<div class="ask" role="alertdialog" aria-label="Delete the selected changes"><span>Delete ${count === 1 ? '1 change and its pictures' : count + ' changes and their pictures'}? ${GONE}</span>
+      <div class="acts"><button type="button" class="yes" data-do="delete">Delete ${count}</button><button type="button" data-do="cancel">Cancel</button></div></div>` : '';
   // the names start at one place, whatever the times before them say
   $('#recent').style.setProperty('--time-w', Math.max(0, ...state.recent.map((e) => when(e.time).length)) + 'ch');
 }
 
-async function refresh(force) {
+// Where the keyboard is, as something that can be found again after the list is drawn anew.
+function place() {
+  const at = document.activeElement;
+  if (!at || !at.dataset) return '';
+  for (const name of ['pick', 'do', 'key', 'ask', 'delete']) if (name in at.dataset) return `[data-${name}="${CSS.escape(at.dataset[name])}"]`;
+  return 'cancel' in at.dataset ? '[data-cancel]' : '';
+}
+
+let listed = []; // the changes in the list, as "watch/time"
+async function refresh(force, focus) {
   try {
     const r = await fetch('api/state', { cache: 'no-store' });
     if (!r.ok) throw new Error(r.status === 403 ? 'Only the owner of the computer can open this page.' : 'The computer answered ' + r.status + '.');
     const state = await r.json();
-    if (asking && !state.recent.some((e) => e.watch + '/' + e.time === asking)) asking = null;
-    const sig = JSON.stringify([state.watches, state.recent.map((e) => e.time), open, asking]);
-    if (force || sig !== last) { last = sig; draw(state); }
+    listed = state.recent.map((e) => e.watch + '/' + e.time);
+    if (asking && !listed.includes(asking)) asking = null;
+    // a ticked change that is gone, from the computer or another device, is not counted
+    if (picked) for (const key of [...picked]) if (!listed.includes(key)) picked.delete(key);
+    if (picked && !picked.size) askPicked = false;
+    if (!listed.length) { picked = null; askPicked = false; }
+    const sig = JSON.stringify([state.watches, listed, open, asking, picked && [...picked], askPicked]);
+    if (force || sig !== last) {
+      last = sig;
+      const at = focus || place();
+      draw(state);
+      // drawn anew, the button that was pressed is a new one: the keyboard goes on from it
+      const next = at && (document.querySelector(at) || $('#tools button'));
+      if (next) next.focus({ preventScroll: true });
+    }
     note('');
   } catch (e) {
     note(e instanceof TypeError ? 'Cannot reach the computer. Region Watch may be closed, or this device is off Tailscale.' : e.message);
@@ -75,20 +112,59 @@ function note(text) {
   $('#note').hidden = !text;
 }
 
+// Asks the computer to delete these changes ("watch/time"), and says what went wrong, if
+// anything. A change that was gone already is no trouble: it is gone.
+async function remove(keys) {
+  try {
+    const r = await post('delete', { changes: keys.map((key) => { const [watch, time] = key.split('/'); return { watch, time: Number(time) }; }) });
+    if (r.status === 429) return 'Too many deleted at once, so nothing was deleted. Try again in a minute.';
+    const said = await r.json().catch(() => null);
+    if (said && said.failed && said.failed.length) return `The computer could not delete ${said.failed.length === 1 ? '1 change' : said.failed.length + ' changes'}.`;
+    return r.ok ? '' : 'The computer did not delete anything (' + r.status + ').';
+  } catch { return 'Cannot reach the computer, so nothing was deleted.'; }
+}
+
+// "Select" and what follows it: tick, all or none, delete the ticked ones after one question.
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('#tools [data-do], #sure [data-do]');
+  if (!b) return;
+  const what = b.dataset.do;
+  if (what === 'select') { picked = new Set(); asking = null; open = null; refresh(true); return; }
+  if (what === 'done') { picked = null; askPicked = false; refresh(true, '[data-do="select"]'); return; }
+  if (what === 'all') { picked = picked.size === listed.length ? new Set() : new Set(listed); askPicked = false; refresh(true); return; }
+  if (what === 'ask') { askPicked = true; refresh(true, '[data-do="cancel"]'); return; }
+  if (what === 'cancel') { askPicked = false; refresh(true, '[data-do="ask"]'); return; }
+  if (what === 'delete') {
+    b.disabled = true;
+    const said = await remove([...picked]);
+    // the selecting ends when they are gone; when nothing went, the ticks stay for another try
+    if (!said) picked = null;
+    askPicked = false;
+    await refresh(true, '[data-do="select"]');
+    if (said) note(said);
+  }
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || !picked) return;
+  if (askPicked) { askPicked = false; refresh(true, '[data-do="ask"]'); } else { picked = null; refresh(true, '[data-do="select"]'); }
+});
+
 $('#recent').addEventListener('click', async (e) => {
+  const tick = e.target.closest('[data-pick]');
+  if (tick) {
+    if (!picked) return;
+    if (!picked.delete(tick.dataset.pick)) picked.add(tick.dataset.pick);
+    askPicked = false;
+    refresh(true);
+    return;
+  }
   const ask = e.target.closest('[data-ask]');
   if (ask) { asking = asking === ask.dataset.ask ? null : ask.dataset.ask; refresh(true); return; }
   if (e.target.closest('[data-cancel]')) { asking = null; refresh(true); return; }
   const yes = e.target.closest('[data-delete]');
   if (yes) {
-    const [watch, time] = yes.dataset.delete.split('/');
     yes.disabled = true;
-    let said = '';
-    try {
-      const r = await post('delete', { watch, time: Number(time) });
-      // 404: it is gone already, from the computer or another device
-      if (!r.ok && r.status !== 404) said = r.status === 429 ? 'Too many deleted at once. Try again in a minute.' : 'The computer did not delete it (' + r.status + ').';
-    } catch { said = 'Cannot reach the computer, so nothing was deleted.'; }
+    const said = await remove([yes.dataset.delete]);
     asking = null;
     if (open === yes.dataset.delete) open = null;
     await refresh(true);

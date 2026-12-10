@@ -44,6 +44,18 @@ p { margin: 0; }
 figure { margin: 0; min-width: 0; }
 figcaption { margin-bottom: 4px; font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
 .shots img { display: block; max-width: 100%; border-radius: 6px; border: 1px solid var(--line); background: var(--well); }
+/* the title of the list and, beside it, what can be done with the list */
+.head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 12px; min-height: 44px; margin-bottom: 8px; }
+.head h2 { margin: 0; }
+.tools { display: flex; flex-wrap: wrap; align-items: center; gap: 0 4px; margin-left: auto; font-size: 14px; }
+.tools .count { margin-right: 8px; color: var(--soft); font-variant-numeric: tabular-nums; }
+.tools button { min-height: 44px; min-width: 44px; padding: 0 10px; border: 0; border-radius: 8px; background: none; color: var(--amber-text); font-weight: 600; white-space: nowrap; }
+.tools .danger { color: var(--red-text); }
+#sure .ask { margin: 0 0 8px; }
+/* a change while changes are being selected: a box that is ticked or not, then the line as ever */
+.tick { flex: none; width: 22px; height: 22px; border-radius: 6px; border: 2px solid var(--muted); display: flex; align-items: center; justify-content: center; }
+.row[aria-checked="true"] .tick { background: var(--amber); border-color: var(--amber); }
+.row[aria-checked="true"] .tick::after { content: ""; width: 10px; height: 5px; margin-top: -2px; border-left: 2px solid var(--amber-ink); border-bottom: 2px solid var(--amber-ink); transform: rotate(-45deg); }
 .line { display: flex; align-items: center; }
 .line .row { flex: 1; min-width: 0; width: auto; }
 .bin { width: 48px; height: 48px; flex: none; border: 0; border-radius: 10px; background: none; color: var(--muted); display: flex; align-items: center; justify-content: center; }
