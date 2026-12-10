@@ -121,8 +121,24 @@ pub fn commands(system: &str) -> Vec<Preset> {
         note: "Put a folder that exists in the second row.",
         action: if windows { run("xcopy", &["{{after}}", "C:\\Users\\Public\\Pictures", "/Y"]) } else { run("cp", &["{{after}}", "/path/to/folder/"]) },
     });
+    all.push(Preset {
+        name: "Run an agent",
+        note: if windows { AGENT_WINDOWS } else { AGENT },
+        action: Action::Command(Run {
+            program: "claude".into(),
+            args: ["-p", AGENT_PROMPT, "--allowedTools", "Read"].iter().map(|a| a.to_string()).collect(),
+            limit_s: 300,
+            ..Run::default()
+        }),
+    });
     all
 }
+
+/// What the agent is asked. It reads this as words, not as code, so a value stays the one
+/// argument it is; but the watch's name is then part of what the agent is told.
+const AGENT_PROMPT: &str = "The watched area \"{{watch.name}}\" on my screen changed by {{percent}}%. Look at the picture {{after}} and say in one or two sentences what it shows now.";
+const AGENT: &str = "Starts Claude Code with the prompt in the second row and lets it read files, nothing else; its answer is kept in History. The prompt carries the watch's name, and the agent sees whatever the picture shows, so text in either reaches it as words: give an agent no more rights than the task needs. For another agent, put its command and options in place of these.";
+const AGENT_WINDOWS: &str = "Starts Claude Code with the prompt in the second row and lets it read files, nothing else; its answer is kept in History. The prompt carries the watch's name, and the agent sees whatever the picture shows, so text in either reaches it as words: give an agent no more rights than the task needs. For another agent, put its command and options in place of these. An agent installed as a .cmd file (through npm) cannot take values: use the one installed as an .exe.";
 
 #[cfg(test)]
 mod tests {
@@ -215,7 +231,7 @@ mod tests {
     fn every_command_to_start_from_is_valid_on_every_system() {
         for system in ["windows", "macos", "linux"] {
             let all = commands(system);
-            assert_eq!(all.len(), 5, "{system}");
+            assert_eq!(all.len(), 6, "{system}");
             for p in &all {
                 let Action::Command(run) = checked(&p.action) else { panic!() };
                 let cmd = command(&run, &fact());
@@ -227,5 +243,30 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_agent_gets_its_prompt_as_one_argument_with_the_name_and_the_after_picture() {
+        for system in ["windows", "macos", "linux"] {
+            let p = commands(system).into_iter().find(|p| p.name == "Run an agent").unwrap();
+            assert!(p.note.contains("The prompt carries the watch's name"), "{system}");
+            assert_eq!(p.note.contains(".cmd"), system == "windows");
+            let Action::Command(run) = checked(&p.action) else { panic!() };
+            assert_eq!(crate::trigger::reads_again(&run.program, &run.args), None, "an agent reads its prompt as words");
+            assert_eq!(run.limit_s, 300);
+            let args: Vec<String> = command(&run, &fact()).get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+            assert_eq!(args.len(), 4);
+            assert_eq!(args[0], "-p");
+            assert_eq!(args[1], "The watched area \"Door \"A\"\nrear\" on my screen changed by 12.3%. Look at the picture no-such-after.png and say in one or two sentences what it shows now.");
+            assert_eq!(&args[2..], ["--allowedTools", "Read"], "it may read files and nothing else");
+        }
+    }
+
+    #[test]
+    fn an_agent_that_is_a_cmd_file_is_refused_its_prompt() {
+        let Action::Command(mut run) = commands("windows").pop().unwrap().action else { panic!() };
+        run.program = "C:\\Users\\me\\AppData\\Roaming\\npm\\claude.cmd".into();
+        let mut t = Trigger { actions: vec![Action::Command(run)], ..Trigger::default() };
+        assert!(t.check().unwrap_err().starts_with("A .bat or .cmd file is run by cmd.exe"));
     }
 }
