@@ -56,7 +56,7 @@ Then it sits in the tray (the menu bar on a Mac) and watches.
 ## Features
 
 - **Before and after, not a recording.** History shows the two pictures side by side, how much changed, and what each action did.
-- **Watches that follow a window.** The box is kept as a share of the window, so it holds its place through moves and resizes. Minimized or closed, the watch waits and carries on when the window is back.
+- **Watches that follow a window.** The box is kept as a share of the window, so it holds its place through moves and resizes. Pick the part on the window itself at its real size, or on a larger picture of it. Minimized or closed, the watch waits and carries on when the window is back.
 - **Conditions that cut the noise.** Ignore faint flicker, require the change to last, fire only on a colour, keep to working hours, set a quiet time between alerts.
 - **Send a web request to any address or API.** Build it the way you would in an API client: method, parameters, headers and a JSON, form or text body, with values from the change dropped in as `{{watch.name}}` or `{{percent}}`. Ready-made starts for Discord, Slack, Telegram, ntfy and Home Assistant, with both pictures attached if you want.
 - **Run a command or script.** Built the same way: the command, one argument per row, a folder, environment values, a time limit. No shell reads any of it, so a value from the change can never turn into extra arguments.
@@ -202,7 +202,7 @@ Exit codes: 0 done (for `wait`: a change), 2 `wait` timed out, 3 Region Watch is
 
 Tick **Settings → Show on my other devices over Tailscale**, press **Pair a device** and **Show the code**, scan the QR code with your phone, and press **Turn on notifications** on the page. On an iPhone or iPad, add the page to the Home Screen first.
 
-The page shows your watches, each with a page of its own for its changes and their before and after pictures. It can choose which watches notify that phone and delete changes of a watch, one or several at once. Each browser is paired once with a code from Settings, and you choose which watches it sees. It cannot create, edit, pause or delete a watch, change settings, or touch actions, and only devices signed in to Tailscale as you can open it. [How that is built](TECHNICAL.md#on-your-other-devices-over-tailscale).
+The page shows your watches, each with a page of its own for its changes and their before and after pictures. It can choose which watches notify that phone and delete changes of a watch, one or several at once. Each browser is paired once with a code from Settings, and you choose which watches it sees. It cannot create, edit, pause or delete a watch, change settings, or touch actions, and only devices signed in to Tailscale as you, in a browser you paired, can open it. The page is on your tailnet only while Region Watch runs. [How that is built](TECHNICAL.md#on-your-other-devices-over-tailscale).
 
 New to Tailscale? [A short guide from nothing to a notification on your phone](docs/phone-guide.md).
 
