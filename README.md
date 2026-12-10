@@ -154,6 +154,8 @@ Tick **Settings → Show on my other devices over Tailscale**, scan the QR code 
 
 The page shows your watches and recent changes with their before and after pictures, and it can delete a single change. It cannot create, edit, pause or delete a watch, change settings, or touch actions, and only devices signed in to Tailscale as you can open it. [How that is built](TECHNICAL.md#on-your-other-devices-over-tailscale).
 
+New to Tailscale? [A short guide from nothing to a notification on your phone](docs/phone-guide.md).
+
 ## Linux
 
 <img src="docs/shots/linux-wayland.png" width="640" alt="Region Watch on Ubuntu 24.04: a watch on the clock, three recorded changes and a desktop notification.">
