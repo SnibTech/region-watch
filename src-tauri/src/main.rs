@@ -785,18 +785,21 @@ pub(crate) fn notify(app: &AppHandle, title: &str, body: &str) {
     let _ = app.notification().builder().title(title).body(body).show();
 }
 
-/// Shows a desktop notification. On Linux the desktop takes the name and picture beside a
-/// notification from the program that sends it: say them, and name the installed desktop
-/// file, or it reads "region-watch" with a blank picture.
+/// Shows a desktop notification. On Linux the app asks the desktop itself, for two reasons.
+/// The desktop takes the name and picture beside a notification from what the sender says:
+/// unsaid, it reads "region-watch". And GNOME takes an installed app's notifications away
+/// again the moment the connection that sent them closes, so all of them go over one
+/// connection that is kept for as long as the app runs.
 #[cfg(target_os = "linux")]
 pub(crate) fn notify(_app: &AppHandle, title: &str, body: &str) {
-    let _ = notify_rust::Notification::new()
-        .appname("Region Watch")
-        .summary(title)
-        .body(body)
-        .icon("region-watch")
-        .hint(notify_rust::Hint::DesktopEntry("Region Watch".into()))
-        .show();
+    use std::sync::OnceLock;
+    use zbus::zvariant::Value;
+    static BUS: OnceLock<Option<zbus::Connection>> = OnceLock::new();
+    let Some(bus) = BUS.get_or_init(|| pollster::block_on(zbus::Connection::session()).ok()) else { return };
+    let mut hints: HashMap<&str, Value> = HashMap::new();
+    hints.insert("desktop-entry", Value::from("Region Watch"));
+    let what = ("Region Watch", 0u32, "region-watch", title, body, Vec::<&str>::new(), hints, -1i32);
+    let _ = pollster::block_on(bus.call_method(Some("org.freedesktop.Notifications"), "/org/freedesktop/Notifications", Some("org.freedesktop.Notifications"), "Notify", &what));
 }
 
 /// Linux: what was on each screen when the picker opened, shown on its sheet. A see-through
