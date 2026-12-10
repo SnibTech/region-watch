@@ -68,17 +68,18 @@ pub async fn install(app: &AppHandle) -> Result<(), String> {
 
 /// Looks now and then for as long as the app runs, and says so once per new version.
 /// A failed look is silent: the next one comes by itself.
-pub fn watch(app: AppHandle, wanted: impl Fn() -> bool + Send + 'static) {
+/// The notification follows "Desktop notifications" in Settings (`notifies`); the window
+/// shows the new version either way.
+pub fn watch(app: AppHandle, wanted: impl Fn() -> bool + Send + 'static, notifies: impl Fn() -> bool + Send + 'static) {
     std::thread::spawn(move || {
         let mut told = None;
         std::thread::sleep(FIRST);
         loop {
             if wanted() {
                 if let Ok(Some(version)) = tauri::async_runtime::block_on(check(&app)) {
-                    if told.as_ref() != Some(&version) {
+                    if tell(&mut told, &version, notifies()) {
                         let body = format!("Version {version} is ready. Open Region Watch to update.");
                         crate::notify(&app, "Region Watch update", &body);
-                        told = Some(version);
                     }
                 }
             }
@@ -87,9 +88,30 @@ pub fn watch(app: AppHandle, wanted: impl Fn() -> bool + Send + 'static) {
     });
 }
 
+/// Is this version to be said now? Once per version, and not while notifications are off:
+/// then it is not counted as said either, so switching them on later still brings it.
+fn tell(told: &mut Option<String>, version: &str, notifies: bool) -> bool {
+    if !notifies || told.as_deref() == Some(version) {
+        return false;
+    }
+    *told = Some(version.to_string());
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_update_notification_follows_the_notifications_setting() {
+        let mut told = None;
+        assert!(!tell(&mut told, "0.6.1", false), "notifications are off: nothing is shown");
+        assert_eq!(told, None);
+        assert!(tell(&mut told, "0.6.1", true), "switched on later: said then");
+        assert!(!tell(&mut told, "0.6.1", true), "once per version");
+        assert!(!tell(&mut told, "0.6.2", false));
+        assert!(tell(&mut told, "0.6.2", true));
+    }
 
     #[test]
     fn a_release_without_a_file_for_this_computer_is_not_called_offline() {

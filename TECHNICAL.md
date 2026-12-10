@@ -225,7 +225,7 @@ On macOS the path is `/Applications/Region Watch.app/Contents/MacOS/region-watch
 
 Region Watch looks for a newer version among the [GitHub releases](https://github.com/SnibTech/region-watch/releases): half a minute after it starts, then every six hours, and when you press **Settings → Check for updates**. **Settings → Look for updates** turns the automatic look off.
 
-- **Nothing installs by itself.** A found version shows a notification once and an "Update now" line in the window. Pressing it downloads the file, checks its signature, closes the app, installs and opens it again. On Windows the installer shows a small progress window.
+- **Nothing installs by itself.** A found version shows a notification once, unless "Desktop notifications" is off in Settings, and an "Update now" line in the window either way. Pressing it downloads the file, checks its signature, closes the app, installs and opens it again. On Windows the installer shows a small progress window.
 - **Offline, or GitHub not reachable:** the automatic look fails silently and comes again later. The button answers "Could not check for updates. Is this computer online?".
 - **Only signed updates.** Every update file is signed with a private key; the app carries the public half (`plugins.updater.pubkey` in `src-tauri/tauri.conf.json`) and refuses anything else.
 - **macOS:** the app is replaced where it is, so it has to sit in a folder you may write to (Applications is fine for an administrator). The copies on the releases page are signed with a Developer ID and notarized, so an update keeps the Screen Recording permission. Only when updating from 0.1 or 0.2, which were signed ad hoc, macOS asks for it once more.

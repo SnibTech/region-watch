@@ -1696,8 +1696,8 @@ fn main() {
                 }
             }
             app.manage(update::Found::default());
-            let for_updates = shared.clone();
-            update::watch(handle.clone(), move || for_updates.config.held().settings.updates);
+            let (for_updates, for_telling) = (shared.clone(), shared.clone());
+            update::watch(handle.clone(), move || for_updates.config.held().settings.updates, move || for_telling.config.held().settings.notifications);
 
             let open = MenuItemBuilder::with_id("open", "Open Region Watch").build(app)?;
             let pause = CheckMenuItemBuilder::with_id("pause", "Pause all watches").checked(false).build(app)?;
