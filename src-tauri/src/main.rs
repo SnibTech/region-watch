@@ -207,6 +207,14 @@ impl Shared {
 
 // ---------- the watching loop ----------
 
+/// Where a change that counts is told: on this desktop, and on the phone page's browsers.
+/// Both follow the watch's own "Show a notification". "Desktop notifications" in Settings
+/// is about this desktop only: the phone follows the page's own switch instead.
+fn tells(counts: bool, watch_notifies: bool, desktop: bool, remote: bool) -> (bool, bool) {
+    let told = counts && watch_notifies;
+    (told && desktop, told && remote)
+}
+
 #[derive(Default)]
 struct Local {
     baseline: Option<RgbaImage>,
@@ -512,7 +520,8 @@ fn look(app: &AppHandle, shared: &App, cfg: &Config, folder: &std::path::Path, w
     let moment = trigger::Moment { minute, weekday, since_last: alert.last.map(|t| now.duration_since(t)), cap_full: alert.fired.full(now) };
     let verdict = trigger::decide(&w.trigger, w.quiet_s, base, &img, &moment);
     let quiet = verdict == Err(trigger::Skip::Quiet);
-    let notified = verdict.is_ok() && w.notify && cfg.settings.notifications;
+    let (on_desktop, on_phone) = tells(verdict.is_ok(), w.notify, cfg.settings.notifications, cfg.settings.remote);
+    let notified = on_desktop || on_phone;
     let acts = verdict.is_ok() && !w.trigger.actions.is_empty();
     let event = Event {
         time,
@@ -550,8 +559,10 @@ fn look(app: &AppHandle, shared: &App, cfg: &Config, folder: &std::path::Path, w
     }
     if notified {
         let (title, body) = (format!("{} changed", w.name), format!("{percent:.1}% of the area is different."));
-        notify(app, &title, &body);
-        if cfg.settings.remote {
+        if on_desktop {
+            notify(app, &title, &body);
+        }
+        if on_phone {
             // The browsers on other devices too. Their push services can be slow: not on this thread.
             let (shared, url) = (shared.clone(), format!("./?watch={}&t={time}", w.id));
             std::thread::spawn(move || shared.push.send_all(&title, &body, &url));
@@ -1789,6 +1800,21 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_desktop_switch_does_not_stop_the_phone() {
+        use super::tells;
+        // (counts, the watch notifies, Desktop notifications, the phone page) -> (desktop, phone)
+        assert_eq!(tells(true, true, true, true), (true, true));
+        assert_eq!(tells(true, true, false, true), (false, true), "desktop off: the phone is still told");
+        assert_eq!(tells(true, true, true, false), (true, false));
+        assert_eq!(tells(true, true, false, false), (false, false));
+        // the watch's own tick and a change that does not count stop both
+        for (desktop, remote) in [(true, true), (false, true), (true, false)] {
+            assert_eq!(tells(true, false, desktop, remote), (false, false));
+            assert_eq!(tells(false, true, desktop, remote), (false, false));
+        }
+    }
+
     #[test]
     fn a_window_counts_with_its_shadow() {
         let r = with_shadow(Rect { x: 100, y: 100, w: 440, h: 640 });
