@@ -1120,10 +1120,12 @@ function showRemote(info) {
     : box.checked ? 'Starting…'
     : 'The page is off.';
   const on = box.checked && !!info.url;
+  // Tailscale shows what it serves to every account of a Mac or a Linux computer
+  const shared = state.platform === 'windows' ? '' : ' Other accounts on this computer can open the page too.';
   // the longer words, behind "More", for the two states that have them
   const rest = !ready || info.error || (box.checked && !info.url) ? ''
-    : on ? 'Open this address on a phone or another computer that is signed in to Tailscale as you. Nobody else can open it.'
-    : 'Tick this to see the watches and changes in a browser on your own devices, with notifications there. Never on the open internet.';
+    : on ? 'Open this address on a phone or another computer that is signed in to Tailscale as you. Nobody else on the tailnet can open it.' + shared
+    : 'Tick this to see the watches and changes in a browser on your own devices, with notifications there. Never on the open internet.' + shared;
   $('#info-remote').textContent = rest;
   $('#settings [data-info="remote"]').hidden = !rest;
   setInfo('remote', infoOpen.has('remote'));
