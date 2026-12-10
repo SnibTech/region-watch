@@ -48,6 +48,8 @@ p { margin: 0; }
 .hero { padding-block: 72px 56px; }
 .hero .wrap { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: 48px; align-items: center; }
 .eyebrow { font: 600 12px/1 var(--mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--amber-text); }
+.herodl { grid-column: 1 / -1; }
+.herodl .get { grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%; margin-top: 0; }
 .hero h1 { font-size: clamp(36px, 5.4vw, 58px); line-height: 1.05; letter-spacing: -0.02em; margin-top: 18px; }
 .lede { font-size: 19px; color: var(--soft); margin-top: 20px; max-width: 34em; }
 .get { display: grid; grid-template-columns: minmax(0, 1fr); width: fit-content; max-width: 100%; gap: 12px; margin-top: 30px; }
@@ -132,6 +134,7 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
 
 @media (max-width: 860px) {
   .hero { padding-block: 44px 40px; }
+  .herodl .get { grid-template-columns: minmax(0, 1fr); }
   .hero .wrap, .phone .wrap, .linux .wrap { grid-template-columns: minmax(0, 1fr); gap: 32px; }
   .steps, .features, .know, .auto { grid-template-columns: minmax(0, 1fr); }
   .steps li + li { border-left: 0; border-top: 1px solid var(--line); }
@@ -142,7 +145,7 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
   .wrap { padding-inline: 18px; }
   .cases { grid-template-columns: minmax(0, 1fr); }
   .top nav a.opt { display: none; }
-  .get, .download .get { grid-template-columns: minmax(0, 1fr); width: auto; }
+  .get, .download .get, .herodl .get { grid-template-columns: minmax(0, 1fr); width: auto; }
 }
 </style>
 </head>
@@ -170,12 +173,6 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
       <p class="eyebrow">Windows · macOS · Linux preview</p>
       <h1>Know the moment a part of your screen changes.</h1>
       <p class="lede">Drag a box over anything on screen, or pick a window. Region Watch keeps an eye on it and tells you when it changes: on the desktop, on your phone, or by sending a web request or running a command.</p>
-      <div class="get">
-        <a class="btn primary" data-get="win" href="https://github.com/SnibTech/region-watch/releases/latest">Download for Windows<small data-meta="win">Windows 10 and 11, 64-bit</small></a>
-        <a class="btn" data-get="mac" href="https://github.com/SnibTech/region-watch/releases/latest">Download for Mac<small data-meta="mac">Apple Silicon, macOS 12.3 or newer</small></a>
-        <a class="btn" href="#linux">Download for Linux<small>Preview · .deb or AppImage</small></a>
-      </div>
-      <p class="fine"><span data-version>Latest version</span> · free · no account · updates itself when you say so</p>
     </div>
 
     <div class="art" role="img" aria-label="Illustration: a dashed box drawn around a status label in a window, and a notification saying the watched area changed.">
@@ -224,6 +221,14 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
         <text x="344" y="344" fill="#ECEEF1" font-size="13" font-weight="600">Build status changed</text>
         <text x="344" y="362" fill="#A3AAB4" font-size="12">64% of the area · 02:14</text>
       </svg>
+    </div>
+    <div class="herodl">
+      <div class="get">
+        <a class="btn primary" data-get="win" href="https://github.com/SnibTech/region-watch/releases/latest">Download for Windows<small data-meta="win">Windows 10 and 11, 64-bit</small></a>
+        <a class="btn" data-get="mac" href="https://github.com/SnibTech/region-watch/releases/latest">Download for Mac<small data-meta="mac">Apple Silicon, macOS 12.3+</small></a>
+        <a class="btn" href="#linux">Download for Linux<small>Preview · .deb or AppImage</small></a>
+      </div>
+      <p class="fine"><span data-version>Latest version</span> · free · no account · updates itself when you say so</p>
     </div>
   </div>
 </div>
@@ -405,7 +410,7 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
     <p class="intro">Free. The installers come from the project's GitHub releases; the Mac app is signed and notarized by Apple.</p>
     <div class="get">
       <a class="btn primary" data-get="win" href="https://github.com/SnibTech/region-watch/releases/latest">Download for Windows<small data-meta="win">Windows 10 and 11, 64-bit</small></a>
-      <a class="btn" data-get="mac" href="https://github.com/SnibTech/region-watch/releases/latest">Download for Mac<small data-meta="mac">Apple Silicon, macOS 12.3 or newer</small></a>
+      <a class="btn" data-get="mac" href="https://github.com/SnibTech/region-watch/releases/latest">Download for Mac<small data-meta="mac">Apple Silicon, macOS 12.3+</small></a>
       <a class="btn" data-get="deb" href="https://github.com/SnibTech/region-watch/releases/latest">Linux .deb (preview)<small data-meta="deb">64-bit</small></a>
       <a class="btn" data-get="appimage" href="https://github.com/SnibTech/region-watch/releases/latest">Linux AppImage (preview)<small data-meta="appimage">64-bit, any recent distribution</small></a>
     </div>
@@ -431,7 +436,7 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
     const rel = await r.json();
     const size = (a) => (a.size / 1048576).toFixed(1) + ' MB';
     const pick = { win: (rel.assets || []).find((a) => /_x64-setup\.exe$/.test(a.name)), mac: (rel.assets || []).find((a) => /_aarch64\.dmg$/.test(a.name)), deb: (rel.assets || []).find((a) => /_amd64\.deb$/.test(a.name)), appimage: (rel.assets || []).find((a) => /_amd64\.AppImage$/.test(a.name)) };
-    const note = { win: 'Windows 10 and 11, 64-bit', mac: 'Apple Silicon, macOS 12.3 or newer', deb: '64-bit', appimage: '64-bit, any recent distribution' };
+    const note = { win: 'Windows 10 and 11, 64-bit', mac: 'Apple Silicon, macOS 12.3+', deb: '64-bit', appimage: '64-bit, any recent distribution' };
     for (const key of Object.keys(pick)) {
       const a = pick[key];
       if (!a || !/^https:\/\/github\.com\/SnibTech\/region-watch\/releases\/download\//.test(a.browser_download_url)) continue;
