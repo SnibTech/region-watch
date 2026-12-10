@@ -205,7 +205,7 @@ gemini mcp add -s user region-watch "C:\Users\<you>\AppData\Local\Region Watch\r
 ```
 
 - **Claude Code** ([its MCP page](https://code.claude.com/docs/en/mcp)): `--scope user` makes it available in every folder; without it the server is added for the current project only.
-- **Codex** ([its MCP page](https://developers.openai.com/codex/mcp)): writes `[mcp_servers.region-watch]` into `~/.codex/config.toml`, which the Codex command line, its IDE extension and the ChatGPT desktop app share.
+- **Codex** ([its MCP page](https://learn.chatgpt.com/docs/extend/mcp)): writes `[mcp_servers.region-watch]` into `~/.codex/config.toml`, which the Codex command line, its IDE extension and the ChatGPT desktop app share.
 - **Gemini CLI** ([its MCP page](https://geminicli.com/docs/tools/mcp-server)): `-s user` writes to `~/.gemini/settings.json`; without it, to the current project's settings.
 - **Any other client**, in its MCP settings (the Claude desktop app: Settings in its menu bar → Developer → Edit Config, then quit it fully and open it again), with backslashes doubled as JSON wants:
 
