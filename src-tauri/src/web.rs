@@ -19,7 +19,8 @@ use serde_json::json;
 use tiny_http::{Header, Method, Request, Response, Server};
 
 use crate::store::{self, Event};
-use crate::{push, Shared};
+use crate::pair::Refused;
+use crate::{pair, push, Shared};
 
 /// The port on this computer. Fixed, so the Tailscale mapping still fits after a restart.
 pub const PORT: u16 = 8766;
@@ -29,6 +30,13 @@ const SCRIPT: &str = include_str!("../remote/remote.js");
 const STYLE: &str = include_str!("../remote/remote.css");
 const WORKER: &str = include_str!("../remote/sw.js");
 const MANIFEST: &str = include_str!("../remote/manifest.webmanifest");
+/// What a browser that is not paired gets instead of the page: where to pair, and the script that hands the code in.
+const PAIR_PAGE: &str = include_str!("../remote/pair.html");
+const PAIR_SCRIPT: &str = include_str!("../remote/pair.js");
+/// The cookie a paired browser carries. "__Host-" makes the browser keep it for this one
+/// host, over https only. Its path is "/": the browser never sees the secret path, which
+/// Tailscale puts in front on this computer.
+pub const COOKIE: &str = "__Host-rw-device";
 const ICON: &[u8] = include_bytes!("../icons/128x128@2x.png");
 
 /// Requests answered at the same time. One that sends its body slowly holds up only itself.
@@ -269,14 +277,33 @@ fn header<'a>(request: &'a Request, name: &'static str) -> Option<&'a str> {
 }
 
 fn reply(request: Request, code: u16, kind: &str, body: Vec<u8>, cache: &str) {
+    reply_with(request, code, kind, body, cache, None);
+}
+
+/// The value of one cookie in a request's Cookie line.
+pub fn cookie<'a>(line: &'a str, name: &str) -> Option<&'a str> {
+    line.split(';').filter_map(|one| one.trim().split_once('=')).find(|(n, _)| *n == name).map(|(_, value)| value)
+}
+
+/// The line that gives a paired browser its cookie: not for scripts, over https only, never
+/// sent along with a request that another site started.
+fn cookie_line(token: &str) -> String {
+    format!("{COOKIE}={token}; Max-Age={}; Path=/; HttpOnly; Secure; SameSite=Strict", pair::DEVICE_LIFE_MS / 1000)
+}
+
+/// As `reply`, and with `set_cookie` the browser is given its cookie, new or again.
+fn reply_with(request: Request, code: u16, kind: &str, body: Vec<u8>, cache: &str, set_cookie: Option<String>) {
     let head = |name: &str, value: &str| Header::from_bytes(name.as_bytes(), value.as_bytes()).expect("plain header");
-    let response = Response::from_data(body)
+    let mut response = Response::from_data(body)
         .with_status_code(code)
         .with_header(head("Content-Type", kind))
         .with_header(head("Cache-Control", cache))
         .with_header(head("X-Content-Type-Options", "nosniff"))
         .with_header(head("Referrer-Policy", "no-referrer"))
         .with_header(head("Content-Security-Policy", POLICY));
+    if let Some(line) = set_cookie {
+        response = response.with_header(head("Set-Cookie", &line));
+    }
     let _ = request.respond(response);
 }
 
@@ -325,17 +352,56 @@ fn admitted(request: &Request, owner: Option<&str>, secret: &str) -> Result<Stri
     Ok(path.to_string())
 }
 
+/// A browser that is not paired. It gets the words that say how to pair, with their script,
+/// style, icon and name (files anyone can read in the app's source, with nothing of this
+/// computer in them), and it may hand in a code. Everything else is not there for it: the
+/// same answer as for a wrong path.
+fn unpaired(mut request: Request, shared: &Shared, parts: &[&str]) {
+    match (request.method(), parts) {
+        (Method::Get, []) => reply(request, 200, "text/html; charset=utf-8", PAIR_PAGE.into(), "no-store"),
+        (Method::Get, ["pair.js"]) => reply(request, 200, "text/javascript; charset=utf-8", PAIR_SCRIPT.into(), "no-cache"),
+        (Method::Get, ["remote.css"]) => reply(request, 200, "text/css; charset=utf-8", STYLE.into(), "no-cache"),
+        (Method::Get, ["manifest.webmanifest"]) => reply(request, 200, "application/manifest+json", MANIFEST.into(), "no-cache"),
+        (Method::Get, ["icon.png"]) => reply(request, 200, "image/png", ICON.to_vec(), "max-age=86400"),
+        (Method::Post, ["api", "pair"]) => {
+            // A form on another site cannot set this header, so it cannot post here.
+            if header(&request, "X-Region-Watch") != Some("1") {
+                return text(request, 403, "Not allowed");
+            }
+            let mut body = String::new();
+            let read = request.as_reader().take(512).read_to_string(&mut body).is_ok();
+            let asked = serde_json::from_str::<serde_json::Value>(&body).ok().filter(|_| read);
+            let Some(code) = asked.as_ref().and_then(|a| a["code"].as_str()) else { return text(request, 400, "Bad request") };
+            let agent = header(&request, "User-Agent").unwrap_or_default().to_string();
+            // the code is never written down or put in an answer, right or wrong
+            match shared.pairing.exchange(code, &agent, store::now_ms()) {
+                Ok(token) => reply_with(request, 200, "text/plain; charset=utf-8", b"ok".to_vec(), "no-store", Some(cookie_line(&token))),
+                Err(Refused::Wrong) => text(request, 403, "This code is not good"),
+                Err(Refused::TooMany) => text(request, 429, "Too many tries, wait a minute"),
+            }
+        }
+        _ => text(request, 404, "Not found"),
+    }
+}
+
 fn answer(mut request: Request, shared: &Shared, path: &str) {
     let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+    // Which browser this is, by its cookie. One that is not paired gets none of what follows.
+    let token = header(&request, "Cookie").and_then(|line| cookie(line, COOKIE)).map(str::to_string);
+    let Some((device, renew)) = token.as_deref().and_then(|t| shared.pairing.known(t, store::now_ms())) else {
+        return unpaired(request, shared, &parts);
+    };
+    // a cookie that is a day old is sent again, so a browser that keeps coming stays paired
+    let again = |renew: bool| token.as_deref().filter(|_| renew).map(cookie_line);
     let page = "no-cache";
     match (request.method(), parts.as_slice()) {
-        (Method::Get, []) => reply(request, 200, "text/html; charset=utf-8", INDEX.into(), page),
+        (Method::Get, []) => reply_with(request, 200, "text/html; charset=utf-8", INDEX.into(), page, again(renew)),
         (Method::Get, ["remote.js"]) => reply(request, 200, "text/javascript; charset=utf-8", SCRIPT.into(), page),
         (Method::Get, ["remote.css"]) => reply(request, 200, "text/css; charset=utf-8", STYLE.into(), page),
         (Method::Get, ["sw.js"]) => reply(request, 200, "text/javascript; charset=utf-8", WORKER.into(), page),
         (Method::Get, ["manifest.webmanifest"]) => reply(request, 200, "application/manifest+json", MANIFEST.into(), page),
         (Method::Get, ["icon.png"]) => reply(request, 200, "image/png", ICON.to_vec(), "max-age=86400"),
-        (Method::Get, ["api", "state"]) => reply(request, 200, "application/json", state(shared).to_string().into_bytes(), "no-store"),
+        (Method::Get, ["api", "state"]) => reply_with(request, 200, "application/json", state(shared).to_string().into_bytes(), "no-store", again(renew)),
         (Method::Get, ["api", "push-key"]) => match shared.push.public_key() {
             Ok(key) => text(request, 200, &key),
             Err(e) => text(request, 500, &e),
@@ -358,7 +424,7 @@ fn answer(mut request: Request, shared: &Shared, path: &str) {
             let read = request.as_reader().take(8192).read_to_string(&mut body).is_ok();
             let sub = serde_json::from_str::<serde_json::Value>(&body).ok().filter(|_| read);
             let done = match (what.as_str(), sub) {
-                ("subscribe", Some(sub)) => serde_json::from_value::<push::Subscription>(sub).is_ok_and(|s| shared.push.add(s)),
+                ("subscribe", Some(sub)) => serde_json::from_value::<push::Subscription>(sub).is_ok_and(|s| shared.push.add(s, &device)),
                 ("unsubscribe", Some(sub)) => sub["endpoint"].as_str().map(|e| shared.push.remove(e)).is_some(),
                 _ => false,
             };
@@ -419,14 +485,19 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// One request to the page, as raw text, and the answer's status and body.
-    fn ask(port: u16, request: &str) -> (u16, String) {
+    /// One request to the page, as raw text, and all of the answer: status line, headers, body.
+    fn ask_whole(port: u16, request: &str) -> String {
         use std::io::Write as _;
         let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
         stream.write_all(request.as_bytes()).unwrap();
         let mut answer = Vec::new();
         stream.read_to_end(&mut answer).unwrap();
-        let answer = String::from_utf8_lossy(&answer).into_owned();
+        String::from_utf8_lossy(&answer).into_owned()
+    }
+
+    /// One request to the page, as raw text, and the answer's status and body.
+    fn ask(port: u16, request: &str) -> (u16, String) {
+        let answer = ask_whole(port, request);
         let code = answer.split(' ').nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
         (code, answer.split_once("\r\n\r\n").map(|(_, body)| body.to_string()).unwrap_or_default())
     }
@@ -441,6 +512,7 @@ mod tests {
             covered: Default::default(),
             paused_all: AtomicBool::new(false),
             push: push::Push::new(dir.to_path_buf()),
+            pairing: pair::Pairing::new(dir.to_path_buf()),
             web: Default::default(),
             remote: Default::default(),
             acting: Default::default(),
@@ -477,10 +549,27 @@ mod tests {
             }
         }
         let secret = "0123456789abcdef0123456789abcdef";
-        let _web = Web::start_on(shared_in(&dir, config), Some("someone@example.com".into()), secret.into(), port).unwrap();
+        let shared = shared_in(&dir, config);
+        let _web = Web::start_on(shared.clone(), Some("someone@example.com".into()), secret.into(), port).unwrap();
         std::fs::write(dir.join("serving"), format!("http://127.0.0.1:{port}/{secret}")).unwrap();
+        // What "Pair a device", "Remove" and "Forget all devices" in Settings do, asked for
+        // with files: `want-code` gets a new code written to `code`, `want-forget` holds the
+        // id of the browser to remove or nothing for all, and `devices` lists who is paired.
         while !dir.join("stop").exists() {
-            std::thread::sleep(std::time::Duration::from_millis(300));
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            if std::fs::remove_file(dir.join("want-code")).is_ok() {
+                std::fs::write(dir.join("code"), shared.pairing.new_code(store::now_ms()).unwrap()).unwrap();
+            }
+            if let Ok(id) = std::fs::read_to_string(dir.join("want-forget")) {
+                match id.trim() {
+                    "" => shared.pairing.forget_all(),
+                    id => drop(shared.pairing.remove(id, store::now_ms())),
+                }
+                shared.push.keep_only(&shared.pairing.ids(store::now_ms()));
+                let _ = std::fs::remove_file(dir.join("want-forget"));
+            }
+            let listed: Vec<_> = shared.pairing.devices(store::now_ms()).iter().map(|d| json!({ "id": d.id, "name": d.name, "paired": d.paired, "seen": d.seen })).collect();
+            let _ = std::fs::write(dir.join("devices"), serde_json::Value::from(listed).to_string());
         }
     }
 
@@ -496,9 +585,12 @@ mod tests {
         let shared = shared_in(&dir, config);
         let web = Web::start_on(shared.clone(), Some("someone@example.com".into()), "5ec2e7".into(), 0).unwrap();
         let port = web.server.server_addr().to_ip().unwrap().port();
-        const OWNER: &str = "Tailscale-User-Login: someone@example.com\r\n";
+        // a browser that was paired, and what Tailscale adds for the owner
+        let token = shared.pairing.exchange(&shared.pairing.new_code(store::now_ms()).unwrap(), "", store::now_ms()).unwrap();
+        let owner = format!("Tailscale-User-Login: someone@example.com\r\nCookie: {COOKIE}={token}\r\n");
+        let owner = owner.as_str();
         // as Tailscale sends it on: under the secret path, with the owner's login
-        let get = |path: &str, extra: &str| ask(port, &format!("GET /5ec2e7{path} HTTP/1.1\r\nHost: pc.example.ts.net:8443\r\nConnection: close\r\n{OWNER}{extra}\r\n"));
+        let get = |path: &str, extra: &str| ask(port, &format!("GET /5ec2e7{path} HTTP/1.1\r\nHost: pc.example.ts.net:8443\r\nConnection: close\r\n{owner}{extra}\r\n"));
 
         let (code, body) = get("/", "");
         assert_eq!(code, 200);
@@ -515,7 +607,7 @@ mod tests {
         }
         // and the page has no way to change a watch
         for path in ["/api/watch", "/api/save_watch", "/api/trigger", "/api/state"] {
-            let post = ask(port, &format!("POST /5ec2e7{path} HTTP/1.1\r\nHost: pc.example.ts.net:8443\r\nConnection: close\r\n{OWNER}X-Region-Watch: 1\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}")).0;
+            let post = ask(port, &format!("POST /5ec2e7{path} HTTP/1.1\r\nHost: pc.example.ts.net:8443\r\nConnection: close\r\n{owner}X-Region-Watch: 1\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}")).0;
             assert!(post == 404 || post == 405, "{path} answered {post}");
         }
         assert_eq!(get("/pic/w1/thumb.png", ""), (200, "png-bytes".into()));
@@ -529,7 +621,7 @@ mod tests {
 
         // through Tailscale: the owner, someone else on the tailnet, and a device without a login
         let via = |host: &str, login: &str| ask(port, &format!("GET /5ec2e7/api/state HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n{login}\r\n")).0;
-        assert_eq!(via("pc.example.ts.net:8443", OWNER), 200);
+        assert_eq!(via("pc.example.ts.net:8443", owner), 200);
         assert_eq!(via("pc.example.ts.net:8443", "Tailscale-User-Login: other@example.com\r\n"), 403);
         assert_eq!(via("pc.example.ts.net:8443", ""), 403);
         // a tagged device that names this computer's own address as the Host: once answered, now refused
@@ -538,17 +630,17 @@ mod tests {
         assert_eq!(ask(port, &format!("GET /5ec2e7/pic/w1/thumb.png HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")).0, 403);
         // another program on this computer: it can name the owner, but not the path
         for path in ["/api/state", "/", "/pic/w1/thumb.png", "/5ec2e/api/state", "/5ec2e70/api/state"] {
-            assert_eq!(ask(port, &format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n{OWNER}\r\n")), (404, "Not found".into()), "{path}");
+            assert_eq!(ask(port, &format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n{owner}\r\n")), (404, "Not found".into()), "{path}");
         }
 
         // a request that never finishes its body holds up nobody else
         let mut slow = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-        std::io::Write::write_all(&mut slow, format!("POST /5ec2e7/api/subscribe HTTP/1.1\r\nHost: x\r\n{OWNER}X-Region-Watch: 1\r\nContent-Length: 500\r\n\r\n{{").as_bytes()).unwrap();
+        std::io::Write::write_all(&mut slow, format!("POST /5ec2e7/api/subscribe HTTP/1.1\r\nHost: x\r\n{owner}X-Region-Watch: 1\r\nContent-Length: 500\r\n\r\n{{").as_bytes()).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(300));
         assert_eq!(get("/api/state", "").0, 200, "answered while another request is still sending");
 
         // turning notifications on needs the page's own header and a real subscription
-        let post = |extra: &str, body: &str| ask(port, &format!("POST /5ec2e7/api/subscribe HTTP/1.1\r\nHost: pc.example.ts.net:8443\r\nConnection: close\r\n{OWNER}Content-Type: application/json\r\nContent-Length: {}\r\n{extra}\r\n{body}", body.len())).0;
+        let post = |extra: &str, body: &str| ask(port, &format!("POST /5ec2e7/api/subscribe HTTP/1.1\r\nHost: pc.example.ts.net:8443\r\nConnection: close\r\n{owner}Content-Type: application/json\r\nContent-Length: {}\r\n{extra}\r\n{body}", body.len())).0;
         assert_eq!(post("", "{}"), 403);
         assert_eq!(post("X-Region-Watch: 1\r\n", "{}"), 400);
         assert_eq!(post("X-Region-Watch: 1\r\n", r#"{"endpoint":"http://127.0.0.1/x","keys":{"p256dh":"a","auth":"b"}}"#), 400);
@@ -567,11 +659,11 @@ mod tests {
         let delete = |path: &str, login: &str, extra: &str, body: &str| ask(port, &format!("POST {path} HTTP/1.1\r\nHost: pc.example.ts.net:8443\r\nConnection: close\r\n{login}Content-Type: application/json\r\nContent-Length: {}\r\n{extra}\r\n{body}", body.len())).0;
         const MINE: &str = "X-Region-Watch: 1\r\n";
         let one = r#"{"changes":[{"watch":"w1","time":200}]}"#;
-        assert_eq!(delete("/api/delete", OWNER, MINE, one), 404, "without the secret path");
+        assert_eq!(delete("/api/delete", owner, MINE, one), 404, "without the secret path");
         assert_eq!(delete("/5ec2e7/api/delete", "", MINE, one), 403, "without a login");
         assert_eq!(delete("/5ec2e7/api/delete", "Tailscale-User-Login: other@example.com\r\n", MINE, one), 403, "someone else on the tailnet");
-        assert_eq!(delete("/5ec2e7/api/delete", OWNER, "", one), 403, "without the page's own header: another site's form");
-        assert_eq!(ask(port, &format!("GET /5ec2e7/api/delete?watch=w1&time=200 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{OWNER}{MINE}\r\n")).0, 404, "a link cannot delete");
+        assert_eq!(delete("/5ec2e7/api/delete", owner, "", one), 403, "without the page's own header: another site's form");
+        assert_eq!(ask(port, &format!("GET /5ec2e7/api/delete?watch=w1&time=200 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{owner}{MINE}\r\n")).0, 404, "a link cannot delete");
         let too_many = format!(r#"{{"changes":[{}]}}"#, (0..=MOST_AT_ONCE).map(|t| format!(r#"{{"watch":"w1","time":{t}}}"#)).collect::<Vec<_>>().join(","));
         for bad in [
             r#"{}"#,
@@ -595,12 +687,12 @@ mod tests {
             r#"{"watch":"w1","all":true}"#,
             too_many.as_str(),
         ] {
-            assert_eq!(delete("/5ec2e7/api/delete", OWNER, MINE, bad), 400, "{bad}");
+            assert_eq!(delete("/5ec2e7/api/delete", owner, MINE, bad), 400, "{bad}");
         }
         assert_eq!(store::read_events(&w1, 9).len(), 3, "nothing went so far");
         // what is not in a watch's log is not found, and nothing is touched for it
         let answer = |body: &str| -> (u16, serde_json::Value) {
-            let (code, said) = ask(port, &format!("POST /5ec2e7/api/delete HTTP/1.1\r\nHost: pc.example.ts.net:8443\r\nConnection: close\r\n{OWNER}Content-Type: application/json\r\nContent-Length: {}\r\n{MINE}\r\n{body}", body.len()));
+            let (code, said) = ask(port, &format!("POST /5ec2e7/api/delete HTTP/1.1\r\nHost: pc.example.ts.net:8443\r\nConnection: close\r\n{owner}Content-Type: application/json\r\nContent-Length: {}\r\n{MINE}\r\n{body}", body.len()));
             (code, serde_json::from_str(&said).unwrap_or(serde_json::Value::String(said)))
         };
         let (code, said) = answer(r#"{"changes":[{"watch":"w1","time":250},{"watch":"w9","time":200},{"watch":"gone","time":100},{"watch":"pictures","time":200},{"watch":"log.jsonl","time":100},{"watch":"secret.txt","time":1}]}"#);
@@ -655,7 +747,7 @@ mod tests {
         // nothing else of the page became writable: no watch, no setting, no action, no
         // clearing of a history, and no file that a log does not name
         for path in ["/api/clear", "/api/delete/w1", "/api/delete_changes", "/api/clear_history", "/api/watch", "/api/watches", "/api/settings", "/api/trigger", "/api/action", "/api/delete_watch", "/pic/w1/300_before.png", "/api/state"] {
-            assert_eq!(delete(&format!("/5ec2e7{path}"), OWNER, MINE, r#"{"changes":[{"watch":"w1","time":300}],"watch":"w1"}"#), 404, "{path}");
+            assert_eq!(delete(&format!("/5ec2e7{path}"), owner, MINE, r#"{"changes":[{"watch":"w1","time":300}],"watch":"w1"}"#), 404, "{path}");
         }
         let settings = || serde_json::to_string(&*shared.config.lock().unwrap()).unwrap();
         let before = settings();
@@ -695,6 +787,144 @@ mod tests {
         });
         assert!(closed, "switched off, the port is free again");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The page is for browsers that were paired with a code from the app's own window.
+    /// Any other gets nothing of the watches, whoever Tailscale says is asking: that is what
+    /// keeps out another account on this computer that opens the page's tailnet address.
+    #[test]
+    fn a_browser_has_to_be_paired_and_stays_so_until_it_is_removed() {
+        let dir = std::env::temp_dir().join(format!("region-watch-paired-{}", store::now_ms()));
+        let pictures = dir.join("pictures");
+        std::fs::create_dir_all(pictures.join("w1")).unwrap();
+        std::fs::write(pictures.join("w1").join("thumb.png"), b"png-bytes").unwrap();
+        store::append_event(&pictures.join("w1"), &Event { time: 100, watch: "w1".into(), name: "Build status".into(), percent: 4.5, before: "100_before.png".into(), after: "100_after.png".into(), bbox: None, w: 10, h: 10, notified: true, quiet: false, skipped: None }).unwrap();
+        std::fs::write(pictures.join("w1").join("100_after.png"), b"after").unwrap();
+        let (mut config, _, _) = store::load_config(&dir.join("config.json"), &pictures.to_string_lossy());
+        config.watches.push(store::Watch { id: "w1".into(), name: "Build status".into(), x: 0, y: 0, w: 30, h: 20, interval_ms: 2000, threshold: 1.5, ignore_faint: true, quiet_s: 30, notify: true, enabled: true, window: None, trigger: Default::default() });
+        let shared = shared_in(&dir, config);
+        let web = Web::start_on(shared.clone(), Some("someone@example.com".into()), "5ec2e7".into(), 0).unwrap();
+        let port = web.server.server_addr().to_ip().unwrap().port();
+        // everything here comes as Tailscale sends it: under the secret path, as the owner
+        let send = |method: &str, path: &str, extra: &str, body: &str| ask_whole(port, &format!("{method} /5ec2e7{path} HTTP/1.1\r\nHost: pc.example.ts.net:8443\r\nConnection: close\r\nTailscale-User-Login: someone@example.com\r\nUser-Agent: Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) Version/18.1 Mobile/15E148 Safari/604.1\r\nContent-Length: {}\r\n{extra}\r\n{body}", body.len()));
+        let code_of = |answer: &str| answer.split(' ').nth(1).and_then(|c| c.parse::<u16>().ok()).unwrap_or(0);
+        let body_of = |answer: &str| answer.split_once("\r\n\r\n").map(|(_, b)| b.to_string()).unwrap_or_default();
+        let with = |cookie: &str| if cookie.is_empty() { String::new() } else { format!("Cookie: {COOKIE}={cookie}\r\n") };
+        let get = |path: &str, cookie: &str| {
+            let a = send("GET", path, &with(cookie), "");
+            (code_of(&a), body_of(&a))
+        };
+        let hand_in = |code: &str, extra: &str| send("POST", "/api/pair", &format!("Content-Type: application/json\r\n{extra}"), &json!({ "code": code }).to_string());
+        let given = |answer: &str| answer.lines().find(|l| l.to_ascii_lowercase().starts_with("set-cookie:")).map(|l| l.to_string());
+        let token_in = |line: &str| line.split_once('=').unwrap().1.split(';').next().unwrap().to_string();
+        const MINE: &str = "X-Region-Watch: 1\r\n";
+        let nothing = (404, "Not found".to_string());
+        let wrong_path = ask(port, "GET /5ec2e70/api/state HTTP/1.1\r\nHost: x\r\nConnection: close\r\nTailscale-User-Login: someone@example.com\r\n\r\n");
+        assert_eq!(wrong_path, nothing);
+        let private = ["/api/state", "/api/push-key", "/pic/w1/thumb.png", "/pic/w1/100_after.png", "/remote.js", "/sw.js", "/api/pair", "/anything"];
+
+        // ---- not paired: the words about pairing and nothing else, the same answer as a wrong path
+        let unpaired = |cookie: &str, why: &str| {
+            let (code, page) = get("/", cookie);
+            assert_eq!(code, 200, "{why}");
+            assert!(page.contains("not paired") && page.contains("pair.js") && !page.contains("remote.js") && !page.contains("Watches"), "{why}: only how to pair");
+            for path in private {
+                assert_eq!(get(path, cookie), nothing, "{why}: {path}");
+            }
+            for (path, body) in [("/api/delete", r#"{"changes":[{"watch":"w1","time":100}]}"#), ("/api/subscribe", "{}"), ("/api/unsubscribe", "{}")] {
+                let a = send("POST", path, &format!("{MINE}Content-Type: application/json\r\n{}", with(cookie)), body);
+                assert_eq!((code_of(&a), body_of(&a)), nothing, "{why}: POST {path}");
+            }
+        };
+        unpaired("", "no cookie");
+        unpaired(&"a".repeat(64), "a made-up cookie");
+        unpaired("x", "a cookie that is no token");
+        assert!(store::has_event(&pictures.join("w1"), 100), "nothing was deleted");
+        let (code, script) = get("/pair.js", "");
+        assert!(code == 200 && script.contains("api/pair") && script.contains("replaceState"));
+
+        // ---- handing in a code
+        assert_eq!(code_of(&hand_in("00000000000000000000000000000000", MINE)), 403, "no code is out");
+        let code = shared.pairing.new_code(store::now_ms()).unwrap();
+        assert_eq!(code_of(&hand_in(&code, "")), 403, "only the page's own script may hand one in");
+        assert_eq!(code_of(&send("POST", "/api/pair", MINE, "nonsense")), 400);
+        assert_eq!(code_of(&send("GET", &format!("/api/pair?code={code}"), MINE, "")), 404, "a link cannot pair");
+        let answer = hand_in(&code, MINE);
+        assert_eq!((code_of(&answer), body_of(&answer).as_str()), (200, "ok"));
+        let line = given(&answer).expect("the cookie");
+        let token = token_in(&line);
+        assert!(line.contains(&format!("{COOKIE}=")) && token.len() == 64 && !answer.contains(&code));
+        for part in ["; HttpOnly", "; Secure", "; SameSite=Strict", "; Path=/", "; Max-Age=34560000"] {
+            assert!(line.contains(part), "{part} in {line}");
+        }
+        // the code is used up
+        assert_eq!(code_of(&hand_in(&code, MINE)), 403);
+
+        // ---- paired: the page, its data and its pictures
+        let (code, page) = get("/", &token);
+        assert!(code == 200 && page.contains("remote.js") && page.contains("Watches"));
+        assert_eq!(get("/api/state", &token).0, 200);
+        assert_eq!(get("/pic/w1/thumb.png", &token), (200, "png-bytes".into()));
+        assert_eq!(get("/api/pair", &token), nothing);
+        // the cookie among others, and not by another name
+        let a = send("GET", "/api/state", &format!("Cookie: theme=dark; {COOKIE}={token}; other=1\r\n"), "");
+        assert_eq!(code_of(&a), 200);
+        assert_eq!(given(&a), None, "a new cookie is not sent again on every request");
+        assert_eq!(code_of(&send("GET", "/api/state", &format!("Cookie: rw-device={token}\r\n"), "")), 404);
+        // the owner's login is still needed, cookie or not
+        assert_eq!(ask(port, &format!("GET /5ec2e7/api/state HTTP/1.1\r\nHost: x\r\nConnection: close\r\nTailscale-User-Login: other@example.com\r\nCookie: {COOKIE}={token}\r\n\r\n")).0, 403);
+        assert_eq!(ask(port, &format!("GET /5ec2e7/api/state HTTP/1.1\r\nHost: x\r\nConnection: close\r\nCookie: {COOKIE}={token}\r\n\r\n")).0, 403);
+        // in Settings it is listed by what it said it was
+        let listed = shared.pairing.devices(store::now_ms());
+        assert_eq!(listed.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["Safari on iPhone"]);
+        let first = listed[0].id.clone();
+        // its notifications belong to it, whatever the page says
+        let key = {
+            use base64::Engine as _;
+            use web_push_native::jwt_simple::algorithms::{ECDSAP256PublicKeyLike as _, ES256KeyPair};
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(ES256KeyPair::generate().public_key().public_key().to_bytes_uncompressed())
+        };
+        let sub = json!({ "endpoint": "https://fcm.googleapis.com/fcm/send/abc", "keys": { "p256dh": key, "auth": "BwcHBwcHBwcHBwcHBwcHBw" }, "device": "someone-else" }).to_string();
+        assert_eq!(code_of(&send("POST", "/api/subscribe", &format!("{MINE}Content-Type: application/json\r\n{}", with(&token)), &sub)), 200);
+        let kept = std::fs::read_to_string(dir.join("push-browsers.json")).unwrap();
+        assert!(kept.contains(&format!(r#""device":"{first}""#)) && !kept.contains("someone-else"), "{kept}");
+
+        // ---- a second browser, and a cookie from another computer's Region Watch
+        let second = token_in(&given(&hand_in(&shared.pairing.new_code(store::now_ms()).unwrap(), MINE)).unwrap());
+        assert!(second != token && get("/api/state", &second).0 == 200);
+        let elsewhere = pair::Pairing::new(dir.join("another-computer"));
+        let foreign = elsewhere.exchange(&elsewhere.new_code(store::now_ms()).unwrap(), "", store::now_ms()).unwrap();
+        unpaired(&foreign, "a cookie from another installation");
+
+        // ---- too many wrong codes: nothing more is looked at for a minute
+        let good = shared.pairing.new_code(store::now_ms()).unwrap();
+        for n in 0..pair::WRONG_A_MINUTE {
+            assert_eq!(code_of(&hand_in(&format!("{n:032x}"), MINE)), 403, "{n}");
+        }
+        assert_eq!(code_of(&hand_in("ffffffffffffffffffffffffffffffff", MINE)), 429);
+        assert_eq!(code_of(&hand_in(&good, MINE)), 429, "within the minute not even the right one");
+        assert_eq!(shared.pairing.devices(store::now_ms()).len(), 2, "nobody was paired by guessing");
+
+        // ---- removed in Settings: that browser is out with its notifications, the other stays
+        assert!(shared.pairing.remove(&first, store::now_ms()));
+        shared.push.keep_only(&shared.pairing.ids(store::now_ms()));
+        unpaired(&token, "a removed browser");
+        assert_eq!(get("/api/state", &second).0, 200);
+        assert_eq!(std::fs::read_to_string(dir.join("push-browsers.json")).unwrap(), "[]");
+        // ---- forget all
+        shared.pairing.forget_all();
+        unpaired(&second, "after Forget all devices");
+        drop(web);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_cookie_is_found_by_its_name() {
+        assert_eq!(cookie("a=1; __Host-rw-device=abc; b=2", COOKIE), Some("abc"));
+        assert_eq!(cookie("__Host-rw-device=abc", COOKIE), Some("abc"));
+        for line in ["", "rw-device=abc", "x__Host-rw-device=abc", "__Host-rw-device", "a=__Host-rw-device=abc"] {
+            assert_eq!(cookie(line, COOKIE), None, "{line}");
+        }
     }
 
     #[test]

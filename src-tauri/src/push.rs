@@ -33,6 +33,10 @@ pub struct Keys {
 pub struct Subscription {
     pub endpoint: String,
     pub keys: Keys,
+    /// The paired browser it belongs to (`pair::Device::id`). Set here, never by the page.
+    /// Empty for one made before browsers were paired: those are told nothing any more.
+    #[serde(default)]
+    pub device: String,
 }
 
 impl Subscription {
@@ -98,9 +102,11 @@ impl Push {
         }
     }
 
-    /// Remembers a browser. False when what it sent is not a usable subscription.
-    pub fn add(&self, sub: Subscription) -> bool {
-        if sub.builder().is_none() {
+    /// Remembers a browser, as belonging to the paired browser `device`. False when what it
+    /// sent is not a usable subscription.
+    pub fn add(&self, mut sub: Subscription, device: &str) -> bool {
+        sub.device = device.to_string();
+        if device.is_empty() || sub.builder().is_none() {
             return false;
         }
         let _guard = self.lock.held();
@@ -117,9 +123,21 @@ impl Push {
         self.write(&list);
     }
 
-    /// Tells every browser that asked. One that is gone for good is forgotten.
+    /// Forgets every browser that does not belong to one of the paired ones in `paired`.
+    pub fn keep_only(&self, paired: &[String]) {
+        let _guard = self.lock.held();
+        let all = self.list();
+        let list: Vec<_> = all.iter().filter(|s| paired.contains(&s.device)).cloned().collect();
+        if list.len() != all.len() {
+            self.write(&list);
+        }
+    }
+
+    /// Tells every browser that asked and is still paired (`paired` are the ids of those).
+    /// The others are forgotten, and so is one that is gone for good.
     /// `url` is where a tap on the notification leads, relative to the page. Returns how many were told.
-    pub fn send_all(&self, title: &str, body: &str, url: &str) -> usize {
+    pub fn send_all(&self, title: &str, body: &str, url: &str, paired: &[String]) -> usize {
+        self.keep_only(paired);
         let list = self.list();
         if list.is_empty() {
             return 0;
@@ -155,7 +173,7 @@ mod tests {
     /// A subscription as a browser would send it, made with a fresh key.
     fn browser(endpoint: &str) -> Subscription {
         let key = ES256KeyPair::generate().public_key().public_key().to_bytes_uncompressed();
-        Subscription { endpoint: endpoint.into(), keys: Keys { p256dh: B64.encode(key), auth: B64.encode([7u8; 16]) } }
+        Subscription { endpoint: endpoint.into(), keys: Keys { p256dh: B64.encode(key), auth: B64.encode([7u8; 16]) }, device: String::new() }
     }
 
     /// The private key and the browsers' addresses and keys are nobody else's to read.
@@ -167,11 +185,11 @@ mod tests {
         let dir = temp("private").join("made-by-the-app");
         let push = Push::new(dir.clone());
         push.public_key().unwrap();
-        assert!(push.add(browser("https://fcm.googleapis.com/fcm/send/abc")));
+        assert!(push.add(browser("https://fcm.googleapis.com/fcm/send/abc"), "d1"));
         assert_eq!((mode(&dir), mode(&dir.join("push-key.json")), mode(&dir.join("push-browsers.json"))), (0o700, 0o600, 0o600));
         // a list an earlier version left open is tightened when it is next written
         std::fs::set_permissions(dir.join("push-browsers.json"), std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(push.add(browser("https://fcm.googleapis.com/fcm/send/def")));
+        assert!(push.add(browser("https://fcm.googleapis.com/fcm/send/def"), "d1"));
         assert_eq!(mode(&dir.join("push-browsers.json")), 0o600);
         std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
     }
@@ -189,20 +207,20 @@ mod tests {
     fn only_real_push_addresses_are_kept_and_each_once() {
         let dir = temp("list");
         let push = Push::new(dir.clone());
-        assert!(push.add(browser("https://fcm.googleapis.com/fcm/send/abc")));
-        assert!(push.add(browser("https://fcm.googleapis.com/fcm/send/abc")), "the same browser again replaces itself");
-        assert!(push.add(browser("https://fcm.googleapis.com/fcm/send/def")));
-        assert!(push.add(browser("https://updates.push.services.mozilla.com/wpush/v2/x")) && push.add(browser("https://db5p.notify.windows.com/w/?token=x")) && push.add(browser("https://web.push.apple.com/x")));
+        assert!(push.add(browser("https://fcm.googleapis.com/fcm/send/abc"), "d1"));
+        assert!(push.add(browser("https://fcm.googleapis.com/fcm/send/abc"), "d1"), "the same browser again replaces itself");
+        assert!(push.add(browser("https://fcm.googleapis.com/fcm/send/def"), "d1"));
+        assert!(push.add(browser("https://updates.push.services.mozilla.com/wpush/v2/x"), "d1") && push.add(browser("https://db5p.notify.windows.com/w/?token=x"), "d1") && push.add(browser("https://web.push.apple.com/x"), "d1"));
         for known in ["https://updates.push.services.mozilla.com/wpush/v2/x", "https://db5p.notify.windows.com/w/?token=x", "https://web.push.apple.com/x"] {
             push.remove(known);
         }
         // a name of one's own can point anywhere, also back into the home network
         for bad in ["http://fcm.googleapis.com/fcm/send/x", "https://127.0.0.1/x", "https://localhost/x", "https://[::1]/x", "nonsense", "https://push.example.com/x", "https://fcm.googleapis.com.example.com/x", "https://evilnotify.windows.com/x", "https://notify.windows.com/x", "https://fcm.googleapis.com:8443/x", "https://router.lan/x"] {
-            assert!(!push.add(browser(bad)), "{bad}");
+            assert!(!push.add(browser(bad), "d1"), "{bad}");
         }
         let mut broken = browser("https://fcm.googleapis.com/fcm/send/ghi");
         broken.keys.auth = "short".into();
-        assert!(!push.add(broken));
+        assert!(!push.add(broken, "d1"));
         assert_eq!(push.list().iter().map(|s| s.endpoint.as_str()).collect::<Vec<_>>(), ["https://fcm.googleapis.com/fcm/send/abc", "https://fcm.googleapis.com/fcm/send/def"]);
         push.remove("https://fcm.googleapis.com/fcm/send/abc");
         assert_eq!(push.list().len(), 1);

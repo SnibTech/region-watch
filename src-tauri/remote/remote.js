@@ -5,6 +5,8 @@
 const $ = (sel) => document.querySelector(sel);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const LABEL = { watching: 'Watching', paused: 'Paused', waiting: 'Waiting', problem: 'Problem' };
+// a pairing code in the address of a browser that is paired already is not used, and not left there
+if (location.hash) history.replaceState(null, '', location.pathname + location.search);
 const asked = new URLSearchParams(location.search);
 let open = asked.get('t') ? asked.get('watch') + '/' + asked.get('t') : null; // the change whose pictures are shown
 let asking = null; // the change the user is asked about deleting
@@ -84,6 +86,8 @@ let listed = []; // the changes in the list, as "watch/time"
 async function refresh(force, focus) {
   try {
     const r = await fetch('api/state', { cache: 'no-store' });
+    // not there: this browser is not paired any more. The same address now says how to pair.
+    if (r.status === 404) return location.reload();
     if (!r.ok) throw new Error(r.status === 403 ? 'Only the owner of the computer can open this page.' : 'The computer answered ' + r.status + '.');
     const state = await r.json();
     listed = state.recent.map((e) => e.watch + '/' + e.time);

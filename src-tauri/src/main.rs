@@ -8,6 +8,7 @@ mod mcp;
 mod setup;
 mod presets;
 mod net;
+mod pair;
 #[cfg(target_os = "linux")]
 mod wayland;
 mod proc;
@@ -67,6 +68,8 @@ struct Shared {
     paused_all: AtomicBool,
     /// Notifications in browsers on other devices.
     push: push::Push,
+    /// Which browsers may open the page for other devices.
+    pairing: pair::Pairing,
     /// The web page for other devices, while it is switched on and running.
     web: Mutex<Option<web::Web>>,
     remote: Mutex<Remote>,
@@ -578,7 +581,7 @@ fn look(app: &AppHandle, shared: &App, cfg: &Config, folder: &std::path::Path, w
         if on_phone {
             // The browsers on other devices too. Their push services can be slow: not on this thread.
             let (shared, url) = (shared.clone(), format!("./?watch={}&t={time}", w.id));
-            std::thread::spawn(move || shared.push.send_all(&title, &body, &url));
+            std::thread::spawn(move || shared.push.send_all(&title, &body, &url, &shared.pairing.ids(store::now_ms())));
         }
     }
     {
@@ -894,6 +897,7 @@ fn settle_serve(shared: App) {
 fn set_remote(shared: &App, on: bool) -> Result<(), String> {
     let dir = shared.config_file.parent().map(PathBuf::from).unwrap_or_default();
     if !on {
+        shared.pairing.drop_code(); // a code that was showing is no good once the page is off
         let was_up = shared.web.held().take().is_some();
         // also when the page never came up this time: its entry may be there from before
         if was_up || shared.config.held().settings.remote || dir.join(SERVE_OWED).is_file() {
@@ -935,18 +939,59 @@ fn remote_status(shared: State<App>) -> serde_json::Value {
     json!({ "tailscale": word, "why": why, "url": remote.url, "error": remote.error })
 }
 
-/// The page's address as a QR code to point a phone's camera at: an SVG picture as a data URL.
+/// "Pair a device": makes a new code and gives the page's address with the code after its
+/// "#", as text and as a QR code (an SVG picture as a data URL) to point a camera at. The
+/// part after "#" stays in the browser: it is not in any request and so in nobody's log.
+/// A code made before is no good from now on. Nothing of this is written down or logged.
 #[tauri::command]
-fn remote_qr(shared: State<App>) -> Option<String> {
-    let url = shared.remote.held().url.clone()?;
-    let svg = qrcode::QrCode::new(url.as_bytes()).ok()?.render::<qrcode::render::svg::Color>().min_dimensions(180, 180).quiet_zone(true).build();
-    Some(format!("data:image/svg+xml;base64,{}", base64::engine::general_purpose::STANDARD.encode(svg)))
+fn pair_start(shared: State<App>) -> Result<serde_json::Value, String> {
+    let url = shared.remote.held().url.clone().ok_or("The page is not on.")?;
+    let code = shared.pairing.new_code(store::now_ms())?;
+    let (url, qr) = pair_address(&url, &code)?;
+    Ok(json!({ "url": url, "qr": qr, "left": pair::CODE_LIFE_MS }))
+}
+
+/// The page's address with a pairing code, and the same as a QR code. The code goes after
+/// the "#": never in the path or after a "?", which travel with the request.
+fn pair_address(page: &str, code: &str) -> Result<(String, String), String> {
+    let url = format!("{}/#pair={code}", page.trim_end_matches('/'));
+    let svg = qrcode::QrCode::new(url.as_bytes()).map_err(|e| e.to_string())?.render::<qrcode::render::svg::Color>().min_dimensions(180, 180).quiet_zone(true).build();
+    Ok((url, format!("data:image/svg+xml;base64,{}", base64::engine::general_purpose::STANDARD.encode(svg))))
+}
+
+/// Takes the code back that "Pair a device" is showing.
+#[tauri::command]
+fn pair_stop(shared: State<App>) {
+    shared.pairing.drop_code();
+}
+
+/// For Settings: how long the code that is showing still works (none when it was used, is
+/// too old or was guessed at too often), and the paired browsers, the one seen last first.
+#[tauri::command]
+fn pair_state(shared: State<App>) -> serde_json::Value {
+    let now = store::now_ms();
+    let devices: Vec<_> = shared.pairing.devices(now).iter().map(|d| json!({ "id": d.id, "name": d.name, "paired": d.paired, "seen": d.seen })).collect();
+    json!({ "left": shared.pairing.code_left(now), "devices": devices })
+}
+
+/// Takes the pairing of one browser away, or of all with no `id`, and with it the
+/// notifications those browsers asked for.
+#[tauri::command]
+fn pair_forget(shared: State<App>, id: Option<String>) {
+    let now = store::now_ms();
+    match id {
+        Some(id) => {
+            shared.pairing.remove(&id, now);
+        }
+        None => shared.pairing.forget_all(),
+    }
+    shared.push.keep_only(&shared.pairing.ids(now));
 }
 
 /// Sends a notification to every browser that turned them on. Says how many were told.
 #[tauri::command(async)]
 fn remote_test(shared: State<App>) -> usize {
-    shared.push.send_all("Region Watch", "This is a test. Notifications from this computer reach this device.", "./")
+    shared.push.send_all("Region Watch", "This is a test. Notifications from this computer reach this device.", "./", &shared.pairing.ids(store::now_ms()))
 }
 
 #[tauri::command(async)]
@@ -1762,7 +1807,10 @@ fn main() {
             save_settings,
             remote_status,
             remote_test,
-            remote_qr,
+            pair_start,
+            pair_stop,
+            pair_state,
+            pair_forget,
             check_update,
             install_update,
             choose_folder,
@@ -1790,6 +1838,7 @@ fn main() {
             store::private::at_start(&config_file, std::path::Path::new(&config.settings.folder), &config.watches.iter().map(|w| w.id.clone()).collect::<Vec<_>>());
             let shared: App = Arc::new(Shared {
                 push: push::Push::new(config_file.parent().map(PathBuf::from).unwrap_or_default()),
+                pairing: pair::Pairing::new(config_file.parent().map(PathBuf::from).unwrap_or_default()),
                 web: Mutex::new(None),
                 remote: Mutex::new(Remote::default()),
                 acting: Mutex::new(HashSet::new()),
@@ -1942,6 +1991,21 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_pairing_code_goes_after_the_hash_of_the_address() {
+        let code = "0123456789abcdef0123456789abcdef";
+        for page in ["https://pc.example.ts.net:8443", "https://pc.example.ts.net:8443/"] {
+            let (url, qr) = pair_address(page, code).unwrap();
+            assert_eq!(url, format!("https://pc.example.ts.net:8443/#pair={code}"));
+            assert!(!url.contains('?') && url.find('#') < url.find(code));
+            assert!(qr.starts_with("data:image/svg+xml;base64,"));
+            // for a look at the picture: REGION_WATCH_QR_OUT=<file>
+            if let Some(file) = std::env::var_os("REGION_WATCH_QR_OUT") {
+                std::fs::write(file, &qr).unwrap();
+            }
+        }
+    }
     fn folder(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("rw-main-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

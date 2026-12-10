@@ -1180,7 +1180,7 @@ function renderSettings() {
       ${infoText('remote', '')}
       <div class="folder under" id="remote-url" hidden><span class="path"><bdi></bdi></span>
         <button type="button" class="btn small" data-do="copy">Copy</button><button type="button" class="btn small" data-do="test">Test</button></div>
-      <div class="qr under" id="remote-qr" hidden><img alt="The address as a QR code" width="132" height="132"><div class="with-info"><p class="small muted hint">Point your phone's camera here.</p>${info('qr', 'the QR code')}</div>${infoText('qr', 'Be signed in to Tailscale on the phone, then press <b>Turn on notifications</b> at the top of the page. On an iPhone or iPad first add the page to the Home Screen (Share, then Add to Home Screen) and open it from there.')}</div>
+      <div class="under" id="pairing" hidden></div>
     </div>
     <h2>Command line and agents</h2>
     <div class="checks">
@@ -1225,8 +1225,7 @@ function showRemote(info) {
     : box.checked ? 'Starting…'
     : 'The page is off.';
   const on = box.checked && !!info.url;
-  // Tailscale shows what it serves to every account of a Mac or a Linux computer
-  const shared = state.platform === 'windows' ? '' : ' Other accounts on this computer can open the page too.';
+  const shared = ' Each browser has to be paired once, with Pair a device below.';
   // the longer words, behind "More", for the two states that have them
   const rest = !ready || info.error || (box.checked && !info.url) ? ''
     : on ? 'Open this address on a phone or another computer that is signed in to Tailscale as you. Nobody else on the tailnet can open it.' + shared
@@ -1236,9 +1235,51 @@ function showRemote(info) {
   setInfo('remote', infoOpen.has('remote'));
   $('#remote-url').hidden = !on;
   $('#remote-url bdi').textContent = info.url || '';
-  $('#remote-qr').hidden = true;
-  if (on) invoke('remote_qr').then((qr) => { if (qr && $('#remote-qr')) { $('#remote-qr img').src = qr; $('#remote-qr').hidden = false; } }).catch(() => {});
+  $('#pairing').hidden = !on;
+  if (!on) pairUp = null;
+  else { drawPairing(); loadPairing(); }
 }
+
+// ---------- pairing a browser with the page ----------
+
+let pairUp = null;     // while a code is showing: { url, qr, until }
+let devices = [];      // the paired browsers, as the app said last
+let pairSaid = '';     // what happened last, under the button
+let forgetAsk = false; // the question about forgetting all is showing
+
+function drawPairing() {
+  const box = $('#pairing');
+  if (!box) return;
+  const rows = devices.map((d) => `<li><span class="dev"><b>${esc(d.name)}</b><span class="small muted">Paired ${esc(when(d.paired))} · last seen ${esc(when(d.seen))}</span></span>
+    <button type="button" class="btn small" data-do="forget" data-id="${esc(d.id)}" aria-label="Remove ${esc(d.name)}, paired ${esc(when(d.paired))}">Remove</button></li>`).join('');
+  box.innerHTML = `<div class="with-info"><div class="pair-top"><button type="button" class="btn small" data-do="pair">${pairUp ? 'New code' : 'Pair a device'}</button>${pairUp ? '<button type="button" class="btn small" data-do="pair-stop">Done</button>' : ''}</div>${info('pair', 'pairing a device')}</div>
+    ${infoText('pair', 'Each browser is paired once. The code works one time, for 10 minutes. A browser that is not paired sees nothing of your watches, also when it is signed in to Tailscale as you. After pairing, press <b>Turn on notifications</b> at the top of the page. On an iPhone or iPad first add the page to the Home Screen (Share, then Add to Home Screen) and open it from there.')}
+    ${pairUp ? `<div class="qr"><img alt="The pairing address as a QR code" width="132" height="132" src="${pairUp.qr}"><p class="small muted hint">Point the device's camera here. The code works once, until ${esc(time(pairUp.until).slice(0, 5))}.</p></div>
+    <div class="folder"><span class="path"><bdi>${esc(pairUp.url)}</bdi></span><button type="button" class="btn small" data-do="copy-pair">Copy</button></div>` : ''}
+    <p class="small muted hint" id="pair-said" role="status"${pairSaid ? '' : ' hidden'}>${esc(pairSaid)}</p>
+    <p class="small muted pair-head">Paired devices</p>
+    ${rows ? `<ul class="devices">${rows}</ul>` : '<p class="small muted hint">No device is paired yet.</p>'}
+    ${!rows ? '' : forgetAsk ? `<div class="pair-top"><span class="small">Forget all devices? Each has to be paired again.</span><button type="button" class="btn small danger" data-do="forget-all-yes">Forget all</button><button type="button" class="btn small" data-do="forget-all-no">Cancel</button></div>`
+      : '<button type="button" class="link danger" data-do="forget-all">Forget all devices</button>'}`;
+  if (infoOpen.has('pair')) setInfo('pair', true);
+}
+
+// Asks the app which browsers are paired and whether the code that is showing was used.
+async function loadPairing() {
+  const now = await invoke('pair_state').catch(() => null);
+  if (!now || !$('#pairing')) return;
+  const known = devices.map((d) => d.id);
+  const fresh = now.devices.find((d) => !known.includes(d.id));
+  const before = JSON.stringify([devices, !!pairUp]);
+  if (pairUp && now.left == null) {
+    pairSaid = fresh ? `Paired: ${fresh.name}.` : 'The code is no longer good. Press Pair a device for a new one.';
+    pairUp = null;
+  }
+  devices = now.devices;
+  if (JSON.stringify([devices, !!pairUp]) !== before) drawPairing();
+}
+// while a code is showing, Settings sees within two seconds that a device took it
+setInterval(() => { if (pairUp && view === 'settings') loadPairing(); }, 2000);
 
 // Copies and says on the button whether it worked.
 async function copied(b, text) {
@@ -1272,6 +1313,19 @@ $('#settings').addEventListener('click', async (e) => {
   if (b.dataset.do === 'copy') {
     await copied(b, $('#remote-url bdi').textContent);
   }
+  if (b.dataset.do === 'pair') {
+    b.disabled = true;
+    const made = await call('pair_start').catch(() => null);
+    pairUp = made ? { url: made.url, qr: made.qr, until: Date.now() + made.left } : null;
+    pairSaid = '';
+    drawPairing();
+  }
+  if (b.dataset.do === 'pair-stop') { await invoke('pair_stop'); pairUp = null; drawPairing(); }
+  if (b.dataset.do === 'copy-pair' && pairUp) await copied(b, pairUp.url);
+  if (b.dataset.do === 'forget') { await call('pair_forget', { id: b.dataset.id }); pairSaid = ''; await loadPairing(); }
+  if (b.dataset.do === 'forget-all') { forgetAsk = true; drawPairing(); }
+  if (b.dataset.do === 'forget-all-no') { forgetAsk = false; drawPairing(); }
+  if (b.dataset.do === 'forget-all-yes') { await call('pair_forget', { id: null }); forgetAsk = false; pairUp = null; pairSaid = 'All devices were forgotten.'; await loadPairing(); drawPairing(); }
   if (b.dataset.do === 'copy-setup') {
     await copied(b, b.dataset.n === 'json' ? state.setup.json : state.setup.agents[Number(b.dataset.n)].line);
   }

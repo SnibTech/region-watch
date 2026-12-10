@@ -28,6 +28,7 @@ http = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 tauri-plugin-updater = "2"
 getrandom = "0.2"
+sha2 = "0.11"
 qrcode = { version = "0.15.0", default-features = false, features = ["svg"] }
 
 [target.'cfg(unix)'.dependencies]

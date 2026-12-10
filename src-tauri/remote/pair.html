@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#14161A">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Region Watch">
+<meta name="referrer" content="no-referrer">
+<title>Region Watch</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.png">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="stylesheet" href="remote.css">
+</head>
+<body>
+<header>
+  <h1>Region Watch</h1>
+</header>
+<main class="pair">
+  <p id="pair-say" role="status">This browser is not paired with Region Watch yet. On the computer, open Settings, press <b>Pair a device</b> and scan the code with this device.</p>
+  <form id="pair-form">
+    <label for="pair-code">Or paste the pairing address from Settings here</label>
+    <div class="pair-row">
+      <input id="pair-code" type="text" inputmode="url" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
+      <button type="submit" id="pair-go">Pair</button>
+    </div>
+  </form>
+</main>
+<script src="pair.js"></script>
+</body>
+</html>
