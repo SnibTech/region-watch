@@ -5,12 +5,36 @@ It is not a screen recorder: it keeps one picture from before and one from after
 
 Built with Tauri 2 and Rust. It runs on Windows and is written to run on macOS too (see [macOS](#macos): that side is type-checked but has not been run on a Mac yet). Linux uses the same code and is not tested.
 
+## What a watch can follow
+
+- **A part of the screen.** Drag a box; the watch looks at that spot, whatever is shown there.
+- **A window.** Pick it from the list of open windows, then keep the whole window or drag a box on its picture. The watch follows the window when it moves and still sees it when other windows cover it. The box is kept as a share of the window, so it keeps its place when the window is resized (a resize itself is not reported as a change).
+
+A window watch finds its window again by the app's name and the window's title. When the title has changed it still finds it if the app has only one window open; with several windows and no matching title it waits. While the window is minimized, closed, or (on macOS) hidden or on another desktop, the watch reads "Waiting" and carries on by itself when the window is back. If the window looks different then, that counts as a change.
+
+Some windows cannot be captured on Windows and come out black: video with copy protection and a few games.
+
+## On your other devices, over Tailscale
+
+When [Tailscale](https://tailscale.com) is installed and connected on the computer, **Settings → Show on my other devices over Tailscale** puts a small web page on your tailnet: the watches, the recent changes with their before and after pictures, and a button that turns on notifications in that browser. So a phone is told about a change without an app of its own.
+
+- **Where:** `https://<this computer>.<your tailnet>.ts.net:8443/`. Settings shows the address with a Copy button, and a Test button that sends a notification to every browser that turned them on.
+- **Who:** only devices signed in to Tailscale as the same person as this computer. Other people on the tailnet, and devices with a tag instead of a person, get "Only the owner of this computer can open Region Watch". It is never on the open internet: the app only ever uses `tailscale serve`, not Funnel.
+- **What the page can do:** look, and switch its own notifications on and off. It cannot change or delete watches, settings or pictures.
+- **Notifications:** the browser asks for permission when you press "Turn on notifications". On iPhone and iPad, first use Share → "Add to Home Screen" and open Region Watch from there; Safari only allows notifications for a page that was added that way. A notification is sent when the computer shows one (so the watch's "Show a desktop notification" and its quiet time apply), and a tap opens that change.
+- **Without Tailscale** the switch is greyed out with the reason (not installed, not connected, or HTTPS certificates turned off for the tailnet) and nothing else about the app changes: no port is opened and nothing is sent.
+
+How it is put together: the page listens on `127.0.0.1:8766` only. Switching it on runs `tailscale serve --bg --https=8443 http://127.0.0.1:8766`; switching it off runs `tailscale serve --https=8443 off`. Port 443 of the computer's name is left alone, and if something else is already served on 8443 the app says so and changes nothing. The key pair that signs the notifications and the list of browsers are kept beside the settings file (`push-key.json`, `push-browsers.json`), outside what the page can read. While the switch is on and the app is closed, the address answers with an error from Tailscale until the app runs again.
+
 ## Layout
 
-- `src-tauri/src/compare.rs`: captures a region and measures how much of it changed.
+- `src-tauri/src/compare.rs`: captures a region or a window and measures how much of it changed.
+- `src-tauri/src/tailnet.rs`: finds Tailscale and puts the web page on the tailnet.
+- `src-tauri/src/web.rs` and `src-tauri/remote/`: the web page for other devices and the small server behind it.
+- `src-tauri/src/push.rs`: notifications in those browsers (web push).
 - `src-tauri/src/access.rs`: the macOS Screen Recording permission (always allowed on Windows).
 - `src-tauri/src/store.rs`: the settings file, the per-watch change log and the clean-up of old changes.
-- `src-tauri/src/main.rs`: the watching loop, the tray, the region picker and the commands the window calls.
+- `src-tauri/src/main.rs`: the watching loop, the tray, the region picker, the window list and the commands the window calls.
 - `ui/`: the window (plain HTML, CSS and JavaScript, no build step) and the picker sheet.
 - `src-tauri/tauri.conf.json`: settings for every system. `src-tauri/tauri.macos.conf.json` is laid over it on a Mac (bundle kinds, lowest macOS, signing) and `src-tauri/Info.plist` is merged into the app's own.
 

@@ -25,6 +25,23 @@ pub struct Watch {
     pub notify: bool,
     #[serde(default)]
     pub enabled: bool,
+    /// Set when the watch follows one window instead of a fixed part of the screen.
+    /// Then `x` and `y` are unused and `w`, `h` are the picture's size when it was picked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<WindowTarget>,
+}
+
+/// The window a watch follows. Window ids do not outlive the window, so it is found
+/// again by the app's name and the window's title.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct WindowTarget {
+    pub app: String,
+    pub title: String,
+    /// The watched box inside the window as shares of its width and height,
+    /// [x, y, width, height] from 0 to 1, so it keeps its place when the window is resized.
+    /// None watches the whole window.
+    #[serde(default)]
+    pub area: Option<[f32; 4]>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -38,6 +55,9 @@ pub struct Settings {
     pub keep_days: u32,
     #[serde(default)]
     pub folder: String,
+    /// Show the web page to the owner's other devices over Tailscale, with notifications there.
+    #[serde(default)]
+    pub remote: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -71,7 +91,7 @@ pub fn now_ms() -> i64 {
 pub fn load_config(file: &Path, default_folder: &str) -> Config {
     let mut cfg = std::fs::read_to_string(file).ok().and_then(|s| serde_json::from_str::<Config>(&s).ok()).unwrap_or(Config {
         watches: Vec::new(),
-        settings: Settings { autostart: false, keep_in_tray: true, notifications: true, keep_days: 7, folder: String::new() },
+        settings: Settings { autostart: false, keep_in_tray: true, notifications: true, keep_days: 7, folder: String::new(), remote: false },
     });
     if cfg.settings.folder.is_empty() {
         cfg.settings.folder = default_folder.to_string();
@@ -180,15 +200,25 @@ mod tests {
     }
 
     #[test]
+    fn a_watch_saved_before_window_watches_still_loads() {
+        let old = r#"{"id":"w1","name":"Chart","x":1,"y":2,"w":30,"h":40,"intervalMs":2000,"threshold":1.5,"ignoreFaint":true,"quietS":30,"notify":true,"enabled":true}"#;
+        assert_eq!(serde_json::from_str::<Watch>(old).unwrap().window, None);
+    }
+
+    #[test]
     fn settings_survive_a_save_and_load() {
         let root = temp("config");
         let file = root.join("config.json");
         let mut cfg = load_config(&file, "D:/pictures");
         assert_eq!(cfg.settings.folder, "D:/pictures");
-        cfg.watches.push(Watch { id: "w1".into(), name: "Price chart".into(), x: -100, y: 5, w: 300, h: 200, interval_ms: 2000, threshold: 1.5, ignore_faint: true, quiet_s: 30, notify: true, enabled: true });
+        cfg.watches.push(Watch { id: "w1".into(), name: "Price chart".into(), x: -100, y: 5, w: 300, h: 200, interval_ms: 2000, threshold: 1.5, ignore_faint: true, quiet_s: 30, notify: true, enabled: true, window: None });
+        let target = WindowTarget { app: "Notepad".into(), title: "notes.txt".into(), area: Some([0.5, 0.0, 0.5, 0.25]) };
+        cfg.watches.push(Watch { id: "w2".into(), window: Some(target.clone()), ..cfg.watches[0].clone() });
         save_config(&file, &cfg).unwrap();
         let back = load_config(&file, "elsewhere");
         assert_eq!(back.watches[0].x, -100);
+        assert_eq!(back.watches[0].window, None);
+        assert_eq!(back.watches[1].window, Some(target));
         assert_eq!(back.settings.folder, "D:/pictures");
         std::fs::remove_dir_all(root).unwrap();
     }

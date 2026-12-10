@@ -19,6 +19,10 @@ xcap = "0.9"
 image = { version = "0.25", default-features = false, features = ["png"] }
 base64 = "0.22"
 tauri-plugin-dialog = "2"
+tiny_http = "0.12"
+web-push-native = "0.6"
+ureq = { version = "3", default-features = false, features = ["native-tls"] }
+http = "1"
 
 [profile.release]
 opt-level = "s"

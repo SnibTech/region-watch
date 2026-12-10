@@ -1,0 +1,189 @@
+//! Notifications in a browser on another device ("web push").
+//!
+//! A browser that turns notifications on hands over an address at its maker's push service
+//! and two keys. To tell it something, the message is encrypted for those keys and posted
+//! to that address, signed with this app's own key pair so the service knows it is the same
+//! sender each time. The key pair and the list of browsers live beside the settings file,
+//! never in the pictures folder and never where the web page can read them.
+
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
+use base64::Engine as _;
+use serde::{Deserialize, Serialize};
+use web_push_native::jwt_simple::algorithms::{ECDSAP256PublicKeyLike as _, ES256KeyPair};
+use web_push_native::p256::PublicKey;
+use web_push_native::{Auth, WebPushBuilder};
+
+/// The push services ask for a contact. No real address is given out.
+const CONTACT: &str = "mailto:notify@region-watch.invalid";
+const MOST: usize = 50;
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Keys {
+    pub p256dh: String,
+    pub auth: String,
+}
+
+/// One browser that asked to be told, as `pushManager.subscribe()` describes it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Subscription {
+    pub endpoint: String,
+    pub keys: Keys,
+}
+
+impl Subscription {
+    /// Only real push services: an https address with a name, never this computer or a bare number.
+    fn builder(&self) -> Option<WebPushBuilder> {
+        let uri: http::Uri = self.endpoint.parse().ok()?;
+        let host = uri.host()?;
+        let named = host.contains('.') && host.parse::<std::net::IpAddr>().is_err() && !host.starts_with('[');
+        if uri.scheme_str() != Some("https") || !named {
+            return None;
+        }
+        let key = PublicKey::from_sec1_bytes(&B64.decode(&self.keys.p256dh).ok()?).ok()?;
+        let auth = Auth::try_from(&*B64.decode(&self.keys.auth).ok()?).ok()?;
+        Some(WebPushBuilder::new(uri, key, auth).with_valid_duration(Duration::from_secs(3600)))
+    }
+}
+
+pub struct Push {
+    dir: PathBuf,
+    lock: Mutex<()>,
+}
+
+impl Push {
+    /// `dir` is where the key pair and the list are kept. Nothing is read or made until it is needed.
+    pub fn new(dir: PathBuf) -> Push {
+        Push { dir, lock: Mutex::new(()) }
+    }
+
+    fn key_pair(&self) -> Result<ES256KeyPair, String> {
+        let file = self.dir.join("push-key.json");
+        let _guard = self.lock.lock().unwrap();
+        if let Some(private) = std::fs::read_to_string(&file).ok().and_then(|s| serde_json::from_str::<String>(&s).ok()) {
+            let bytes = B64.decode(private).map_err(|e| e.to_string())?;
+            return ES256KeyPair::from_bytes(&bytes).map_err(|e| e.to_string());
+        }
+        let pair = ES256KeyPair::generate();
+        std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
+        std::fs::write(&file, serde_json::to_string(&B64.encode(pair.to_bytes())).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        Ok(pair)
+    }
+
+    /// The public half of the key pair, as browsers want it for `applicationServerKey`.
+    pub fn public_key(&self) -> Result<String, String> {
+        Ok(B64.encode(self.key_pair()?.public_key().public_key().to_bytes_uncompressed()))
+    }
+
+    fn list(&self) -> Vec<Subscription> {
+        std::fs::read_to_string(self.dir.join("push-browsers.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    }
+
+    fn write(&self, list: &[Subscription]) {
+        let _ = std::fs::create_dir_all(&self.dir);
+        let tmp = self.dir.join("push-browsers.json.tmp");
+        if std::fs::write(&tmp, serde_json::to_vec(list).unwrap_or_default()).is_ok() {
+            let _ = std::fs::rename(tmp, self.dir.join("push-browsers.json"));
+        }
+    }
+
+    /// Remembers a browser. False when what it sent is not a usable subscription.
+    pub fn add(&self, sub: Subscription) -> bool {
+        if sub.builder().is_none() {
+            return false;
+        }
+        let _guard = self.lock.lock().unwrap();
+        let mut list: Vec<_> = self.list().into_iter().filter(|s| s.endpoint != sub.endpoint).collect();
+        list.push(sub);
+        let extra = list.len().saturating_sub(MOST);
+        self.write(&list[extra..]);
+        true
+    }
+
+    pub fn remove(&self, endpoint: &str) {
+        let _guard = self.lock.lock().unwrap();
+        let list: Vec<_> = self.list().into_iter().filter(|s| s.endpoint != endpoint).collect();
+        self.write(&list);
+    }
+
+    /// Tells every browser that asked. One that is gone for good is forgotten.
+    /// `url` is where a tap on the notification leads, relative to the page. Returns how many were told.
+    pub fn send_all(&self, title: &str, body: &str, url: &str) -> usize {
+        let list = self.list();
+        if list.is_empty() {
+            return 0;
+        }
+        let Ok(pair) = self.key_pair() else { return 0 };
+        let message = serde_json::json!({ "title": title, "body": body, "url": url }).to_string();
+        let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).build();
+        let agent: ureq::Agent = ureq::Agent::config_builder().tls_config(tls).timeout_global(Some(Duration::from_secs(15))).build().into();
+        let mut told = 0;
+        for sub in list {
+            let Some(request) = sub.builder().and_then(|b| b.with_vapid(&pair, CONTACT).build(message.clone()).ok()) else { continue };
+            match agent.run(request) {
+                Ok(_) => told += 1,
+                Err(ureq::Error::StatusCode(404 | 410)) => self.remove(&sub.endpoint),
+                Err(_) => {}
+            }
+        }
+        told
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("region-watch-push-{name}-{}", crate::store::now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A subscription as a browser would send it, made with a fresh key.
+    fn browser(endpoint: &str) -> Subscription {
+        let key = ES256KeyPair::generate().public_key().public_key().to_bytes_uncompressed();
+        Subscription { endpoint: endpoint.into(), keys: Keys { p256dh: B64.encode(key), auth: B64.encode([7u8; 16]) } }
+    }
+
+    #[test]
+    fn the_key_pair_is_made_once_and_kept() {
+        let dir = temp("keys");
+        let first = Push::new(dir.clone()).public_key().unwrap();
+        assert_eq!(B64.decode(&first).unwrap().len(), 65, "an uncompressed P-256 point");
+        assert_eq!(Push::new(dir.clone()).public_key().unwrap(), first);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn only_real_push_addresses_are_kept_and_each_once() {
+        let dir = temp("list");
+        let push = Push::new(dir.clone());
+        assert!(push.add(browser("https://push.example.com/abc")));
+        assert!(push.add(browser("https://push.example.com/abc")), "the same browser again replaces itself");
+        assert!(push.add(browser("https://push.example.com/def")));
+        for bad in ["http://push.example.com/x", "https://127.0.0.1/x", "https://localhost/x", "https://[::1]/x", "nonsense"] {
+            assert!(!push.add(browser(bad)), "{bad}");
+        }
+        let mut broken = browser("https://push.example.com/ghi");
+        broken.keys.auth = "short".into();
+        assert!(!push.add(broken));
+        assert_eq!(push.list().iter().map(|s| s.endpoint.as_str()).collect::<Vec<_>>(), ["https://push.example.com/abc", "https://push.example.com/def"]);
+        push.remove("https://push.example.com/abc");
+        assert_eq!(push.list().len(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_message_is_encrypted_and_signed_for_the_browser() {
+        let pair = ES256KeyPair::generate();
+        let request = browser("https://push.example.com/abc").builder().unwrap().with_vapid(&pair, CONTACT).build("hello").unwrap();
+        assert_eq!(request.uri().to_string(), "https://push.example.com/abc");
+        assert_eq!(request.headers()["content-encoding"], "aes128gcm");
+        assert!(request.headers()["authorization"].to_str().unwrap().starts_with("vapid t="));
+        assert!(!request.body().windows(5).any(|w| w == b"hello"), "the text is not sent in the clear");
+    }
+}

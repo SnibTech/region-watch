@@ -1,4 +1,4 @@
-// The main window: Watches, Edit watch, History and Settings.
+// The main window: Watches, What to watch, Edit watch, History and Settings.
 // Inline style attributes are blocked by the page's security policy, so every dynamic
 // position or picture is set through the DOM after the HTML is in place.
 const { invoke } = window.__TAURI__.core;
@@ -59,7 +59,7 @@ function loadPictures(root, cache) {
 function show(next) {
   view = next;
   for (const s of $$('main > section')) s.hidden = s.id !== view;
-  const tab = view === 'edit' ? 'watches' : view;
+  const tab = view === 'edit' || view === 'pick' ? 'watches' : view;
   for (const b of $$('.tabs button')) {
     if (b.dataset.tab === tab) b.setAttribute('aria-current', 'page');
     else b.removeAttribute('aria-current');
@@ -70,6 +70,7 @@ function show(next) {
 function render() {
   if (!state) return;
   if (view === 'watches') renderWatches();
+  if (view === 'pick') renderPick();
   if (view === 'edit') renderEdit();
   if (view === 'history') renderHistory();
   if (view === 'settings') renderSettings();
@@ -85,6 +86,7 @@ async function refresh() {
 
 function statusOf(item) {
   if (!item.watch.enabled || state.pausedAll) return ['paused', 'Paused'];
+  if (item.waiting) return ['paused', 'Waiting'];
   if (item.error) return ['problem', 'Problem'];
   if (item.unseen) return ['changed', 'Changed'];
   return ['watching', 'Watching'];
@@ -108,8 +110,8 @@ function renderWatches() {
     const w = item.watch;
     const [cls, label] = statusOf(item);
     const meta = item.error && w.enabled
-      ? `<span class="meta bad">${esc(item.error)}</span>`
-      : `<span class="meta">${w.w} × ${w.h} · ${every(w.intervalMs)} · ${w.threshold}%</span>`;
+      ? `<span class="meta${item.waiting ? ' note' : ' bad'}">${esc(item.error)}</span>`
+      : `<span class="meta">${w.window ? esc(w.window.app) : w.w + ' × ' + w.h} · ${every(w.intervalMs)} · ${w.threshold}%</span>`;
     return `<div class="watch ${cls}">
       <div class="thumb"><img alt="" data-pic="${esc(w.id)}/thumb.png"></div>
       <button type="button" class="text" data-do="edit" data-id="${esc(w.id)}" aria-label="Edit ${esc(w.name)}"><span class="name">${esc(w.name)}</span>${meta}</button>
@@ -134,7 +136,8 @@ $('#watches').addEventListener('click', (e) => {
   const id = b.dataset.id;
   if (b.dataset.do === 'new') {
     draft = { id: '', name: 'Watch ' + (state.watches.length + 1), x: 0, y: 0, w: 0, h: 0, intervalMs: 2000, threshold: 1.5, ignoreFaint: true, quietS: 30, notify: true, enabled: true, preview: null };
-    call('start_picker').catch(() => {});
+    wins = null;
+    show('pick');
   }
   if (b.dataset.do === 'edit') {
     draft = { ...state.watches.find((i) => i.watch.id === id).watch, preview: null };
@@ -146,14 +149,59 @@ $('#watches').addEventListener('click', (e) => {
   if (b.dataset.do === 'access') call('request_screen_access');
 });
 
+// ---------- What to watch: a part of the screen, or one window ----------
+
+let wins = null; // null: not asked for, 'loading', or the open windows
+
+function renderPick() {
+  const el = $('#pick');
+  let list = '<p class="small muted">A part of the screen stays where it is. A window is followed when it moves, and seen even when other windows cover it.</p>';
+  if (wins === 'loading') list = '<p class="small muted">Looking for open windows…</p>';
+  else if (wins && !wins.length) list = '<p class="small muted">No open windows found. Minimized windows are not listed.</p>';
+  else if (wins) {
+    list = '<h2>Open windows</h2><div class="list">' + wins.map((w, i) => `<button type="button" class="row win" data-win="${i}">
+      <span class="thumb"><img alt=""></span><span class="text"><span class="name">${esc(w.title)}</span><span class="meta">${esc(w.app)} · ${w.w} × ${w.h}</span></span></button>`).join('') + '</div>';
+  }
+  el.innerHTML = `<div class="head"><button type="button" class="link" data-do="cancel" aria-label="Back">←</button><h1>What to watch</h1></div>
+    <div class="buttons"><button type="button" class="btn" data-do="region">Part of the screen</button><button type="button" class="btn" data-do="windows" aria-pressed="${wins !== null}">A window</button></div>
+    ${list}`;
+  if (Array.isArray(wins)) $$('.win img', el).forEach((img, i) => { if (wins[i].thumb) img.src = wins[i].thumb; });
+}
+
+$('#pick').addEventListener('click', async (e) => {
+  const row = e.target.closest('[data-win]');
+  if (row && Array.isArray(wins)) {
+    const w = wins[Number(row.dataset.win)];
+    const p = await call('window_preview', { id: w.id });
+    if (!draft.id && /^Watch \d+$/.test(draft.name)) draft.name = w.app.slice(0, 60);
+    Object.assign(draft, { x: 0, y: 0, w: p.w, h: p.h, window: { app: w.app, title: w.title, area: null }, preview: p.preview, full: { url: p.preview, w: p.w, h: p.h } });
+    show('edit');
+    return;
+  }
+  const b = e.target.closest('[data-do]');
+  if (!b) return;
+  if (b.dataset.do === 'cancel') show(draft && draft.w ? 'edit' : 'watches');
+  if (b.dataset.do === 'region') call('start_picker').catch(() => {});
+  if (b.dataset.do === 'windows') {
+    wins = 'loading';
+    renderPick();
+    wins = await call('list_windows').catch(() => null);
+    if (view === 'pick') renderPick();
+  }
+});
+
 // ---------- Edit watch ----------
 
 function renderEdit() {
   const d = draft;
   const el = $('#edit');
   el.innerHTML = `<div class="head"><button type="button" class="link" data-do="cancel" aria-label="Back to watches">←</button><h1>${d.id ? 'Edit watch' : 'New watch'}</h1></div>
-    <div class="region"><div class="thumb"><img alt="The watched part of the screen" id="preview"></div>
-      <span class="mono small muted">${d.w} × ${d.h} ${state.platform === 'macos' ? 'pt' : 'px'}</span><button type="button" class="link push" data-do="pick">Pick again</button></div>
+    ${d.window ? `<div class="region"><div class="thumb"${d.full ? ' hidden' : ''}><img alt="The watched window" id="preview"></div>
+      <span class="small muted clip">${esc(d.window.app)} · ${esc(d.window.title)}</span><button type="button" class="link push" data-do="pick">Pick again</button></div>
+      ${d.full ? `<div class="crop" id="crop"><img alt="The window" id="full" draggable="false"><span class="mark-box" id="crop-box" hidden></span></div>
+      <p class="small muted hint">${d.window.area ? 'Watching the box. <button type="button" class="link" data-do="whole">Watch the whole window</button>' : 'Watching the whole window. Drag on the picture to watch only a part of it.'}</p>` : ''}`
+    : `<div class="region"><div class="thumb"><img alt="The watched part of the screen" id="preview"></div>
+      <span class="mono small muted">${d.w} × ${d.h} ${state.platform === 'macos' ? 'pt' : 'px'}</span><button type="button" class="link push" data-do="pick">Pick again</button></div>`}
     <div class="field"><label for="f-name">Name</label><input id="f-name" type="text" maxlength="60" value="${esc(d.name)}"></div>
     <div class="two">
       <div class="field"><label for="f-int">Check every</label><select id="f-int">${options(INTERVALS, d.intervalMs)}</select></div>
@@ -173,7 +221,47 @@ function renderEdit() {
   const img = $('#preview');
   if (d.preview) img.src = d.preview;
   else { img.dataset.pic = d.id + '/thumb.png'; loadPictures(el, false); }
+  if (d.full) { $('#full').src = d.full.url; drawCrop(d.window.area); }
 }
+
+// The box dragged on the window's picture, kept as shares of its width and height.
+let cropFrom = null;
+
+function drawCrop(area) {
+  const box = $('#crop-box');
+  if (!box) return;
+  box.hidden = !area;
+  if (!area) return;
+  ['left', 'top', 'width', 'height'].forEach((side, i) => { box.style[side] = (100 * area[i]) + '%'; });
+}
+
+function cropArea(e) {
+  const { r, x, y } = cropFrom;
+  const cx = Math.min(Math.max(e.clientX, r.left), r.right);
+  const cy = Math.min(Math.max(e.clientY, r.top), r.bottom);
+  return [(Math.min(x, cx) - r.left) / r.width, (Math.min(y, cy) - r.top) / r.height, Math.abs(cx - x) / r.width, Math.abs(cy - y) / r.height];
+}
+
+$('#edit').addEventListener('mousedown', (e) => {
+  const stage = e.target.closest('#crop');
+  if (!stage || e.button !== 0) return;
+  e.preventDefault();
+  cropFrom = { r: stage.getBoundingClientRect(), x: e.clientX, y: e.clientY };
+});
+window.addEventListener('mousemove', (e) => { if (cropFrom) drawCrop(cropArea(e)); });
+window.addEventListener('mouseup', (e) => {
+  if (!cropFrom) return;
+  const area = cropArea(e);
+  const { r } = cropFrom;
+  cropFrom = null;
+  if (view !== 'edit' || !draft || !draft.window || !draft.full) return;
+  if (area[2] * r.width < 8 || area[3] * r.height < 8) { drawCrop(draft.window.area); return; } // a click, not a drag
+  readForm();
+  draft.window.area = area;
+  draft.w = Math.max(8, Math.round(draft.full.w * area[2]));
+  draft.h = Math.max(8, Math.round(draft.full.h * area[3]));
+  renderEdit();
+});
 
 function readForm() {
   if (view !== 'edit' || !$('#f-name')) return;
@@ -194,10 +282,16 @@ $('#edit').addEventListener('click', async (e) => {
   const b = e.target.closest('[data-do]');
   if (!b) return;
   readForm();
-  if (b.dataset.do === 'pick') call('start_picker');
+  if (b.dataset.do === 'pick') { wins = null; show('pick'); }
+  if (b.dataset.do === 'whole') {
+    draft.window.area = null;
+    draft.w = draft.full.w;
+    draft.h = draft.full.h;
+    renderEdit();
+  }
   if (b.dataset.do === 'cancel') show('watches');
   if (b.dataset.do === 'save') {
-    const { preview, ...watch } = draft;
+    const { preview, full, ...watch } = draft;
     await call('save_watch', { watch });
     await refresh();
     show('watches');
@@ -218,11 +312,11 @@ $('#edit').addEventListener('click', async (e) => {
 
 listen('picked', ({ payload }) => {
   if (!draft) return;
-  if (!payload) { // cancelled: a new watch with no region has nothing to edit
-    show(draft.w ? 'edit' : 'watches');
+  if (!payload) { // cancelled: back to the choice
+    show('pick');
     return;
   }
-  Object.assign(draft, { x: payload.x, y: payload.y, w: payload.w, h: payload.h, preview: payload.preview });
+  Object.assign(draft, { x: payload.x, y: payload.y, w: payload.w, h: payload.h, preview: payload.preview, window: null, full: null });
   show('edit');
 });
 
@@ -312,18 +406,42 @@ function renderSettings() {
       <label class="check"><input type="checkbox" data-key="autostart"${s.autostart ? ' checked' : ''}> Start when I sign in</label>
       <label class="check"><input type="checkbox" data-key="keepInTray"${s.keepInTray ? ' checked' : ''}> Keep watching in the ${state.platform === 'macos' ? 'menu bar' : 'tray'} when the window is closed</label>
       <label class="check"><input type="checkbox" data-key="notifications"${s.notifications ? ' checked' : ''}> Desktop notifications</label>
+      <label class="check"><input type="checkbox" data-key="remote" id="s-remote"${s.remote ? ' checked' : ''} disabled> Show on my other devices over Tailscale</label>
+      <p class="small muted hint" id="remote-note">Looking for Tailscale…</p>
+      <div class="folder" id="remote-url" hidden><span class="path"><bdi></bdi></span>
+        <button type="button" class="btn small" data-do="copy">Copy</button><button type="button" class="btn small" data-do="test">Test</button></div>
     </div>
     <div class="field"><label for="s-keep">Keep changes for</label><select id="s-keep" data-key="keepDays">${options(KEEP, s.keepDays)}</select></div>
     <div class="field"><span>Pictures folder</span>
       <div class="folder"><span class="path" title="${esc(s.folder)}"><bdi>${esc(s.folder)}</bdi></span>
         <button type="button" class="btn small" data-do="open">Open</button><button type="button" class="btn small" data-do="change">Change</button></div></div>
     <p class="small muted push-down">Version ${esc(state.version)} · Pictures stay on this computer.</p>`;
+  if (remoteInfo && Date.now() - remoteInfo.at < 10000) showRemote(remoteInfo);
+  else invoke('remote_status').then((info) => { remoteInfo = { ...info, at: Date.now() }; if (view === 'settings') showRemote(remoteInfo); }).catch(() => {});
+}
+
+// The web page for the owner's other devices. Asking Tailscale takes a moment, so the answer is kept for a while.
+let remoteInfo = null;
+
+function showRemote(info) {
+  const box = $('#s-remote');
+  if (!box) return;
+  const ready = info.tailscale === 'ready';
+  box.disabled = !ready && !box.checked;
+  $('#remote-note').textContent = !ready ? info.why
+    : info.error ? info.error
+    : box.checked && info.url ? 'Open this address on a phone or another computer that is signed in to Tailscale as you, and turn on notifications there. Nobody else can open it.'
+    : box.checked ? 'Starting…'
+    : 'Shows the watches and changes in a browser on your own devices, with notifications. Never on the open internet.';
+  $('#remote-url').hidden = !(box.checked && info.url);
+  $('#remote-url bdi').textContent = info.url || '';
 }
 
 $('#settings').addEventListener('change', async (e) => {
   const key = e.target.dataset.key;
   if (!key) return;
   const settings = { ...state.settings, [key]: e.target.type === 'checkbox' ? e.target.checked : Number(e.target.value) };
+  if (key === 'remote') { remoteInfo = null; e.target.disabled = true; $('#remote-note').textContent = e.target.checked ? 'Starting…' : 'Stopping…'; }
   try { await call('save_settings', { settings }); } finally { await refresh(); }
 });
 $('#settings').addEventListener('click', async (e) => {
@@ -331,6 +449,16 @@ $('#settings').addEventListener('click', async (e) => {
   if (!b) return;
   if (b.dataset.do === 'open') call('open_folder', { id: null });
   if (b.dataset.do === 'change') { await call('choose_folder'); await refresh(); }
+  if (b.dataset.do === 'copy') {
+    await navigator.clipboard.writeText($('#remote-url bdi').textContent).catch(() => fail('Could not copy the address.'));
+    b.textContent = 'Copied';
+    setTimeout(() => { if (b.isConnected) b.textContent = 'Copy'; }, 2000);
+  }
+  if (b.dataset.do === 'test') {
+    b.disabled = true;
+    const told = await call('remote_test').finally(() => { b.disabled = false; });
+    $('#remote-note').textContent = told ? `Sent to ${told} ${told === 1 ? 'browser' : 'browsers'}.` : 'No browser has turned on notifications yet. Open the address on the other device first.';
+  }
 });
 
 // ---------- start ----------

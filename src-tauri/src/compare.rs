@@ -61,6 +61,107 @@ pub fn capture(r: Rect) -> Result<RgbaImage, String> {
     m.capture_region(left, top, right - left, bottom - top).map_err(e)
 }
 
+// ---------- one window ----------
+
+/// An open window, as offered in the window list.
+pub struct WindowInfo {
+    pub id: u32,
+    pub app: String,
+    pub title: String,
+    pub picture: RgbaImage,
+}
+
+/// Why a window watch has no picture this time.
+#[derive(Debug, PartialEq)]
+pub enum Miss {
+    /// Nothing is wrong: the window is minimized, closed, or its app is not running.
+    Waiting(String),
+    Failed(String),
+}
+
+/// The open windows of other apps that can be watched, front to back, each with its picture.
+/// Minimized windows are left out: there is nothing to see of them.
+pub fn windows() -> Result<Vec<WindowInfo>, String> {
+    let own = std::process::id();
+    let all = xcap::Window::all().map_err(|e| e.to_string())?;
+    Ok(all
+        .iter()
+        .filter_map(|w| {
+            if w.pid().ok()? == own || w.is_minimized().unwrap_or(true) {
+                return None;
+            }
+            let title = w.title().ok()?;
+            // Small and nameless windows are tooltips, menu bar items and the like.
+            if title.trim().is_empty() || w.width().ok()? < 64 || w.height().ok()? < 64 {
+                return None;
+            }
+            Some(WindowInfo { id: w.id().ok()?, app: w.app_name().ok()?, title, picture: w.capture_image().ok()? })
+        })
+        .collect())
+}
+
+/// The picture of the open window with this id.
+pub fn window_picture(id: u32) -> Result<RgbaImage, String> {
+    let all = xcap::Window::all().map_err(|e| e.to_string())?;
+    let win = all.iter().find(|w| w.id().ok() == Some(id)).ok_or("That window is not open any more.")?;
+    win.capture_image().map_err(|e| e.to_string())
+}
+
+/// Which of the open windows, given as (id, app, title), a watch for `app` and `title`
+/// means: the one with the same title, or the app's only window when its title has changed.
+/// With several windows and no matching title there is no telling, so none.
+pub fn match_window(open: &[(u32, String, String)], app: &str, title: &str) -> Option<u32> {
+    let mut of_app = open.iter().filter(|w| w.1 == app);
+    if let Some(same) = of_app.clone().find(|w| w.2 == title) {
+        return Some(same.0);
+    }
+    match (of_app.next(), of_app.next()) {
+        (Some(only), None) => Some(only.0),
+        _ => None,
+    }
+}
+
+/// Captures the window a watch follows, wherever it is now and whatever covers it.
+/// `last` is the id it had the last time: while that window lives it is the one, even
+/// if its title has changed since.
+pub fn capture_window(app: &str, title: &str, area: Option<[f32; 4]>, last: &mut Option<u32>) -> Result<RgbaImage, Miss> {
+    let all = xcap::Window::all().map_err(|e| Miss::Failed(e.to_string()))?;
+    let mut found = last.and_then(|id| all.iter().find(|w| w.id().ok() == Some(id)));
+    if found.is_none() {
+        let own = std::process::id();
+        let open: Vec<_> = all.iter().filter(|w| w.pid().ok() != Some(own)).filter_map(|w| Some((w.id().ok()?, w.app_name().ok()?, w.title().unwrap_or_default()))).collect();
+        let id = match_window(&open, app, title);
+        found = id.and_then(|id| all.iter().find(|w| w.id().ok() == Some(id)));
+    }
+    let Some(win) = found else {
+        *last = None;
+        return Err(Miss::Waiting(format!("Waiting for the {app} window to be open.")));
+    };
+    *last = win.id().ok();
+    if win.is_minimized().unwrap_or(false) {
+        return Err(Miss::Waiting("Waiting: the window is minimized.".into()));
+    }
+    let img = win.capture_image().map_err(|e| Miss::Failed(e.to_string()))?;
+    Ok(match area {
+        Some(area) => crop(&img, area),
+        None => img,
+    })
+}
+
+/// Cuts `area` out of the picture: [x, y, width, height] as shares of its width and height.
+pub fn crop(img: &RgbaImage, area: [f32; 4]) -> RgbaImage {
+    let (w, h) = img.dimensions();
+    if w == 0 || h == 0 {
+        return img.clone();
+    }
+    let at = |share: f32, full: u32| (share.clamp(0.0, 1.0) * full as f32).round() as u32;
+    let x0 = at(area[0], w).min(w - 1);
+    let y0 = at(area[1], h).min(h - 1);
+    let x1 = at(area[0] + area[2], w).clamp(x0 + 1, w);
+    let y1 = at(area[1] + area[3], h).clamp(y0 + 1, h);
+    image::imageops::crop_imm(img, x0, y0, x1 - x0, y1 - y0).to_image()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -101,6 +202,45 @@ mod tests {
     #[test]
     fn different_sizes_count_as_fully_changed() {
         assert_eq!(diff(&solid(10, 10, [0; 4]), &solid(12, 10, [0; 4]), 0).0, 100.0);
+    }
+
+    #[test]
+    fn crop_takes_the_asked_share_and_never_nothing() {
+        let mut img = solid(200, 100, [0, 0, 0, 255]);
+        img.put_pixel(100, 50, Rgba([255, 0, 0, 255]));
+        let part = crop(&img, [0.5, 0.5, 0.25, 0.5]);
+        assert_eq!(part.dimensions(), (50, 50));
+        assert_eq!(part.get_pixel(0, 0), &Rgba([255, 0, 0, 255]));
+        assert_eq!(crop(&img, [0.9, 0.9, 5.0, 5.0]).dimensions(), (20, 10));
+        assert_eq!(crop(&img, [1.0, 1.0, 0.0, 0.0]).dimensions(), (1, 1));
+    }
+
+    #[test]
+    fn a_window_is_found_by_title_or_as_the_apps_only_one() {
+        let w = |id: u32, app: &str, title: &str| (id, app.to_string(), title.to_string());
+        let open = [w(1, "Notepad", "a.txt"), w(2, "Notepad", "b.txt"), w(3, "Chart", "EUR 1.08")];
+        assert_eq!(match_window(&open, "Notepad", "b.txt"), Some(2));
+        assert_eq!(match_window(&open, "Notepad", "c.txt"), None, "two windows, neither has the title");
+        assert_eq!(match_window(&open, "Chart", "EUR 1.07"), Some(3), "the title changed, but it is the only one");
+        assert_eq!(match_window(&open, "Paint", "a.txt"), None);
+    }
+
+    /// Needs a real desktop with at least one window open: `cargo test -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn an_open_window_is_listed_and_captured() {
+        let open = windows().unwrap();
+        for w in &open {
+            println!("window {} [{}] \"{}\" {}x{}", w.id, w.app, w.title, w.picture.width(), w.picture.height());
+        }
+        let first = open.first().expect("a window is open");
+        let mut last = None;
+        let whole = capture_window(&first.app, &first.title, None, &mut last).unwrap();
+        assert_eq!(whole.dimensions(), first.picture.dimensions());
+        assert!(last.is_some());
+        let half = capture_window(&first.app, &first.title, Some([0.0, 0.0, 0.5, 0.5]), &mut last).unwrap();
+        assert_eq!(half.dimensions(), ((whole.width() as f32 / 2.0).round() as u32, (whole.height() as f32 / 2.0).round() as u32));
+        assert!(matches!(capture_window("No such app", "none", None, &mut None), Err(Miss::Waiting(_))));
     }
 
     /// Needs a real desktop: `cargo test -- --ignored --nocapture`.

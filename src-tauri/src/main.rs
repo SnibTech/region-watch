@@ -2,7 +2,10 @@
 
 mod access;
 mod compare;
+mod push;
 mod store;
+mod tailnet;
+mod web;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -35,6 +38,8 @@ struct Status {
     unseen: bool,
     last_change: Option<i64>,
     error: Option<String>,
+    /// True when `error` is no problem, only a window watch whose window is away.
+    waiting: bool,
 }
 
 struct Shared {
@@ -44,6 +49,18 @@ struct Shared {
     /// Watches whose baseline must be taken again (edited, or their region moved).
     resets: Mutex<HashSet<String>>,
     paused_all: AtomicBool,
+    /// Notifications in browsers on other devices.
+    push: push::Push,
+    /// The web page for other devices, while it is switched on and running.
+    web: Mutex<Option<web::Web>>,
+    remote: Mutex<Remote>,
+}
+
+/// How the page for other devices is doing: its address on the tailnet, or why it is not up.
+#[derive(Default, Clone)]
+struct Remote {
+    url: Option<String>,
+    error: Option<String>,
 }
 
 type App = Arc<Shared>;
@@ -66,6 +83,8 @@ struct Local {
     pending: Option<RgbaImage>,
     next_due: Option<Instant>,
     last_alert: Option<Instant>,
+    /// The id the watched window had at the last look.
+    window_id: Option<u32>,
 }
 
 fn engine(app: AppHandle, shared: App) {
@@ -106,10 +125,20 @@ fn engine(app: AppHandle, shared: App) {
                 continue;
             }
             st.next_due = Some(now + Duration::from_millis(w.interval_ms.max(250)));
-            let img = match compare::capture(Rect { x: w.x, y: w.y, w: w.w, h: w.h }) {
+            let captured = match &w.window {
+                Some(t) => compare::capture_window(&t.app, &t.title, t.area, &mut st.window_id),
+                None => compare::capture(Rect { x: w.x, y: w.y, w: w.w, h: w.h }).map_err(compare::Miss::Failed),
+            };
+            let img = match captured {
                 Ok(img) => img,
-                Err(e) => {
+                Err(compare::Miss::Failed(e)) => {
                     set_error(&app, &shared, &w.id, Some(e));
+                    continue;
+                }
+                // The window is away. Keep the baseline: if it comes back different, that is a change.
+                Err(compare::Miss::Waiting(why)) => {
+                    st.pending = None;
+                    set_status(&app, &shared, &w.id, Some(why), true);
                     continue;
                 }
             };
@@ -162,7 +191,13 @@ fn engine(app: AppHandle, shared: App) {
             }
             if notified {
                 st.last_alert = Some(now);
-                let _ = app.notification().builder().title(format!("{} changed", w.name)).body(format!("{percent:.1}% of the area is different.")).show();
+                let (title, body) = (format!("{} changed", w.name), format!("{percent:.1}% of the area is different."));
+                let _ = app.notification().builder().title(&title).body(&body).show();
+                if cfg.settings.remote {
+                    // The browsers on other devices too. Their push services can be slow: not on this thread.
+                    let (shared, url) = (shared.clone(), format!("./?watch={}&t={time}", w.id));
+                    std::thread::spawn(move || shared.push.send_all(&title, &body, &url));
+                }
             }
             {
                 let mut status = shared.status.lock().unwrap();
@@ -176,10 +211,15 @@ fn engine(app: AppHandle, shared: App) {
 }
 
 fn set_error(app: &AppHandle, shared: &Shared, id: &str, error: Option<String>) {
+    set_status(app, shared, id, error, false);
+}
+
+fn set_status(app: &AppHandle, shared: &Shared, id: &str, error: Option<String>, waiting: bool) {
     let mut status = shared.status.lock().unwrap();
     let s = status.entry(id.to_string()).or_default();
-    if s.error != error {
+    if s.error != error || s.waiting != waiting {
         s.error = error;
+        s.waiting = waiting;
         drop(status);
         let _ = app.emit("state", ());
     }
@@ -207,7 +247,7 @@ fn get_state(app: AppHandle, shared: State<App>) -> serde_json::Value {
         .iter()
         .map(|w| {
             let s = status.get(&w.id).cloned().unwrap_or_default();
-            json!({ "watch": w, "unseen": s.unseen, "lastChange": s.last_change, "error": s.error })
+            json!({ "watch": w, "unseen": s.unseen, "lastChange": s.last_change, "error": s.error, "waiting": s.waiting })
         })
         .collect();
     json!({
@@ -229,6 +269,20 @@ fn save_watch(app: AppHandle, shared: State<App>, mut watch: Watch) -> Result<St
     }
     if watch.w < 8 || watch.h < 8 {
         return Err("Pick a part of the screen first.".into());
+    }
+    if let Some(t) = &mut watch.window {
+        if t.app.is_empty() {
+            return Err("Pick a window first.".into());
+        }
+        if let Some(a) = &mut t.area {
+            if a.iter().any(|v| !v.is_finite()) {
+                return Err("Drag the box again.".into());
+            }
+            a[0] = a[0].clamp(0.0, 0.99);
+            a[1] = a[1].clamp(0.0, 0.99);
+            a[2] = a[2].clamp(0.01, 1.0 - a[0]);
+            a[3] = a[3].clamp(0.01, 1.0 - a[1]);
+        }
     }
     watch.interval_ms = watch.interval_ms.clamp(250, 3_600_000);
     watch.threshold = watch.threshold.clamp(0.1, 100.0);
@@ -300,10 +354,62 @@ fn picture(shared: State<App>, path: String) -> Result<String, String> {
     Ok(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
 }
 
-#[tauri::command]
+/// Switches the web page for other devices on or off: the page on this computer, and its
+/// place on the tailnet. Switching on fails with the reason when Tailscale is not ready.
+fn set_remote(shared: &App, on: bool) -> Result<(), String> {
+    if !on {
+        let was_up = shared.web.lock().unwrap().take().is_some();
+        if was_up {
+            if let tailnet::State::Ready(net) = tailnet::status() {
+                tailnet::unserve(&net, web::PORT);
+            }
+        }
+        *shared.remote.lock().unwrap() = Remote::default();
+        return Ok(());
+    }
+    let up = || -> Result<String, String> {
+        let net = match tailnet::status() {
+            tailnet::State::Ready(net) => net,
+            other => return Err(other.describe().1.to_string()),
+        };
+        {
+            let mut web = shared.web.lock().unwrap();
+            if web.is_none() {
+                *web = Some(web::Web::start(shared.clone(), net.login.clone())?);
+            }
+        }
+        tailnet::serve(&net, web::PORT)
+    };
+    let result = up();
+    if result.is_err() {
+        shared.web.lock().unwrap().take();
+    }
+    *shared.remote.lock().unwrap() = Remote { url: result.clone().ok(), error: result.clone().err() };
+    result.map(|_| ())
+}
+
+/// For the Settings page: whether Tailscale is there, and the page's address when it is up.
+#[tauri::command(async)]
+fn remote_status(shared: State<App>) -> serde_json::Value {
+    let (word, why) = tailnet::status().describe();
+    let remote = shared.remote.lock().unwrap().clone();
+    json!({ "tailscale": word, "why": why, "url": remote.url, "error": remote.error })
+}
+
+/// Sends a notification to every browser that turned them on. Says how many were told.
+#[tauri::command(async)]
+fn remote_test(shared: State<App>) -> usize {
+    shared.push.send_all("Region Watch", "This is a test. Notifications from this computer reach this device.", "./")
+}
+
+#[tauri::command(async)]
 fn save_settings(app: AppHandle, shared: State<App>, settings: Settings) -> Result<(), String> {
     let auto = app.autolaunch();
     if settings.autostart { auto.enable() } else { auto.disable() }.map_err(|e| e.to_string()).or_else(|e| if settings.autostart { Err(e) } else { Ok(()) })?;
+    let was_remote = shared.config.lock().unwrap().settings.remote;
+    if settings.remote != was_remote {
+        set_remote(shared.inner(), settings.remote)?;
+    }
     {
         let mut cfg = shared.config.lock().unwrap();
         let folder = cfg.settings.folder.clone();
@@ -356,6 +462,36 @@ fn request_screen_access(app: AppHandle) -> bool {
     }
     let _ = app.emit("state", ());
     allowed
+}
+
+// ---------- picking a window ----------
+
+/// The picture no wider than `max`, for showing in the window.
+fn shrink(img: &RgbaImage, max: u32) -> RgbaImage {
+    if img.width() <= max {
+        return img.clone();
+    }
+    let h = (img.height() as u64 * max as u64 / img.width() as u64).max(1) as u32;
+    image::imageops::thumbnail(img, max, h)
+}
+
+/// The open windows a watch can follow, front to back, each with a small picture.
+#[tauri::command(async)]
+fn list_windows(app: AppHandle) -> Result<Vec<serde_json::Value>, String> {
+    if !access::allowed() {
+        access::ask();
+        let _ = app.emit("state", ());
+        return Err(access::DENIED.into());
+    }
+    let open = compare::windows()?;
+    Ok(open.iter().map(|w| json!({ "id": w.id, "app": w.app, "title": w.title, "w": w.picture.width(), "h": w.picture.height(), "thumb": data_url(&shrink(&w.picture, 120)) })).collect())
+}
+
+/// A bigger picture of one window, to drag the watched box on, and its real size.
+#[tauri::command(async)]
+fn window_preview(id: u32) -> Result<serde_json::Value, String> {
+    let img = compare::window_picture(id)?;
+    Ok(json!({ "w": img.width(), "h": img.height(), "preview": data_url(&shrink(&img, 800)) }))
 }
 
 // ---------- picking a region ----------
@@ -496,9 +632,13 @@ fn main() {
             history,
             picture,
             save_settings,
+            remote_status,
+            remote_test,
             choose_folder,
             open_folder,
             request_screen_access,
+            list_windows,
+            window_preview,
             start_picker,
             picker_done,
             picker_cancel
@@ -511,7 +651,11 @@ fn main() {
                 None => (app.path().app_config_dir()?.join("config.json"), app.path().picture_dir().unwrap_or(app.path().app_data_dir()?).join("Region Watch")),
             };
             let config = store::load_config(&config_file, &default_folder.to_string_lossy());
+            let remote = config.settings.remote;
             let shared: App = Arc::new(Shared {
+                push: push::Push::new(config_file.parent().map(PathBuf::from).unwrap_or_default()),
+                web: Mutex::new(None),
+                remote: Mutex::new(Remote::default()),
                 config_file,
                 config: Mutex::new(config),
                 status: Mutex::new(HashMap::new()),
@@ -558,6 +702,14 @@ fn main() {
 
             if !std::env::args().any(|a| a == "--hidden") {
                 show_main(&handle);
+            }
+            if remote {
+                // Asking Tailscale takes a moment: not while the app is starting.
+                let (handle, shared) = (handle.clone(), shared.clone());
+                std::thread::spawn(move || {
+                    let _ = set_remote(&shared, true);
+                    let _ = handle.emit("state", ());
+                });
             }
             std::thread::spawn(move || engine(handle, shared));
             Ok(())

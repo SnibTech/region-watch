@@ -62,6 +62,7 @@ h2 { margin: 6px 0 0; font-size: 12px; font-weight: 600; color: var(--muted); te
 .watch .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .watch .meta { font: 11px var(--mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .watch .meta.bad { color: var(--red-text); font-family: inherit; white-space: normal; }
+.watch .meta.note { font-family: inherit; white-space: normal; }
 .icon { width: 40px; height: 40px; flex: none; border: 0; border-radius: 8px; background: none; color: var(--soft); display: flex; align-items: center; justify-content: center; }
 .icon:hover { background: var(--raised); color: var(--text); }
 .pill { padding: 3px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; white-space: nowrap; background: var(--raised); color: var(--soft); }
@@ -90,6 +91,18 @@ input[type=range] { width: 100%; height: 28px; margin: 0; accent-color: var(--am
 .region { display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 10px; border-radius: 8px; background: var(--panel); }
 .region .thumb { width: 84px; height: 52px; }
 .region .thumb img { object-fit: contain; }
+.clip { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hint { margin: 0; }
+.hint .link { padding: 0 4px; }
+
+/* the open windows, and the picture of one to drag a box on */
+.row.win { gap: 12px; padding: 8px; flex: none; }
+.win .thumb img { object-fit: contain; }
+.win .text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.win .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.win .meta { font: 11px var(--mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.crop { position: relative; align-self: center; flex: none; line-height: 0; border-radius: 6px; overflow: hidden; background: var(--well); cursor: crosshair; }
+.crop img { display: block; max-width: 100%; max-height: 170px; }
 
 .shots { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; flex: none; }
 .shot { display: flex; flex-direction: column; gap: 6px; min-width: 0; }

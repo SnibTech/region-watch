@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#14161A">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Region Watch">
+<title>Region Watch</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.png">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="stylesheet" href="remote.css">
+</head>
+<body>
+<header>
+  <h1>Region Watch</h1>
+  <button type="button" id="push" hidden></button>
+</header>
+<p id="note" class="note" hidden></p>
+<main>
+  <section>
+    <h2>Watches</h2>
+    <div id="watches" class="list"><p class="muted">Loading…</p></div>
+  </section>
+  <section>
+    <h2>Recent changes</h2>
+    <div id="recent" class="list"></div>
+  </section>
+</main>
+<script src="remote.js"></script>
+</body>
+</html>
