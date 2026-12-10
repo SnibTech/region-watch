@@ -226,6 +226,8 @@ struct Local {
     changed_since: Option<Instant>,
     /// The app's own window lay on the area at the last turn.
     under_own: bool,
+    /// The last change could not be saved: said in the watch's row until one is saved again.
+    unsaved: Option<String>,
 }
 
 /// What limits a watch's alerts. Kept apart from `Local`, which starts over whenever the
@@ -479,7 +481,7 @@ fn look(app: &AppHandle, shared: &App, cfg: &Config, folder: &std::path::Path, w
             return;
         }
     };
-    set_error(app, shared, &w.id, None);
+    set_error(app, shared, &w.id, st.unsaved.clone());
     let dir = folder.join(&w.id);
     let Some(base) = st.baseline.as_ref().filter(|b| b.dimensions() == img.dimensions()) else {
         let _ = std::fs::create_dir_all(&dir);
@@ -538,12 +540,16 @@ fn look(app: &AppHandle, shared: &App, cfg: &Config, folder: &std::path::Path, w
         skipped: verdict.err().map(|why| why.text().to_string()),
     };
     let _ = std::fs::create_dir_all(&dir);
-    let saved = base.save(dir.join(&event.before)).and_then(|_| img.save(dir.join(&event.after))).map_err(|e| e.to_string()).and_then(|_| store::append_event(&dir, &event));
+    let pictures = base.save(dir.join(&event.before)).and_then(|_| img.save(dir.join(&event.after))).map_err(|e| e.to_string());
+    let saved = pictures.clone().and_then(|_| store::append_event(&dir, &event));
     let _ = img.save(dir.join("thumb.png"));
     st.baseline = Some(img);
-    if let Err(e) = saved {
-        set_error(app, shared, &w.id, Some(format!("Could not save the change: {e}")));
-    }
+    // stays in the row until a later change is saved: the next look would take it away at once
+    st.unsaved = saved.err().map(|e| {
+        let uses = acts && w.trigger.actions.iter().any(trigger::uses_pictures);
+        format!("Could not save the last change: {e}{}", if pictures.is_err() && uses { " Actions that use its pictures were not run." } else { "" })
+    });
+    set_error(app, shared, &w.id, st.unsaved.clone());
     alert.recorded += 1;
     if alert.recorded >= SWEEP_AFTER {
         alert.recorded = 0;
@@ -555,7 +561,7 @@ fn look(app: &AppHandle, shared: &App, cfg: &Config, folder: &std::path::Path, w
     if acts {
         alert.fired.add(now);
         let fact = trigger::Fact { watch_id: w.id.clone(), watch_name: w.name.clone(), time, percent, w: event.w, h: event.h, before: dir.join(&event.before), after: dir.join(&event.after), test: false };
-        act(app, shared, w.trigger.actions.clone(), fact, dir.clone());
+        act(app, shared, w.trigger.actions.clone(), fact, dir.clone(), pictures.err());
     }
     if notified {
         let (title, body) = (format!("{} changed", w.name), format!("{percent:.1}% of the area is different."));
@@ -579,7 +585,7 @@ fn look(app: &AppHandle, shared: &App, cfg: &Config, folder: &std::path::Path, w
 
 /// Runs a watch's actions one after the other, away from the watching loop, and writes
 /// down how each went. While a batch is still running, the next one is only noted as skipped.
-fn act(app: &AppHandle, shared: &App, actions: Vec<trigger::Action>, fact: trigger::Fact, dir: PathBuf) {
+fn act(app: &AppHandle, shared: &App, actions: Vec<trigger::Action>, fact: trigger::Fact, dir: PathBuf, no_pictures: Option<String>) {
     let (app, shared) = (app.clone(), shared.clone());
     std::thread::spawn(move || {
         let free = shared.acting.held().insert(fact.watch_id.clone());
@@ -587,7 +593,10 @@ fn act(app: &AppHandle, shared: &App, actions: Vec<trigger::Action>, fact: trigg
         // would say "the last run was still going" for ever
         let _busy = free.then(|| Acting(shared.clone(), fact.watch_id.clone()));
         for action in &actions {
-            let done = if free {
+            let unsent = no_pictures.as_deref().and_then(|why| trigger::without_pictures(action, &fact, why));
+            let done = if let Some(unsent) = unsent {
+                unsent
+            } else if free {
                 trigger::run(action, &fact)
             } else {
                 trigger::Done { time: now_ms(), change: fact.time, word: action.word().into(), label: action.label(), ok: false, result: "Skipped: the last run was still going".into(), ms: 0, test: false }

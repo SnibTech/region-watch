@@ -969,6 +969,35 @@ fn names_any(run: &Run, values: &[&str]) -> bool {
     run.args.iter().any(|a| names(a)) || names(&run.folder) || run.env.iter().any(|e| names(&e.value))
 }
 
+/// Does the action hand the change's pictures on: a request that sends them along, a
+/// command that is given their files?
+pub fn uses_pictures(action: &Action) -> bool {
+    match action {
+        Action::Command(run) => names_a_picture(run),
+        Action::Web(request) => match &request.body {
+            Body::Standard => request.pictures,
+            Body::Multipart { before, after, .. } => !before.trim().is_empty() || !after.trim().is_empty(),
+            _ => false,
+        },
+    }
+}
+
+/// What is written down in place of running an action whose pictures are not there:
+/// sending or handing over files that do not exist, or the ones of an earlier change,
+/// would be wrong. An action that uses no picture runs all the same: the change is real.
+pub fn without_pictures(action: &Action, fact: &Fact, why: &str) -> Option<Done> {
+    uses_pictures(action).then(|| Done {
+        time: crate::store::now_ms(),
+        change: fact.time,
+        word: action.word().into(),
+        label: action.label(),
+        ok: false,
+        result: format!("Not run: the pictures of this change could not be saved ({why})"),
+        ms: 0,
+        test: fact.test,
+    })
+}
+
 /// Is the action a command that is handed the watch's picture folder? Then the folder has
 /// to be there, also for a test of a watch that was never saved.
 pub fn names_the_folder(action: &Action) -> bool {
@@ -1547,6 +1576,35 @@ mod tests {
         assert_eq!(std::fs::canonicalize(given["dir"].as_str().unwrap()).unwrap(), std::fs::canonicalize(&dir).unwrap());
         assert!(shown.sent.contains("\n5: name=x \"q\" 'a' ;") && shown.sent.contains("\nin "), "{}", shown.sent);
         assert!(shown.got.starts_with("Ended with code 0 · "), "{}", shown.got);
+    }
+
+    #[test]
+    fn an_action_that_uses_the_pictures_is_not_run_when_they_could_not_be_saved() {
+        let fact = fact();
+        let why = "No space left on device";
+        let pictures = [
+            Action::web("https://example.com/hook", true),
+            Action::Web(Request { url: "https://example.com/up".into(), body: Body::Multipart { fields: vec![], before: "old".into(), after: String::new() }, ..Request::default() }),
+            Action::Web(Request { url: "https://example.com/up".into(), body: Body::Multipart { fields: vec![], before: String::new(), after: "new".into() }, ..Request::default() }),
+            Action::command("python3", &["look.py", "{{after}}"]),
+            Action::Command(Run { program: "x".into(), env: vec![pair("OLD", "{{before}}", false)], ..Run::default() }),
+        ];
+        for action in &pictures {
+            assert!(uses_pictures(action), "{}", action.label());
+            let done = without_pictures(action, &fact, why).unwrap();
+            assert_eq!((done.ok, done.change, done.ms, done.result.as_str()), (false, fact.time, 0, "Not run: the pictures of this change could not be saved (No space left on device)"));
+            assert_eq!((done.word.as_str(), done.label), (action.word(), action.label()), "written down under the action's own name");
+        }
+        // the others say that it changed, which is true: they run
+        for action in [
+            Action::web("https://example.com/hook", false),
+            Action::Web(Request { url: "https://example.com/x".into(), body: Body::Json { text: "{\"p\": {{percent}}}".into() }, ..Request::default() }),
+            Action::Web(Request { url: "https://example.com/up".into(), body: Body::Multipart { fields: vec![pair("a", "b", false)], before: " ".into(), after: String::new() }, ..Request::default() }),
+            Action::command("notify-send", &["{{watch.name}}", "{{percent}}"]),
+            Action::command("claude", &["-p", "look"]),
+        ] {
+            assert!(!uses_pictures(&action) && without_pictures(&action, &fact, why).is_none(), "{}", action.label());
+        }
     }
 
     #[test]
