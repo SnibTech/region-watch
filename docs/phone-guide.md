@@ -27,7 +27,7 @@ About 10 minutes the first time.
 2. Pick **Part of the screen** and drag a box over what you want to keep an eye on, or pick **A window**.
 3. Leave the notification on and press **Save**. The watch now runs, also with the window closed.
 
-Keep **Settings → Desktop notifications** ticked: up to version 0.6.0 the phone is only told when the computer shows a notification too.
+The phone has its own switch on the page: from version 0.6.1 it is told even when **Settings → Desktop notifications** is off on the computer.
 
 ## 3. Switch on the phone page
 
@@ -62,7 +62,7 @@ In Settings on the computer, press **Test** beside the address. The phone should
 
 - Show your watches and how they are doing, and the recent changes with their pictures.
 - Turn its own notifications on and off.
-- Delete a single change.
+- Delete changes from the list: one by its bin, or several with **Select**.
 
 It cannot create, edit, pause or delete a watch, change a setting, or touch an action.
 

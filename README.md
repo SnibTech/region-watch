@@ -37,7 +37,7 @@
 | **macOS** | [`Region.Watch_…_aarch64.dmg`](https://github.com/SnibTech/region-watch/releases/latest) | Apple Silicon, macOS 12.3 or newer. Signed with a Developer ID and notarized by Apple. |
 | **Linux** | [`Region.Watch_…_amd64.deb`](https://github.com/SnibTech/region-watch/releases/latest) or [`…_amd64.AppImage`](https://github.com/SnibTech/region-watch/releases/latest) | 64-bit. Ubuntu 24.04 (GNOME, KDE Plasma) and Fedora 45 (GNOME). [Install commands](#install-on-linux). |
 
-Free, no account. After the first install the app updates itself: it tells you when a newer version is out and installs it only when you press **Update now**.
+Free, no account. After the first install the app updates itself: it tells you when a newer version is out and installs it only when you press **Update now**: nothing is downloaded before that, and the update then runs inside the app with a progress bar.
 
 ## Why
 
@@ -202,7 +202,7 @@ Exit codes: 0 done (for `wait`: a change), 2 `wait` timed out, 3 Region Watch is
 
 Tick **Settings → Show on my other devices over Tailscale**, scan the QR code that appears with your phone, and press **Turn on notifications** on the page. On an iPhone or iPad, add the page to the Home Screen first.
 
-The page shows your watches and recent changes with their before and after pictures, and it can delete a single change. It cannot create, edit, pause or delete a watch, change settings, or touch actions, and only devices signed in to Tailscale as you can open it. [How that is built](TECHNICAL.md#on-your-other-devices-over-tailscale).
+The page shows your watches and recent changes with their before and after pictures, and it can delete changes from that list, one or several at once. It cannot create, edit, pause or delete a watch, change settings, or touch actions, and only devices signed in to Tailscale as you can open it. [How that is built](TECHNICAL.md#on-your-other-devices-over-tailscale).
 
 New to Tailscale? [A short guide from nothing to a notification on your phone](docs/phone-guide.md).
 

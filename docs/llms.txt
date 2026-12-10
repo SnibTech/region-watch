@@ -8,7 +8,7 @@ What it does:
 - When it changes, the app can show a desktop notification, notify your phone, send a web request you build yourself (method, parameters, headers, JSON, form or text body; ready-made starts for Discord, Slack, Telegram, ntfy and Home Assistant), or run a command (one argument per row, started directly, never through a shell).
 - Conditions cut the noise: ignore faint changes, require a change to last, fire only on a colour, keep to working hours, and set a quiet time after an alert.
 - It keeps one picture from before and one from after each change, shown side by side in History. Changes can be deleted.
-- An optional page on your own Tailscale network shows watches and recent changes on your phone. That page can delete a single change and nothing else.
+- An optional page on your own Tailscale network shows watches and recent changes on your phone. That page can delete changes from its list (one or several at once) and nothing else.
 - An AI agent or a script on the same computer can use it once the user ticks "Let command line tools and agents on this computer use Region Watch" in Settings: an MCP server (`region-watch mcp`, tools status, list_watches, list_windows, create_watch, pause_watch, wait_for_change, get_change) and a command line with JSON answers (status, list, windows, add, pause, resume, history, wait). It can make, pause and read watches; it cannot edit or delete anything, touch actions or settings, or switch itself on.
 - No account, no cloud service. Pictures and settings stay on your computer. The app updates itself only when you press "Update now".
 
