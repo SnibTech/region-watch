@@ -93,6 +93,31 @@ pub trait Host: Send + Sync + 'static {
     /// Lets `step` change the watches, then saves and shows them in the window. `step` says
     /// which watch, if any, has to take its first picture again.
     fn change(&self, step: &mut dyn FnMut(&mut Config) -> Result<Option<String>, String>) -> Result<(), String>;
+    /// The channel is in trouble while its switch is on: say so in the window.
+    fn trouble(&self, why: String);
+}
+
+/// Tries `make` until it works or `stop` is set, with `pause` in between, and tells why it
+/// does not work once, after `patience` tries. So a channel that cannot go on is never
+/// silently dead: it keeps trying, and the window says what is wrong.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn until_made<T>(mut make: impl FnMut() -> Result<T, String>, stop: &AtomicBool, pause: Duration, patience: usize, tell: &mut dyn FnMut(String)) -> Option<T> {
+    let mut tries = 0;
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            return None;
+        }
+        match make() {
+            Ok(made) => return Some(made),
+            Err(why) => {
+                tries += 1;
+                if tries == patience {
+                    tell(why);
+                }
+                std::thread::sleep(pause);
+            }
+        }
+    }
 }
 
 /// One client on the channel.
@@ -354,12 +379,14 @@ fn enable(host: &dyn Host, cfg: &Config, folder: &Path, key: &str, on: bool) -> 
 }
 
 /// The request line a client sent, or what to tell it instead (nothing when it has gone).
-fn read_line(conn: &mut dyn Conn, limit: Duration) -> Result<Vec<u8>, Option<Value>> {
+fn read_line(conn: &mut dyn Conn, limit: Duration, stop: &AtomicBool) -> Result<Vec<u8>, Option<Value>> {
     let end = Instant::now() + limit;
     let mut line = Vec::new();
     loop {
         match conn.ready() {
             None => return Err(None),
+            // the channel was closed: this end of it goes too, so the name is free again
+            Some(0) if stop.load(Ordering::SeqCst) => return Err(None),
             Some(0) => {
                 if Instant::now() >= end {
                     return Err(Some(fail("bad_request", "No request came in time.")));
@@ -387,7 +414,7 @@ fn read_line(conn: &mut dyn Conn, limit: Duration) -> Result<Vec<u8>, Option<Val
 
 /// One connection from its request to its answer.
 pub fn serve(host: &dyn Host, state: &State, conn: &mut dyn Conn) {
-    let said = match read_line(conn, state.request) {
+    let said = match read_line(conn, state.request, &state.stop) {
         // an object and nothing else: a list would be read as a request too
         Ok(line) => match serde_json::from_slice::<Value>(&line).and_then(|v| if v.is_object() { serde_json::from_value::<Request>(v) } else { Err(serde::de::Error::custom("a request is a JSON object")) }) {
             Ok(request) => answer(host, state, request, conn),
@@ -412,9 +439,9 @@ impl Server {
     pub fn start(host: Arc<dyn Host>) -> Result<Server, String> {
         let state = Arc::new(State::default());
         let (for_loop, listener) = (state.clone(), os::listen().map_err(|e| format!("The command line could not be switched on: {e}"))?);
-        let accepting = listener.clone();
+        let (accepting, for_trouble) = (listener.clone(), host.clone());
         std::thread::spawn(move || {
-            os::accept(&accepting, &for_loop.stop, &mut |mut conn| {
+            os::accept(&accepting, &for_loop.stop, &mut |why| for_trouble.trouble(format!("The command line stopped answering: {why}")), &mut |mut conn| {
                 let Some(place) = take(&for_loop.open, MAX_OPEN) else { return };
                 // the place is given back when the thread ends
                 std::mem::forget(place);
@@ -553,7 +580,7 @@ mod os {
         }
     }
 
-    pub fn accept(listener: &Listener, stop: &AtomicBool, each: &mut dyn FnMut(Stream)) {
+    pub fn accept(listener: &Listener, stop: &AtomicBool, _trouble: &mut dyn FnMut(String), each: &mut dyn FnMut(Stream)) {
         for stream in listener.0.incoming() {
             if stop.load(Ordering::SeqCst) {
                 break;
@@ -608,8 +635,16 @@ mod os {
             self.0.read(buf)
         }
     }
+    /// The room the pipe keeps for what the app writes. An answer is written in one piece
+    /// and fits whole (the largest, 200 changes, is a fraction of this), so writing never
+    /// waits for a client that does not read; one that would not fit is not written at all.
+    pub const OUT_ROOM: usize = 1 << 20;
+
     impl Write for Stream {
         fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if buf.len() > OUT_ROOM {
+                return Err(std::io::Error::other("too long for the pipe"));
+            }
             self.0.write(buf)
         }
         fn flush(&mut self) -> std::io::Result<()> {
@@ -684,7 +719,7 @@ mod os {
                 PIPE_ACCESS_DUPLEX | if first { FILE_FLAG_FIRST_PIPE_INSTANCE } else { 0 },
                 PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
                 PIPE_UNLIMITED_INSTANCES,
-                65536,
+                OUT_ROOM as u32,
                 super::MAX_LINE as u32 * 2,
                 0,
                 &security,
@@ -706,19 +741,31 @@ mod os {
     }
 
     pub fn listen_at(name: String) -> Result<Listener, String> {
-        let first = end(&name, true)?;
+        // Switched off and on again in one go, the ends of the channel just closed (a wait
+        // about to notice, the accepting end) are there for a moment more, and the first
+        // end of the new one is refused while they are: tried again for a little while.
+        let began = std::time::Instant::now();
+        let first = loop {
+            match end(&name, true) {
+                Ok(first) => break first,
+                Err(why) if began.elapsed() >= std::time::Duration::from_millis(1500) => return Err(why),
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(25)),
+            }
+        };
         Ok(Listener(name, Arc::new(Mutex::new(Some(first)))))
     }
 
-    pub fn accept(listener: &Listener, stop: &AtomicBool, each: &mut dyn FnMut(Stream)) {
+    pub fn accept(listener: &Listener, stop: &AtomicBool, trouble: &mut dyn FnMut(String), each: &mut dyn FnMut(Stream)) {
         let Some(mut waiting) = listener.1.lock().ok().and_then(|mut first| first.take()) else { return };
         loop {
             let joined = unsafe { ConnectNamedPipe(waiting.as_raw_handle() as HANDLE, std::ptr::null_mut()) != 0 || GetLastError() == ERROR_PIPE_CONNECTED };
             if stop.load(Ordering::SeqCst) {
                 break;
             }
-            // the next end is there before this one is handed on, so the name is never free
-            let Ok(next) = end(&listener.0, false) else { break };
+            // The next end is there before this one is handed on, so the name is never free.
+            // Should it not be had, this end is kept (the name stays ours) and it is tried
+            // again until it is, with the reason told after a few seconds.
+            let Some(next) = super::until_made(|| end(&listener.0, false), stop, std::time::Duration::from_millis(500), 6, trouble) else { break };
             let client = std::mem::replace(&mut waiting, next);
             if joined {
                 each(Stream(client));
@@ -977,6 +1024,54 @@ mod tests {
             self.saves.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
+        fn trouble(&self, why: String) {
+            panic!("{why}");
+        }
+    }
+
+    #[test]
+    fn a_channel_that_cannot_go_on_keeps_trying_and_says_why_once() {
+        let stop = AtomicBool::new(false);
+        let (mut tries, mut told) = (0, Vec::new());
+        let made = until_made(
+            || {
+                tries += 1;
+                if tries < 9 { Err(format!("refused {tries}")) } else { Ok("made") }
+            },
+            &stop,
+            Duration::from_millis(1),
+            3,
+            &mut |why| told.push(why),
+        );
+        assert_eq!((made, tries, told), (Some("made"), 9, vec!["refused 3".to_string()]), "told once, after the third try, and it went on");
+        // closed meanwhile: it stops trying
+        let (mut tries, mut told) = (0, Vec::new());
+        let never = until_made(
+            || {
+                tries += 1;
+                if tries == 4 {
+                    stop.store(true, Ordering::SeqCst);
+                }
+                Err::<(), _>("refused".to_string())
+            },
+            &stop,
+            Duration::from_millis(1),
+            100,
+            &mut |why: String| told.push(why),
+        );
+        assert_eq!((never, tries, told.len()), (None, 4, 0));
+    }
+
+    #[test]
+    fn a_client_that_says_nothing_is_let_go_at_once_when_the_channel_closes() {
+        let (host, dir) = host("closing");
+        let state = State { request: Duration::from_secs(30), ..State::default() };
+        state.stop.store(true, Ordering::SeqCst);
+        let began = Instant::now();
+        let mut silent = Pipe::default();
+        serve(host.as_ref(), &state, &mut silent);
+        assert!(began.elapsed() < Duration::from_secs(2) && silent.got.is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A folder for one test and a host with one watch that has an action, "Door".
@@ -1439,7 +1534,7 @@ mod tests {
         let state = Arc::new(quick());
         let (for_loop, accepting, serving) = (state.clone(), listener.clone(), host.clone());
         let server = std::thread::spawn(move || {
-            os::accept(&accepting, &for_loop.stop, &mut |mut conn| {
+            os::accept(&accepting, &for_loop.stop, &mut |why| panic!("{why}"), &mut |mut conn| {
                 assert_eq!(os::peer(&conn.0), Some(unsafe { libc::geteuid() }), "the caller is this user");
                 serve(serving.as_ref(), &for_loop, &mut conn)
             })
@@ -1501,7 +1596,7 @@ mod tests {
 
         let state = Arc::new(quick());
         let (for_loop, accepting, serving) = (state.clone(), listener.clone(), host.clone());
-        let server = std::thread::spawn(move || os::accept(&accepting, &for_loop.stop, &mut |mut conn| serve(serving.as_ref(), &for_loop, &mut conn)));
+        let server = std::thread::spawn(move || os::accept(&accepting, &for_loop.stop, &mut |why| panic!("{why}"), &mut |mut conn| serve(serving.as_ref(), &for_loop, &mut conn)));
         let ask = |line: &str| {
             let mut conn = os::connect_to(&name).unwrap();
             conn.write_all(format!("{line}\n").as_bytes()).unwrap();
@@ -1515,9 +1610,31 @@ mod tests {
         let _silent = os::connect_to(&name).unwrap();
         assert_eq!(ask(r#"{"cmd":"list"}"#)["ok"], true);
 
+        // the largest answer there is, to a client that never reads it: the app does not wait
+        for n in 1..=250 {
+            record(&dir, &event(n * 1000)).unwrap();
+        }
+        let mut deaf = os::connect_to(&name).unwrap();
+        deaf.write_all(b"{\"cmd\":\"history\",\"watch\":\"w1\",\"limit\":200}\n").unwrap();
+        // (answered on the accepting thread here: the next client is served only once that is done)
+        assert_eq!(ask(r#"{"cmd":"status"}"#)["ok"], true, "the answer was written though nobody reads it");
+        let mut whole = String::new();
+        let _ = deaf.0.read_to_string(&mut whole);
+        let answer: Value = serde_json::from_str(whole.trim()).unwrap();
+        assert_eq!(answer["changes"].as_array().unwrap().len(), MAX_HISTORY);
+        assert!(whole.len() > 65536 && whole.len() < os::OUT_ROOM / 4, "{} bytes: more than the old room, far less than the new", whole.len());
+
+        // switched off and on again in one go, with a client still connected and a wait open
+        let _still = os::connect_to(&name).unwrap();
+        let mut waiting = os::connect_to(&name).unwrap();
+        waiting.write_all(b"{\"cmd\":\"wait\",\"watch\":\"w1\"}\n").unwrap();
+        std::thread::sleep(Duration::from_millis(100));
         state.stop.store(true, Ordering::SeqCst);
         os::close(&listener);
+        drop(listener);
+        let again = os::listen_at(name.clone()).expect("the name is free again within the time it is tried for");
         server.join().unwrap();
+        drop(again);
         drop(_silent);
         std::fs::remove_dir_all(dir).unwrap();
     }

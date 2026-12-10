@@ -119,6 +119,10 @@ impl cli::Host for ForCli {
         let _ = self.0.emit("state", ());
         Ok(())
     }
+    fn trouble(&self, why: String) {
+        *self.1.notice.held() = Some(why);
+        let _ = self.0.emit("state", ());
+    }
 }
 
 /// Opens or closes the command line's channel. Asked for again when it is already so, nothing happens.
