@@ -84,6 +84,35 @@ pub enum Miss {
     Failed(String),
 }
 
+/// macOS lists parts of the desktop itself as windows: widgets, the Dock, the menu bar,
+/// and the system's own permission questions.
+const DESKTOP: [&str; 10] = ["Notification Center", "Control Center", "Dock", "Window Server", "WindowManager", "SystemUIServer", "Spotlight", "loginwindow", "CoreServicesUIAgent", "universalAccessAuthWarn"];
+
+/// macOS: whether the frontmost ordinary window that shows on the desktop now is this app's.
+/// True as soon as its window is on the screen in front, which on coming back to its
+/// desktop (Space) is a moment before the window is told it has the keyboard.
+#[cfg(target_os = "macos")]
+pub fn own_in_front() -> bool {
+    let own = std::process::id();
+    let Ok(all) = xcap::Window::all() else { return false };
+    // front to back, and only what is on the desktop that shows
+    for w in all.iter().take(16) {
+        if w.width().unwrap_or(0) < 64 || w.height().unwrap_or(0) < 64 {
+            continue;
+        }
+        let Ok(pid) = w.pid() else { continue };
+        if pid == own {
+            return true;
+        }
+        let Ok(app) = w.app_name() else { continue };
+        if DESKTOP.contains(&app.as_str()) || w.title().map(|t| t.trim().is_empty()).unwrap_or(true) {
+            continue;
+        }
+        return false;
+    }
+    false
+}
+
 /// The open windows of other apps that can be watched, front to back, each with its picture.
 /// Minimized windows are left out: there is nothing to see of them.
 pub fn windows() -> Result<Vec<WindowInfo>, String> {
@@ -103,7 +132,6 @@ pub fn windows() -> Result<Vec<WindowInfo>, String> {
             let app = w.app_name().ok()?;
             // macOS lists parts of the desktop itself as windows: widgets, the Dock, the menu bar,
             // and the system's own permission questions.
-            const DESKTOP: [&str; 10] = ["Notification Center", "Control Center", "Dock", "Window Server", "WindowManager", "SystemUIServer", "Spotlight", "loginwindow", "CoreServicesUIAgent", "universalAccessAuthWarn"];
             if cfg!(target_os = "macos") && DESKTOP.contains(&app.as_str()) {
                 return None;
             }

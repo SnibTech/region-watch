@@ -204,7 +204,11 @@ fn own_window(app: &AppHandle) -> Option<Rect> {
     if !w.is_visible().unwrap_or(false) || w.is_minimized().unwrap_or(false) {
         return None;
     }
-    if !cfg!(windows) && !w.is_focused().unwrap_or(false) {
+    #[cfg(target_os = "macos")]
+    let in_front = w.is_focused().unwrap_or(false) || compare::own_in_front();
+    #[cfg(not(target_os = "macos"))]
+    let in_front = cfg!(windows) || w.is_focused().unwrap_or(false);
+    if !in_front {
         return None;
     }
     #[cfg(windows)]
