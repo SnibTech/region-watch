@@ -665,7 +665,7 @@ fn main() {
             app.manage(shared.clone());
 
             let open = MenuItemBuilder::with_id("open", "Open Region Watch").build(app)?;
-            let pause = CheckMenuItemBuilder::with_id("pause", "Pause all watches").build(app)?;
+            let pause = CheckMenuItemBuilder::with_id("pause", "Pause all watches").checked(false).build(app)?;
             let quit = MenuItemBuilder::with_id("quit", "Quit").build(app)?;
             let menu = MenuBuilder::new(app).item(&open).item(&pause).separator().item(&quit).build()?;
             app.manage(PauseItem(pause.clone()));
@@ -683,8 +683,10 @@ fn main() {
                 .on_menu_event(move |app, event| match event.id().as_ref() {
                     "open" => show_main(app),
                     "pause" => {
-                        let paused = pause.is_checked().unwrap_or(false);
-                        for_menu.paused_all.store(paused, Ordering::Relaxed);
+                        // The app keeps the truth and tells the menu, not the other way round:
+                        // on macOS the menu's own tick was seen out of step with the watching.
+                        let paused = !for_menu.paused_all.fetch_xor(true, Ordering::Relaxed);
+                        let _ = pause.set_checked(paused);
                         let _ = app.emit("state", ());
                     }
                     "quit" => app.exit(0),

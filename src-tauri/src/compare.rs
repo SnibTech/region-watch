@@ -95,7 +95,14 @@ pub fn windows() -> Result<Vec<WindowInfo>, String> {
             if title.trim().is_empty() || w.width().ok()? < 64 || w.height().ok()? < 64 {
                 return None;
             }
-            Some(WindowInfo { id: w.id().ok()?, app: w.app_name().ok()?, title, picture: w.capture_image().ok()? })
+            let app = w.app_name().ok()?;
+            // macOS lists parts of the desktop itself as windows: widgets, the Dock, the menu bar,
+            // and the system's own permission questions.
+            const DESKTOP: [&str; 10] = ["Notification Center", "Control Center", "Dock", "Window Server", "WindowManager", "SystemUIServer", "Spotlight", "loginwindow", "CoreServicesUIAgent", "universalAccessAuthWarn"];
+            if cfg!(target_os = "macos") && DESKTOP.contains(&app.as_str()) {
+                return None;
+            }
+            Some(WindowInfo { id: w.id().ok()?, app, title, picture: w.capture_image().ok()? })
         })
         .collect())
 }
