@@ -125,8 +125,7 @@ impl Push {
         }
         let Ok(pair) = self.key_pair() else { return 0 };
         let message = serde_json::json!({ "title": title, "body": body, "url": url }).to_string();
-        let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).build();
-        let agent: ureq::Agent = ureq::Agent::config_builder().tls_config(tls).timeout_global(Some(Duration::from_secs(15))).build().into();
+        let agent = crate::net::agent(Duration::from_secs(15), true);
         let mut told = 0;
         for sub in list {
             let Some(request) = sub.builder().and_then(|b| b.with_vapid(&pair, CONTACT).build(message.clone()).ok()) else { continue };

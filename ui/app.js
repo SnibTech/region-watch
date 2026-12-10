@@ -315,7 +315,7 @@ $('#edit').addEventListener('click', async (e) => {
     draft.h = draft.full.h;
     renderEdit();
   }
-  if (b.dataset.do === 'trigger') show('trigger');
+  if (b.dataset.do === 'trigger') { tested = {}; show('trigger'); } // results belong to one visit of the screen
   if (b.dataset.do === 'cancel') show('watches');
   if (b.dataset.do === 'save') {
     const { preview, full, ...watch } = draft;
@@ -552,6 +552,7 @@ function renderSettings() {
       <p class="small muted hint" id="remote-note">Looking for Tailscale…</p>
       <div class="folder" id="remote-url" hidden><span class="path"><bdi></bdi></span>
         <button type="button" class="btn small" data-do="copy">Copy</button><button type="button" class="btn small" data-do="test">Test</button></div>
+      <div class="qr" id="remote-qr" hidden><img alt="The address as a QR code" width="132" height="132"><p class="small muted hint">On your phone: be signed in to Tailscale, point the camera here, then press <b>Turn on notifications</b> at the top of the page. On an iPhone or iPad first add the page to the Home Screen (Share, then Add to Home Screen) and open it from there.</p></div>
       <label class="check"><input type="checkbox" data-key="updates"${s.updates ? ' checked' : ''}> Look for updates</label>
     </div>
     <div class="field"><label for="s-keep">Keep changes for</label><select id="s-keep" data-key="keepDays">${options(KEEP, s.keepDays)}</select></div>
@@ -575,11 +576,14 @@ function showRemote(info) {
   box.disabled = !ready && !box.checked;
   $('#remote-note').textContent = !ready ? info.why
     : info.error ? info.error
-    : box.checked && info.url ? 'Open this address on a phone or another computer that is signed in to Tailscale as you, and turn on notifications there. Nobody else can open it.'
+    : box.checked && info.url ? 'The page is on. Open this address on a phone or another computer that is signed in to Tailscale as you. Nobody else can open it.'
     : box.checked ? 'Starting…'
-    : 'Shows the watches and changes in a browser on your own devices, with notifications. Never on the open internet.';
-  $('#remote-url').hidden = !(box.checked && info.url);
+    : 'The page is off. Tick this to see the watches and changes in a browser on your own devices, with notifications there. Never on the open internet.';
+  const on = box.checked && !!info.url;
+  $('#remote-url').hidden = !on;
   $('#remote-url bdi').textContent = info.url || '';
+  $('#remote-qr').hidden = true;
+  if (on) invoke('remote_qr').then((qr) => { if (qr && $('#remote-qr')) { $('#remote-qr img').src = qr; $('#remote-qr').hidden = false; } }).catch(() => {});
 }
 
 $('#settings').addEventListener('change', async (e) => {

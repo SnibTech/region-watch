@@ -60,26 +60,39 @@ $('#recent').addEventListener('click', (e) => {
 
 const post = (what, body) => fetch('api/' + what, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Region-Watch': '1' }, body: JSON.stringify(body) });
 
-async function setUpPush() {
-  const btn = $('#push');
-  const hint = document.createElement('p');
-  hint.className = 'note';
+// What this browser can do about notifications, in words. Kept apart from the note about
+// reaching the computer, which comes and goes with every look.
+function pushNote(text) {
+  $('#push-note').textContent = text;
+  $('#push-note').hidden = !text;
+}
+
+// Why there is no button, when there is none: always one sentence, never nothing.
+function whyNoPush() {
   const iphone = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   const installed = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
-  if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
-    if (iphone && !installed) {
-      hint.textContent = 'For notifications on iPhone or iPad: tap Share, then "Add to Home Screen", and open Region Watch from there.';
-      $('header').after(hint);
-    }
-    return;
-  }
+  if (!window.isSecureContext) return 'Notifications need the https address of this page, the one Region Watch shows in its Settings.';
+  if ('serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window) return '';
+  if (iphone && !installed) return 'For notifications on iPhone or iPad: tap Share, then "Add to Home Screen", and open Region Watch from the Home Screen. The button to turn them on is there.';
+  if (iphone) return 'Notifications need iOS or iPadOS 16.4 or newer.';
+  return 'This browser cannot show notifications from a web page. Chrome, Edge, Firefox and Safari can; a private window cannot.';
+}
+
+async function setUpPush() {
+  const btn = $('#push');
+  const why = whyNoPush();
+  if (why) { pushNote(why); return; }
   const reg = await navigator.serviceWorker.register('sw.js');
   const label = (on) => { btn.textContent = on ? 'Notifications on' : 'Turn on notifications'; btn.setAttribute('aria-pressed', on); btn.hidden = false; };
+  // the button first: whatever goes wrong after this, there is something to press
+  label(false);
   let sub = await reg.pushManager.getSubscription();
   if (sub) post('subscribe', sub.toJSON()).catch(() => {}); // keep the computer's list in step
   label(!!sub);
+  if (!sub && Notification.permission === 'denied') pushNote('Notifications are blocked for this page. Allow them in the browser\'s settings for this site, then press the button.');
   btn.addEventListener('click', async () => {
     btn.disabled = true;
+    pushNote('');
     try {
       sub = await reg.pushManager.getSubscription();
       if (sub) {
@@ -87,16 +100,17 @@ async function setUpPush() {
         await sub.unsubscribe();
         label(false);
       } else {
-        if (await Notification.requestPermission() !== 'granted') { note('Notifications are blocked for this page in the browser\'s settings.'); return; }
+        if (await Notification.requestPermission() !== 'granted') { pushNote('Notifications are blocked for this page. Allow them in the browser\'s settings for this site, then press the button again.'); return; }
         const key = (await (await fetch('api/push-key')).text()).trim();
         const raw = atob(key.replace(/-/g, '+').replace(/_/g, '/'));
         sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: Uint8Array.from(raw, (c) => c.charCodeAt(0)) });
         const r = await post('subscribe', sub.toJSON());
         if (!r.ok) { await sub.unsubscribe(); throw new Error('The computer did not accept this browser (' + r.status + ').'); }
         label(true);
+        pushNote('Notifications are on for this browser. "Test" in Region Watch\'s Settings on the computer sends one now.');
       }
     } catch (e) {
-      note('Could not change notifications: ' + e.message);
+      pushNote('Could not change notifications: ' + e.message);
     } finally {
       btn.disabled = false;
     }
@@ -106,4 +120,4 @@ async function setUpPush() {
 refresh(true);
 setInterval(() => { if (!document.hidden) refresh(false); }, 5000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(false); });
-setUpPush().catch(() => {});
+setUpPush().catch((e) => pushNote('Notifications could not be set up in this browser: ' + e.message));

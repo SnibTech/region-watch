@@ -2,6 +2,7 @@
 
 mod access;
 mod compare;
+mod net;
 mod proc;
 mod push;
 mod store;
@@ -529,6 +530,14 @@ fn remote_status(shared: State<App>) -> serde_json::Value {
     json!({ "tailscale": word, "why": why, "url": remote.url, "error": remote.error })
 }
 
+/// The page's address as a QR code to point a phone's camera at: an SVG picture as a data URL.
+#[tauri::command]
+fn remote_qr(shared: State<App>) -> Option<String> {
+    let url = shared.remote.held().url.clone()?;
+    let svg = qrcode::QrCode::new(url.as_bytes()).ok()?.render::<qrcode::render::svg::Color>().min_dimensions(180, 180).quiet_zone(true).build();
+    Some(format!("data:image/svg+xml;base64,{}", base64::engine::general_purpose::STANDARD.encode(svg)))
+}
+
 /// Sends a notification to every browser that turned them on. Says how many were told.
 #[tauri::command(async)]
 fn remote_test(shared: State<App>) -> usize {
@@ -786,6 +795,7 @@ fn main() {
             save_settings,
             remote_status,
             remote_test,
+            remote_qr,
             check_update,
             install_update,
             choose_folder,

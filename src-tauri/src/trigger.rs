@@ -369,8 +369,7 @@ fn multipart(fact: &Fact) -> (Vec<u8>, String) {
 
 /// POSTs to the address. A refusal that will not change (4xx) is not tried again.
 fn call(url: &str, pictures: bool, fact: &Fact, retries: &[Duration]) -> Result<String, String> {
-    let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).build();
-    let agent: ureq::Agent = ureq::Agent::config_builder().tls_config(tls).timeout_global(Some(WEB_TIMEOUT)).http_status_as_error(false).max_redirects(3).build().into();
+    let agent = crate::net::agent(WEB_TIMEOUT, false);
     let (body, kind) = if pictures { multipart(fact) } else { (payload(fact).to_string().into_bytes(), "application/json".to_string()) };
     let mut tries = 0;
     loop {

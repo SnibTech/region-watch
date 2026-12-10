@@ -150,3 +150,7 @@ html:has(body.picker) { background: transparent; }
 @media (prefers-reduced-motion: no-preference) {
   .btn, .row, .tabs button, .icon { transition: background-color 0.12s, border-color 0.12s, color 0.12s; }
 }
+
+.qr { display: flex; gap: 12px; align-items: center; }
+.qr img { flex: none; border-radius: 6px; background: #fff; }
+.qr[hidden] { display: none; }
