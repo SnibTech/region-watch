@@ -178,6 +178,8 @@ $('#watches').addEventListener('click', (e) => {
   if (b.dataset.do === 'edit') {
     draft = { ...structuredClone(state.watches.find((i) => i.watch.id === id).watch), preview: null };
     draft.trigger = { ...noTrigger(), ...draft.trigger };
+    draft.trigger.actions = draft.trigger.actions.map(whole);
+    started = {};
     show('edit');
   }
   if (b.dataset.do === 'history') openHistory(id, b.dataset.time ? Number(b.dataset.time) : null);
@@ -374,32 +376,109 @@ let tested = {}; // what each action's Test button said, by its place in the lis
 
 function triggerSummary(d) {
   const t = d.trigger || noTrigger();
-  const does = [...(d.notify ? ['Notification'] : []), ...t.actions.map((a) => (a.kind === 'web' ? 'Web address' : 'Command'))];
+  const does = [...(d.notify ? ['Notification'] : []), ...t.actions.map((a) => (a.kind === 'web' ? 'Web request' : 'Command'))];
   const when = [t.holdS ? 'has to last' : '', t.colour ? 'colour' : '', t.hours ? 'hours' : ''].filter(Boolean);
   return (does.join(', ') || 'Only recorded') + (when.length ? ' · ' + when.join(', ') : '');
+}
+
+// What the screen offers: the values a text can hold, and what to start from.
+let help = { values: [], files: [], requests: [], commands: [] };
+invoke('action_help').then((h) => { help = h; if (view === 'trigger') renderTrigger(); }).catch(() => {});
+// The note of what an action was started from, by its place in the list.
+let started = {};
+const SECRET_NAME = /authorization|key|token|secret|password|cookie/i;
+const BODIES = [['standard', 'The change as JSON (as before)'], ['none', 'No body'], ['json', 'JSON'], ['form', 'Form'], ['multipart', 'Form with the pictures'], ['text', 'Text']];
+const newWeb = () => ({ kind: 'web', url: '', pictures: false, method: 'POST', params: [], headers: [], body: { kind: 'standard' } });
+const newCommand = () => ({ kind: 'command', program: '', args: [], folder: '', env: [], limitS: 60 });
+// An action from an older version of the app, filled up to today's shape.
+const whole = (a) => (a.kind === 'web' ? { ...newWeb(), ...a } : { ...newCommand(), ...a });
+
+// Rows of name and value. `secret`: with the tick that hides the value.
+function pairs(list, rows, what, secret) {
+  const lines = rows.map((r, n) => `<div class="kv" data-row="${n}">
+      <input type="text" data-n aria-label="Name of the ${what}" placeholder="Name" spellcheck="false" autocomplete="off" value="${esc(r.name)}">
+      <input type="${secret && r.secret ? 'password' : 'text'}" data-v data-fill aria-label="Value of the ${what}" placeholder="Value" spellcheck="false" autocomplete="off" value="${esc(r.value)}">
+      ${secret ? `<label class="hide" title="Shown as dots here, and never in History or the log"><input type="checkbox" data-s${r.secret ? ' checked' : ''}> Secret</label>` : ''}
+      <button type="button" class="link" data-do="row-drop" data-list="${list}" data-n="${n}" aria-label="Remove this ${what}">×</button></div>`).join('');
+  return `<div class="rows" data-rows="${list}">${lines}<button type="button" class="link add" data-do="row-add" data-list="${list}"${rows.length >= 20 ? ' disabled' : ''}>+ ${what[0].toUpperCase() + what.slice(1)}</button></div>`;
+}
+
+function startFrom(list, i) {
+  return `<select data-do-change="start" data-i="${i}" aria-label="Start from"><option value="">Start from…</option>${list.map((p, n) => `<option value="${n}">${esc(p.name)}</option>`).join('')}</select>`;
+}
+
+function insertValue(names) {
+  return `<select data-do-change="insert" aria-label="Insert a value"><option value="">Insert a value…</option>${names.map((n) => `<option value="${n}">${VALUE_SAYS[n] || n}</option>`).join('')}</select>`;
+}
+const VALUE_SAYS = {
+  'watch.name': 'The watch\'s name',
+  'watch.id': 'The watch\'s id',
+  time: 'The time (2026-01-31T14:05:09Z)',
+  timeMs: 'The time in milliseconds',
+  'time.local': 'The time here (2026-01-31 15:05:09)',
+  percent: 'How much changed, in percent',
+  'picture.width': 'The picture\'s width',
+  'picture.height': 'The picture\'s height',
+  test: 'Is it a test? (true or false)',
+  before: 'The before picture\'s file',
+  after: 'The after picture\'s file',
+};
+
+function foot(i, sent, got) {
+  const said = tested[i];
+  const pane = (title, text) => (text ? `<div class="field"><span>${title}</span><pre class="shown">${esc(text)}</pre></div>` : '');
+  return `<div class="line"><button type="button" class="btn small" data-do="test" data-i="${i}">Test</button><button type="button" class="link push" data-do="remove" data-i="${i}">Remove</button></div>
+    <p class="result${said ? (said.ok ? ' ok' : ' bad') : ''}" data-result="${i}">${said ? esc(said.result) : ''}</p>
+    <div data-shown="${i}">${said ? pane(sent, said.sent) + pane(got, said.got) : ''}</div>`;
+}
+
+function requestCard(a, i) {
+  const b = a.body;
+  const bare = a.method === 'GET' || a.method === 'DELETE';
+  let body = '';
+  if (b.kind === 'standard') body = `<label class="check"><input type="checkbox" data-f="pictures"${a.pictures ? ' checked' : ''}> Send the before and after pictures along</label>`;
+  if (b.kind === 'json') body = `<textarea data-f="text" data-fill rows="6" spellcheck="false" aria-label="The JSON body">${esc(b.text)}</textarea><p class="small muted hint">A value inside quotes is escaped for you.</p>`;
+  if (b.kind === 'form') body = pairs('fields', b.fields, 'field', false);
+  if (b.kind === 'multipart') body = `${pairs('fields', b.fields, 'field', false)}
+      <div class="kv two"><div class="field"><label>Field name of the before picture</label><input type="text" data-f="before" spellcheck="false" placeholder="Leave empty to send none" value="${esc(b.before)}"></div>
+      <div class="field"><label>Field name of the after picture</label><input type="text" data-f="after" spellcheck="false" placeholder="Leave empty to send none" value="${esc(b.after)}"></div></div>`;
+  if (b.kind === 'text') body = `<input type="text" data-f="contentType" spellcheck="false" aria-label="Content type" placeholder="text/plain; charset=utf-8" value="${esc(b.contentType)}"><textarea data-f="text" data-fill rows="4" spellcheck="false" aria-label="The text">${esc(b.text)}</textarea>`;
+  return `<div class="card" data-action="${i}"><div class="line"><span class="title">Send a web request</span><span class="push"></span>${startFrom(help.requests, i)}</div>
+    ${started[i] ? `<p class="small muted hint">${esc(started[i])}</p>` : ''}
+    <h3>Request</h3>
+    <div class="field"><label>Method and address</label>
+      <div class="line"><select data-f="method" class="narrow" aria-label="Method">${options(['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].map((m) => [m, m]), a.method)}</select>
+      <input type="password" data-f="url" data-fill aria-label="Address" placeholder="https://…" autocomplete="off" spellcheck="false" value="${esc(a.url)}"><button type="button" class="link" data-do="reveal" data-i="${i}">Show</button></div></div>
+    <div class="field"><span>Parameters</span>${pairs('params', a.params, 'parameter', false)}</div>
+    <div class="field"><span>Headers</span>${pairs('headers', a.headers, 'header', true)}</div>
+    <div class="field"><label>Body</label><select data-f="body">${options(bare ? BODIES.slice(1, 2) : BODIES, b.kind)}</select>${body}</div>
+    <div class="line">${insertValue(help.values)}</div>
+    <p class="small muted hint">Values from the change are written safely for where they land: escaped in JSON, encoded in the address, one line in a header. The address and secret headers never appear in History or on the phone page.</p>
+    ${foot(i, 'What was sent', 'What came back')}</div>`;
+}
+
+function commandCard(a, i) {
+  const args = a.args.map((arg, n) => `<div class="kv one" data-row="${n}"><input type="text" data-v data-fill aria-label="Argument ${n + 1}" spellcheck="false" autocomplete="off" value="${esc(arg)}">
+      <button type="button" class="link" data-do="row-drop" data-list="args" data-n="${n}" aria-label="Remove this argument">×</button></div>`).join('');
+  return `<div class="card" data-action="${i}"><div class="line"><span class="title">Run a command</span><span class="push"></span>${startFrom(help.commands, i)}</div>
+    ${started[i] ? `<p class="small muted hint">${esc(started[i])}</p>` : ''}
+    <p class="warn">This command runs with your rights on this computer, every time this watch fires.</p>
+    <h3>Command</h3>
+    <div class="field"><label>Command</label><div class="line"><input type="text" data-f="program" spellcheck="false" placeholder="${state.platform === 'windows' ? 'C:\\Tools\\notify.exe' : '/usr/local/bin/notify'}" value="${esc(a.program)}"><button type="button" class="btn small" data-do="browse" data-i="${i}">Browse…</button></div></div>
+    <div class="field"><span>Arguments, one in each row</span><div class="rows" data-rows="args">${args}<button type="button" class="link add" data-do="row-add" data-list="args"${a.args.length >= 20 ? ' disabled' : ''}>+ Argument</button></div></div>
+    <div class="field"><label>Folder to run it in (optional)</label><div class="line"><input type="text" data-f="folder" data-fill spellcheck="false" value="${esc(a.folder)}"><button type="button" class="btn small" data-do="browse-folder" data-i="${i}">Browse…</button></div></div>
+    <div class="field"><span>Environment</span>${pairs('env', a.env, 'environment value', false)}</div>
+    <div class="field"><label>Stop it after</label><div class="line"><input type="number" data-f="limitS" class="narrow" min="1" max="600" step="1" value="${Number(a.limitS) || 60}"><span class="muted">seconds</span></div></div>
+    <div class="line">${insertValue([...help.values, ...help.files])}</div>
+    <p class="small muted hint">No shell reads any of this. A row is one argument, whatever it holds, and a value from the change stays inside its row: it never adds arguments. The command itself takes no values. The change is also in the environment as REGION_WATCH_NAME, _ID, _TIME, _PERCENT, _BEFORE, _AFTER and _TEST.</p>
+    ${foot(i, 'What ran', 'What it printed')}</div>`;
 }
 
 function renderTrigger() {
   const t = draft.trigger;
   const c = t.colour;
   const h = t.hours;
-  const cards = t.actions.map((a, i) => {
-    const said = tested[i];
-    const foot = `<div class="line"><button type="button" class="btn small" data-do="test" data-i="${i}">Test</button><button type="button" class="link push" data-do="remove" data-i="${i}">Remove</button></div>
-      <p class="result${said ? (said.ok ? ' ok' : ' bad') : ''}" data-result="${i}">${said ? esc(said.result) : ''}</p>`;
-    if (a.kind === 'web') {
-      return `<div class="card" data-action="${i}"><span class="title">Call a web address</span>
-        <div class="line"><input type="password" data-f="url" aria-label="Web address" placeholder="https://…" autocomplete="off" spellcheck="false" value="${esc(a.url)}"><button type="button" class="link" data-do="reveal" data-i="${i}">Show</button></div>
-        <label class="check"><input type="checkbox" data-f="pictures"${a.pictures ? ' checked' : ''}> Send the before and after pictures along</label>
-        ${foot}</div>`;
-    }
-    return `<div class="card" data-action="${i}"><span class="title">Run a program</span>
-      <p class="warn">This program runs with your rights on this computer, every time this watch fires.</p>
-      <div class="field"><label>Program</label><input type="text" data-f="program" spellcheck="false" placeholder="${state.platform === 'windows' ? 'C:\\Tools\\notify.exe' : '/usr/local/bin/notify'}" value="${esc(a.program)}"></div>
-      <div class="field"><label>Arguments, one per line, passed on exactly as typed. No shell reads them. A line with only "" is an empty argument.</label><textarea data-f="args" rows="3" spellcheck="false">${esc(a.args.map((l) => l || '""').join('\n'))}</textarea></div>
-      <p class="small muted hint">The change is handed over as REGION_WATCH_NAME, _TIME, _PERCENT, _BEFORE and _AFTER (the picture files).</p>
-      ${foot}</div>`;
-  }).join('');
+  const cards = t.actions.map((a, i) => (a.kind === 'web' ? requestCard(a, i) : commandCard(a, i))).join('');
   $('#trigger').innerHTML = `<div class="head"><button type="button" class="link" data-do="back" aria-label="Back to the watch">←</button><h1>When it changes</h1></div>
     <h2>It counts</h2>
     <div class="field"><label for="t-hold">When</label><select id="t-hold">${options(HOLD, t.holdS)}</select></div>
@@ -413,10 +492,10 @@ function renderTrigger() {
       <div class="line"${h ? '' : ' hidden'}><input type="time" id="t-from" aria-label="From" value="${clock(h ? h.from : 540)}"><span class="muted">to</span><input type="time" id="t-to" aria-label="To" value="${clock(h ? h.to : 1020)}"></div>
       <div class="days"${h ? '' : ' hidden'}>${DAYS.map((d, i) => `<label>${d}<input type="checkbox" data-day="${i}"${!h || h.days[i] ? ' checked' : ''}></label>`).join('')}</div></div>
     <h2>Then</h2>
-    <label class="check"><input type="checkbox" id="t-notify"${draft.notify ? ' checked' : ''}> Show a desktop notification</label>
+    <label class="check"><input type="checkbox" id="t-notify"${draft.notify ? ' checked' : ''}> Show a notification</label>
     ${cards}
-    <div class="line"><button type="button" class="btn small" data-do="add-web"${t.actions.length >= 5 ? ' disabled' : ''}>+ Web address</button><button type="button" class="btn small" data-do="add-command"${t.actions.length >= 5 ? ' disabled' : ''}>+ Program</button></div>
-    <p class="small muted hint">A watch with a web address or a program fires at most every 5 seconds and 30 times an hour. Every change is still recorded, and History shows what each action did.</p>
+    <div class="line"><button type="button" class="btn small" data-do="add-web"${t.actions.length >= 5 ? ' disabled' : ''}>+ Web request</button><button type="button" class="btn small" data-do="add-command"${t.actions.length >= 5 ? ' disabled' : ''}>+ Command</button></div>
+    <p class="small muted hint">A watch with a web request or a command fires at most every 5 seconds and 30 times an hour. Every change is still recorded, and History shows what each action did.</p>
     <div class="bottom"><button type="button" class="btn primary" data-do="back">Done</button></div>`;
 }
 
@@ -432,13 +511,80 @@ function readTrigger() {
   for (const card of $$('#trigger [data-action]')) {
     const a = t.actions[Number(card.dataset.action)];
     const f = (name) => $(`[data-f="${name}"]`, card);
-    if (a.kind === 'web') { a.url = f('url').value.trim(); a.pictures = f('pictures').checked; }
-    else { a.program = f('program').value.trim(); a.args = f('args').value.split('\n').map((l) => l.replace(/\r$/, '')).filter(Boolean).map((l) => (l === '""' ? '' : l)); }
+    const rows = (list) => $$(`[data-rows="${list}"] [data-row]`, card).map((r) => ({ name: $('[data-n]', r).value, value: $('[data-v]', r).value, secret: !!$('[data-s]', r)?.checked }));
+    if (a.kind === 'web') {
+      a.url = f('url').value.trim();
+      a.method = f('method').value;
+      a.params = rows('params');
+      a.headers = rows('headers');
+      const b = a.body;
+      if (b.kind === 'standard') a.pictures = f('pictures').checked;
+      if (b.kind === 'json' || b.kind === 'text') b.text = f('text').value;
+      if (b.kind === 'text') b.contentType = f('contentType').value;
+      if (b.kind === 'form' || b.kind === 'multipart') b.fields = rows('fields');
+      if (b.kind === 'multipart') { b.before = f('before').value; b.after = f('after').value; }
+    } else {
+      a.program = f('program').value.trim();
+      a.args = $$('[data-rows="args"] [data-v]', card).map((box) => box.value);
+      a.folder = f('folder').value;
+      a.env = rows('env');
+      a.limitS = Math.min(600, Math.max(1, Math.round(Number(f('limitS').value) || 60)));
+    }
   }
 }
 
+// The body of a request when its kind is chosen, keeping what was typed where it fits.
+function bodyOf(kind, was) {
+  const text = was.text || '';
+  const fields = was.fields || [];
+  if (kind === 'json') return { kind, text: was.kind === 'json' ? text : '{\n  "text": "{{watch.name}} changed"\n}' };
+  if (kind === 'form') return { kind, fields };
+  if (kind === 'multipart') return { kind, fields, before: was.before ?? 'before', after: was.after ?? 'after' };
+  if (kind === 'text') return { kind, text: was.kind === 'text' ? text : '{{watch.name}} changed', contentType: was.contentType || 'text/plain; charset=utf-8' };
+  return { kind };
+}
+
+// The text box a value goes into: the one last typed in, in the same card.
+let lastBox = null;
+$('#trigger').addEventListener('focusin', (e) => { if (e.target.matches('[data-fill]')) lastBox = e.target; });
+
 $('#trigger').addEventListener('change', (e) => {
   if (['t-colour', 't-hours'].includes(e.target.id)) { readTrigger(); renderTrigger(); }
+  const card = e.target.closest('[data-action]');
+  if (!card) return;
+  const i = Number(card.dataset.action);
+  const t = draft.trigger;
+  const what = e.target.dataset.doChange;
+  if (what === 'insert') {
+    const name = e.target.value;
+    e.target.value = '';
+    const box = lastBox && lastBox.isConnected && card.contains(lastBox) ? lastBox : null;
+    if (!name || !box) { if (name) fail("Click into the text the value should go into first."); return; }
+    const at = box.selectionStart ?? box.value.length;
+    box.setRangeText(`{{${name}}}`, at, box.selectionEnd ?? at, 'end');
+    box.focus();
+    return;
+  }
+  if (what === 'start') {
+    const from = (t.actions[i].kind === 'web' ? help.requests : help.commands)[Number(e.target.value)];
+    if (!from) return;
+    t.actions[i] = JSON.parse(JSON.stringify(from.action));
+    started[i] = from.note;
+    delete tested[i];
+    renderTrigger();
+    return;
+  }
+  readTrigger();
+  const a = t.actions[i];
+  if (e.target.dataset.f === 'body') { a.body = bodyOf(e.target.value, a.body); renderTrigger(); }
+  if (e.target.dataset.f === 'method' && ['GET', 'DELETE'].includes(a.method) && a.body.kind !== 'none') { a.body = { kind: 'none' }; renderTrigger(); }
+  if (e.target.dataset.f === 'method' && !['GET', 'DELETE'].includes(a.method)) renderTrigger();
+  if (e.target.matches('[data-s]')) renderTrigger();
+  // a header named like a secret is one, until its tick is taken off
+  if (e.target.matches('[data-rows="headers"] [data-n]') && SECRET_NAME.test(e.target.value)) {
+    const row = a.headers[Number(e.target.closest('[data-row]').dataset.row)];
+    if (row && !row.secret) { row.secret = true; renderTrigger(); }
+  }
 });
 $('#trigger').addEventListener('click', async (e) => {
   const b = e.target.closest('[data-do]');
@@ -447,9 +593,23 @@ $('#trigger').addEventListener('click', async (e) => {
   const i = Number(b.dataset.i);
   const t = draft.trigger;
   if (b.dataset.do === 'back') { tested = {}; show('edit'); }
-  if (b.dataset.do === 'add-web') { t.actions.push({ kind: 'web', url: '', pictures: false }); renderTrigger(); }
-  if (b.dataset.do === 'add-command') { t.actions.push({ kind: 'command', program: '', args: [] }); renderTrigger(); }
-  if (b.dataset.do === 'remove') { t.actions.splice(i, 1); tested = {}; renderTrigger(); }
+  if (b.dataset.do === 'add-web') { t.actions.push(newWeb()); renderTrigger(); }
+  if (b.dataset.do === 'add-command') { t.actions.push(newCommand()); renderTrigger(); }
+  if (b.dataset.do === 'remove') { t.actions.splice(i, 1); tested = {}; started = {}; renderTrigger(); }
+  if (b.dataset.do === 'row-add' || b.dataset.do === 'row-drop') {
+    const a = t.actions[Number(b.closest('[data-action]').dataset.action)];
+    const list = b.dataset.list;
+    const rows = list === 'fields' ? a.body.fields : a[list];
+    if (b.dataset.do === 'row-drop') rows.splice(Number(b.dataset.n), 1);
+    else rows.push(list === 'args' ? '' : { name: '', value: '', secret: false });
+    renderTrigger();
+    if (b.dataset.do === 'row-add') $(`[data-action="${b.closest('[data-action]').dataset.action}"] [data-rows="${list}"] [data-row]:last-of-type input`)?.focus();
+  }
+  if (b.dataset.do === 'browse' || b.dataset.do === 'browse-folder') {
+    const folder = b.dataset.do === 'browse-folder';
+    const picked = await invoke('choose_path', { folder }).catch(() => null);
+    if (picked && view === 'trigger') { readTrigger(); t.actions[i][folder ? 'folder' : 'program'] = picked; renderTrigger(); }
+  }
   if (b.dataset.do === 'reveal') {
     const box = $('[data-f="url"]', b.closest('.card'));
     box.type = box.type === 'password' ? 'text' : 'password';
@@ -462,11 +622,7 @@ $('#trigger').addEventListener('click', async (e) => {
     line.textContent = 'Running…';
     const { preview, full, ...watch } = draft;
     tested[i] = await invoke('test_action', { watch, index: i }).catch((err) => ({ ok: false, result: String(err) }));
-    if (view === 'trigger' && b.isConnected) {
-      b.disabled = false;
-      line.className = 'result ' + (tested[i].ok ? 'ok' : 'bad');
-      line.textContent = tested[i].result;
-    }
+    if (view === 'trigger' && b.isConnected) { readTrigger(); renderTrigger(); }
   }
 });
 

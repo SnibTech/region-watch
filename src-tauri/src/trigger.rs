@@ -14,6 +14,7 @@
 //! - Only the desktop window can create or change actions. The page for other devices
 //!   (`web.rs`) never sees more than `Action::word`.
 
+use crate::fill::{self, As, Values};
 use crate::Held as _;
 use std::collections::VecDeque;
 use std::path::Path;
@@ -68,38 +69,283 @@ pub struct Hours {
     pub days: [bool; 7],
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+/// A name with a value: a parameter, a header, a form field, an environment variable.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct Pair {
+    pub name: String,
+    pub value: String,
+    /// A header whose value is shown as dots in the window once it is saved.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub secret: bool,
+}
+
+/// What a web request carries.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(tag = "kind", rename_all = "camelCase")]
-pub enum Action {
-    /// POST to this address. With `pictures` the before and after pictures go along.
-    Web {
-        url: String,
+pub enum Body {
+    /// The facts of the change as JSON, as every version has sent them; with `pictures`
+    /// of the request, a multipart form with that JSON and both pictures.
+    #[default]
+    Standard,
+    None,
+    /// A JSON text with places for values, which are escaped for JSON.
+    Json { text: String },
+    /// Fields, sent as `application/x-www-form-urlencoded`.
+    Form {
         #[serde(default)]
-        pictures: bool,
+        fields: Vec<Pair>,
     },
-    /// Run this program with these arguments.
-    Command {
-        program: String,
+    /// Fields and, under the field names given, the before and after pictures as files.
+    Multipart {
         #[serde(default)]
-        args: Vec<String>,
+        fields: Vec<Pair>,
+        #[serde(default)]
+        before: String,
+        #[serde(default)]
+        after: String,
+    },
+    /// Any text, with the content type to say what it is.
+    Text {
+        text: String,
+        #[serde(default, rename = "contentType")]
+        content_type: String,
     },
 }
 
+/// A web request. A file from before the request builder holds only `url` and `pictures`,
+/// and reads as what it always was: a POST of the standard body.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Request {
+    pub url: String,
+    pub pictures: bool,
+    pub method: String,
+    pub params: Vec<Pair>,
+    pub headers: Vec<Pair>,
+    pub body: Body,
+}
+
+impl Default for Request {
+    fn default() -> Self {
+        Request { url: String::new(), pictures: false, method: "POST".into(), params: Vec::new(), headers: Vec::new(), body: Body::Standard }
+    }
+}
+
+/// A command to run. The key `program` is from when the screen called it that.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Run {
+    pub program: String,
+    /// One entry is one argument, whatever it holds.
+    pub args: Vec<String>,
+    /// The folder it runs in. Empty: wherever the app runs.
+    pub folder: String,
+    pub env: Vec<Pair>,
+    /// Stopped after this many seconds. 0 in an older file means the usual minute.
+    pub limit_s: u64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Action {
+    Web(Request),
+    Command(Run),
+}
+
+pub const METHODS: [&str; 5] = ["GET", "POST", "PUT", "PATCH", "DELETE"];
+/// Rows of one kind (parameters, headers, fields, environment) in one action.
+pub const MAX_ROWS: usize = 20;
+/// The longest body text that is kept.
+pub const MAX_BODY: usize = 64 * 1024;
+pub const MAX_LIMIT_S: u64 = 600;
+
 impl Action {
+    #[cfg(test)]
+    pub fn web(url: &str, pictures: bool) -> Action {
+        Action::Web(Request { url: url.into(), pictures, ..Request::default() })
+    }
+
+    #[cfg(test)]
+    pub fn command(program: &str, args: &[&str]) -> Action {
+        Action::Command(Run { program: program.into(), args: args.iter().map(|a| a.to_string()).collect(), ..Run::default() })
+    }
+
     /// All that anything outside the desktop window's edit screen is told about an action.
     pub fn word(&self) -> &'static str {
         match self {
-            Action::Web { .. } => "Web address",
-            Action::Command { .. } => "Command",
+            Action::Web(_) => "Web request",
+            Action::Command(_) => "Command",
         }
     }
 
     /// For lists and the log: enough to recognise the action, nothing secret.
     pub fn label(&self) -> String {
         match self {
-            Action::Web { url, .. } => masked(url),
-            Action::Command { program, .. } => Path::new(program).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "program".into()),
+            Action::Web(r) => masked(&fill::fill(&r.url, &Values::sample(false), As::Url)),
+            Action::Command(c) => Path::new(&c.program).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "command".into()),
         }
+    }
+}
+
+/// Rows from the window: empty ones dropped, the rest named and their places for values known.
+fn rows(list: &mut Vec<Pair>, what: &str, values: &Values) -> Result<(), String> {
+    list.retain(|p| !(p.name.trim().is_empty() && p.value.is_empty()));
+    if list.len() > MAX_ROWS {
+        return Err(format!("At most {MAX_ROWS} {what}s."));
+    }
+    for p in list.iter_mut() {
+        p.name = p.name.trim().to_string();
+        if p.name.is_empty() {
+            return Err(format!("A {what} needs a name."));
+        }
+        fill::check(&p.value, values)?;
+    }
+    Ok(())
+}
+
+/// A JSON text with its values filled in must still be JSON. Says where it is not.
+fn json_ok(text: &str, values: &Values) -> Result<(), String> {
+    fill::check(text, values)?;
+    serde_json::from_str::<serde_json::Value>(&fill::fill(text, values, As::Json)).map(|_| ()).map_err(|e| {
+        let said = e.to_string();
+        let what = said.split(" at line ").next().unwrap_or(&said).to_string();
+        format!("The body is not valid JSON at line {}: {what}. (A value inside quotes needs no escaping; that is done for you.)", e.line())
+    })
+}
+
+/// A field's text that is JSON once its values are in: its values are then escaped for JSON.
+fn json_like(text: &str) -> bool {
+    let t = text.trim_start();
+    (t.starts_with('{') || t.starts_with('[')) && serde_json::from_str::<serde_json::Value>(&fill::fill(text, &Values::sample(false), As::Json)).is_ok()
+}
+
+impl Request {
+    fn check(&mut self) -> Result<(), String> {
+        let values = Values::sample(false);
+        self.url = self.url.trim().to_string();
+        self.method = self.method.trim().to_ascii_uppercase();
+        if !METHODS.contains(&self.method.as_str()) {
+            return Err("Choose how to send the request: GET, POST, PUT, PATCH or DELETE.".into());
+        }
+        fill::check(&self.url, &values)?;
+        let tried = fill::fill(&self.url, &values, As::Url);
+        let ok = tried.parse::<http::Uri>().ok().is_some_and(|u| matches!(u.scheme_str(), Some("http" | "https")) && u.host().is_some_and(|h| !h.is_empty()));
+        if !ok {
+            return Err("A web address has to start with http:// or https://.".into());
+        }
+        rows(&mut self.params, "parameter", &values)?;
+        for p in &self.params {
+            fill::check(&p.name, &values)?;
+        }
+        rows(&mut self.headers, "header", &values)?;
+        for h in &self.headers {
+            let name = http::HeaderName::from_bytes(h.name.as_bytes()).map_err(|_| format!("\"{}\" cannot be the name of a header.", h.name))?;
+            if ["host", "content-length", "transfer-encoding", "connection"].contains(&name.as_str()) {
+                return Err(format!("The header {} is set by the app itself.", h.name));
+            }
+            if http::HeaderValue::from_str(&fill::fill(&h.value, &values, As::Header)).is_err() {
+                return Err(format!("The value of the header {} holds characters a header cannot carry.", h.name));
+            }
+        }
+        let bare = matches!(self.method.as_str(), "GET" | "DELETE");
+        if bare && self.body != Body::None {
+            return Err(format!("A {} request carries no body here: choose \"No body\".", self.method));
+        }
+        match &mut self.body {
+            Body::Standard | Body::None => {}
+            Body::Json { text } => {
+                if text.len() > MAX_BODY {
+                    return Err("The body is too long.".into());
+                }
+                json_ok(text, &values)?;
+            }
+            Body::Form { fields } => rows(fields, "field", &values)?,
+            Body::Multipart { fields, before, after } => {
+                rows(fields, "field", &values)?;
+                *before = before.trim().to_string();
+                *after = after.trim().to_string();
+                if [&*before, &*after].iter().any(|n| n.contains(['"', '\r', '\n'])) {
+                    return Err("The field name of a picture cannot hold quotes or line ends.".into());
+                }
+            }
+            Body::Text { text, content_type } => {
+                if text.len() > MAX_BODY {
+                    return Err("The body is too long.".into());
+                }
+                fill::check(text, &values)?;
+                *content_type = content_type.trim().to_string();
+                if content_type.is_empty() {
+                    *content_type = "text/plain; charset=utf-8".into();
+                }
+                if http::HeaderValue::from_str(content_type).is_err() {
+                    return Err("That content type holds characters a header cannot carry.".into());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Why this command reads its arguments a second time, when it does: then a value in an
+/// argument could be read as more than the one argument it is.
+pub fn reads_again(program: &str, args: &[String]) -> Option<&'static str> {
+    let name = Path::new(program).file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    let stem = name.strip_suffix(".exe").unwrap_or(&name);
+    let flag = |flags: &[&str]| args.iter().any(|a| flags.contains(&a.to_ascii_lowercase().as_str()));
+    if name.ends_with(".bat") || name.ends_with(".cmd") {
+        return Some("A .bat or .cmd file is run by cmd.exe, which reads the arguments a second time");
+    }
+    if stem == "cmd" {
+        return Some("cmd.exe reads its arguments a second time");
+    }
+    if stem == "powershell" && !flag(&["-file", "-f"]) {
+        return Some("Without -File, PowerShell reads its arguments as commands");
+    }
+    if (stem == "powershell" || stem == "pwsh") && flag(&["-command", "-c", "-encodedcommand", "-e", "-ec"]) {
+        return Some("With -Command, PowerShell reads its arguments as commands");
+    }
+    if ["sh", "bash", "zsh", "dash", "ksh", "fish"].contains(&stem) && args.iter().any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains('c')) {
+        return Some("With -c, a shell reads its argument as commands");
+    }
+    None
+}
+
+impl Run {
+    fn check(&mut self) -> Result<(), String> {
+        let values = Values::sample(true);
+        // "Copy as path" hands the path over in quotes; they are not part of it
+        let name = self.program.trim();
+        self.program = name.strip_prefix('"').and_then(|n| n.strip_suffix('"')).unwrap_or(name).trim().to_string();
+        if self.program.is_empty() {
+            return Err("Choose the command to run.".into());
+        }
+        if self.args.len() > MAX_ARGS {
+            return Err(format!("A command can have up to {MAX_ARGS} arguments."));
+        }
+        for arg in &self.args {
+            fill::check(arg, &values)?;
+        }
+        if let Some(why) = reads_again(&self.program, &self.args).filter(|_| self.args.iter().any(|a| fill::has_places(a))) {
+            return Err(format!("{why}, so a value from the change cannot go into its arguments. Read the REGION_WATCH_… environment values inside it instead."));
+        }
+        self.folder = self.folder.trim().to_string();
+        fill::check(&self.folder, &values)?;
+        rows(&mut self.env, "environment value", &values)?;
+        for e in &self.env {
+            if e.name.contains(['=', '\0']) || e.name.chars().any(char::is_whitespace) {
+                return Err(format!("\"{}\" cannot be the name of an environment value.", e.name));
+            }
+            if e.name.to_ascii_uppercase().starts_with("REGION_WATCH_") {
+                return Err("Names that start with REGION_WATCH_ are the app's own.".into());
+            }
+        }
+        self.limit_s = if self.limit_s == 0 { COMMAND_TIMEOUT.as_secs() } else { self.limit_s.min(MAX_LIMIT_S) };
+        Ok(())
+    }
+
+    fn limit(&self) -> Duration {
+        if self.limit_s == 0 { COMMAND_TIMEOUT } else { Duration::from_secs(self.limit_s.min(MAX_LIMIT_S)) }
     }
 }
 
@@ -125,24 +371,8 @@ impl Trigger {
         }
         for action in &mut self.actions {
             match action {
-                Action::Web { url, .. } => {
-                    *url = url.trim().to_string();
-                    let ok = url.parse::<http::Uri>().ok().is_some_and(|u| matches!(u.scheme_str(), Some("http" | "https")) && u.host().is_some_and(|h| !h.is_empty()));
-                    if !ok {
-                        return Err("A web address has to start with http:// or https://.".into());
-                    }
-                }
-                Action::Command { program, args } => {
-                    // "Copy as path" hands the path over in quotes; they are not part of it
-                    let name = program.trim();
-                    *program = name.strip_prefix('"').and_then(|n| n.strip_suffix('"')).unwrap_or(name).trim().to_string();
-                    if program.is_empty() {
-                        return Err("Choose the program to run.".into());
-                    }
-                    if args.len() > MAX_ARGS {
-                        return Err(format!("A command can have up to {MAX_ARGS} arguments."));
-                    }
-                }
+                Action::Web(request) => request.check()?,
+                Action::Command(run) => run.check()?,
             }
         }
         Ok(())
@@ -316,21 +546,31 @@ pub struct Done {
     pub test: bool,
 }
 
+/// What a Test shows besides the one line every run leaves: what went out and what came back.
+#[derive(Serialize, Clone, Debug, Default, PartialEq)]
+pub struct Shown {
+    pub sent: String,
+    pub got: String,
+}
+
 /// Runs one action and says how it went. Blocks until it is done or given up.
 pub fn run(action: &Action, fact: &Fact) -> Done {
+    run_shown(action, fact).0
+}
+
+/// The same, with what a Test shows.
+pub fn run_shown(action: &Action, fact: &Fact) -> (Done, Shown) {
     let started = Instant::now();
-    let (ok, result) = match action {
+    let (said, shown) = match action {
         // the Test button answers at once: one try
-        Action::Web { url, pictures } => match call(url, *pictures, fact, if fact.test { &[] } else { &WEB_RETRIES }) {
-            Ok(text) => (true, text),
-            Err(text) => (false, text),
-        },
-        Action::Command { program, args } => match execute(program, args, fact, COMMAND_TIMEOUT) {
-            Ok(text) => (true, text),
-            Err(text) => (false, text),
-        },
+        Action::Web(request) => send(request, fact, if fact.test { &[] } else { &WEB_RETRIES }),
+        Action::Command(run) => execute(run, fact, run.limit()),
     };
-    Done { time: crate::store::now_ms(), change: fact.time, word: action.word().into(), label: action.label(), ok, result, ms: started.elapsed().as_millis() as u64, test: fact.test }
+    let (ok, result) = match said {
+        Ok(text) => (true, text),
+        Err(text) => (false, text),
+    };
+    (Done { time: crate::store::now_ms(), change: fact.time, word: action.word().into(), label: action.label(), ok, result, ms: started.elapsed().as_millis() as u64, test: fact.test }, shown)
 }
 
 /// What a web address is sent.
@@ -367,37 +607,212 @@ fn multipart(fact: &Fact) -> (Vec<u8>, String) {
     (body, format!("multipart/form-data; boundary={boundary}"))
 }
 
-/// POSTs to the address. A refusal that will not change (4xx) is not tried again.
-fn call(url: &str, pictures: bool, fact: &Fact, retries: &[Duration]) -> Result<String, String> {
-    let agent = crate::net::agent(WEB_TIMEOUT, false);
-    let (body, kind) = if pictures { multipart(fact) } else { (payload(fact).to_string().into_bytes(), "application/json".to_string()) };
-    let mut tries = 0;
-    loop {
-        tries += 1;
-        let answer = agent.post(url).header("Content-Type", &kind).header("User-Agent", "Region Watch").send(&body[..]);
-        let again = |why: String| if tries > retries.len() { Err(format!("{why} (gave up after {tries} tries)")) } else { Ok(()) };
-        match answer {
-            Ok(response) => {
-                let code = response.status().as_u16();
-                if (200..300).contains(&code) {
-                    return Ok(if tries == 1 { format!("Answered {code}") } else { format!("Answered {code} on try {tries}") });
-                }
-                if code != 429 && code < 500 {
-                    return Err(format!("Answered {code}"));
-                }
-                again(format!("Answered {code}"))?;
-            }
-            Err(e) => again(without_secret(&format!("No answer: {e}"), url))?,
-        }
-        std::thread::sleep(retries[tries - 1]);
-    }
+/// How much of an answer's body is read, and how much of it a Test shows.
+const ANSWER_READ: u64 = 64 * 1024;
+const ANSWER_SHOWN: usize = 2000;
+/// How much of a refusal's body goes into the log.
+const ANSWER_LOGGED: usize = 200;
+
+/// A request as it goes out.
+pub struct Built {
+    pub method: String,
+    pub url: String,
+    /// Name, value, and whether the value is a secret.
+    pub headers: Vec<(String, String, bool)>,
+    pub body: Option<Vec<u8>>,
+    /// The body as a Test shows it: text as it is, pictures as a word.
+    pub body_shown: String,
 }
 
-/// The program as it will be started: its own arguments, the facts in the environment.
-pub fn command(program: &str, args: &[String], fact: &Fact) -> Command {
-    let mut cmd = Command::new(program);
-    cmd.args(args)
-        .env("REGION_WATCH_NAME", &fact.watch_name)
+/// One multipart form: text fields, then files.
+fn form_data(boundary: &str, fields: &[(String, String, Option<&str>)], files: &[(&str, &str, &Path)]) -> Vec<u8> {
+    let mut body = Vec::new();
+    let clean = |s: &str| s.replace(['"', '\r', '\n'], "_");
+    for (name, value, kind) in fields {
+        let kind = kind.map(|k| format!("\r\nContent-Type: {k}")).unwrap_or_default();
+        body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{}\"{kind}\r\n\r\n", clean(name)).as_bytes());
+        body.extend_from_slice(value.as_bytes());
+        body.extend_from_slice(b"\r\n");
+    }
+    for (name, file, path) in files {
+        if let Ok(bytes) = std::fs::read(path) {
+            body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{}\"; filename=\"{file}\"\r\nContent-Type: image/png\r\n\r\n", clean(name)).as_bytes());
+            body.extend_from_slice(&bytes);
+            body.extend_from_slice(b"\r\n");
+        }
+    }
+    body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    body
+}
+
+/// The request with the values of this change written in, each for the place it lands in.
+pub fn build(request: &Request, fact: &Fact) -> Built {
+    let values = Values::of(fact, false);
+    let mut url = fill::fill(&request.url, &values, As::Url);
+    for p in &request.params {
+        url.push(if url.contains('?') { '&' } else { '?' });
+        url.push_str(&fill::encoded(&fill::fill(&p.name, &values, As::Plain)));
+        url.push('=');
+        url.push_str(&fill::encoded(&fill::fill(&p.value, &values, As::Plain)));
+    }
+    let boundary = format!("region-watch-{}", fact.time);
+    let multipart_kind = format!("multipart/form-data; boundary={boundary}");
+    let (body, kind, body_shown): (Option<Vec<u8>>, Option<String>, String) = match &request.body {
+        Body::Standard if request.pictures => {
+            let (body, kind) = multipart(fact);
+            (Some(body), Some(kind), format!("event: {}\nbefore: before.png\nafter: after.png", payload(fact)))
+        }
+        Body::Standard => {
+            let text = payload(fact).to_string();
+            (Some(text.clone().into_bytes()), Some("application/json".into()), text)
+        }
+        Body::None => (None, None, String::new()),
+        Body::Json { text } => {
+            let text = fill::fill(text, &values, As::Json);
+            (Some(text.clone().into_bytes()), Some("application/json".into()), text)
+        }
+        Body::Form { fields } => {
+            let text = fields.iter().map(|f| format!("{}={}", fill::encoded(&f.name), fill::encoded(&fill::fill(&f.value, &values, As::Plain)))).collect::<Vec<_>>().join("&");
+            (Some(text.clone().into_bytes()), Some("application/x-www-form-urlencoded".into()), text)
+        }
+        Body::Multipart { fields, before, after } => {
+            let filled: Vec<(String, String, Option<&str>)> = fields
+                .iter()
+                .map(|f| if json_like(&f.value) { (f.name.clone(), fill::fill(&f.value, &values, As::Json), Some("application/json")) } else { (f.name.clone(), fill::fill(&f.value, &values, As::Plain), None) })
+                .collect();
+            let mut files: Vec<(&str, &str, &Path)> = Vec::new();
+            if !before.is_empty() {
+                files.push((before, "before.png", &fact.before));
+            }
+            if !after.is_empty() {
+                files.push((after, "after.png", &fact.after));
+            }
+            let shown = filled.iter().map(|(n, v, _)| format!("{n}: {v}")).chain(files.iter().map(|(n, f, _)| format!("{n}: {f}"))).collect::<Vec<_>>().join("\n");
+            (Some(form_data(&boundary, &filled, &files)), Some(multipart_kind), shown)
+        }
+        Body::Text { text, content_type } => {
+            let text = fill::fill(text, &values, As::Plain);
+            (Some(text.clone().into_bytes()), Some(if content_type.is_empty() { "text/plain; charset=utf-8".into() } else { content_type.clone() }), text)
+        }
+    };
+    // the app's own two first; a header of the same name from the window takes their place
+    let mut headers: Vec<(String, String, bool)> = vec![("User-Agent".into(), "Region Watch".into(), false)];
+    if let Some(kind) = kind {
+        headers.push(("Content-Type".into(), kind, false));
+    }
+    for h in &request.headers {
+        headers.retain(|(name, _, _)| !name.eq_ignore_ascii_case(&h.name));
+        headers.push((h.name.clone(), fill::fill(&h.value, &values, As::Header), h.secret));
+    }
+    Built { method: request.method.clone(), url, headers, body, body_shown }
+}
+
+/// The first `most` characters of a text.
+fn start(text: &str, most: usize) -> &str {
+    text.char_indices().nth(most).map_or(text, |(i, _)| &text[..i])
+}
+
+/// Sending it twice does no harm: the same request leaves the same state.
+fn repeatable(method: &str) -> bool {
+    matches!(method, "GET" | "PUT" | "DELETE")
+}
+
+/// The request never left this computer, so sending it again cannot double anything.
+fn never_sent(e: &ureq::Error) -> bool {
+    matches!(e, ureq::Error::HostNotFound | ureq::Error::ConnectionFailed) || matches!(e, ureq::Error::Io(io) if io.kind() == std::io::ErrorKind::ConnectionRefused)
+}
+
+/// Sends the request. An answer that says "not now" (429, 5xx) is asked again after a
+/// wait; a plain no (other 4xx) is not. No answer at all is asked again only when that
+/// cannot double anything: a GET, PUT or DELETE, or a request that never left. A POST or
+/// PATCH that may have arrived is not repeated, so a message is not posted twice.
+fn send(request: &Request, fact: &Fact, retries: &[Duration]) -> (Result<String, String>, Shown) {
+    let built = build(request, fact);
+    let agent = crate::net::agent(WEB_TIMEOUT, false);
+    // nothing secret in what is shown or logged: not the address past its host, not a secret header
+    let hide = |text: &str| {
+        let mut out = without_secret(&without_secret(text, &built.url), &request.url);
+        for (_, value, secret) in &built.headers {
+            if *secret && value.len() >= 4 {
+                out = out.replace(value.as_str(), "••••");
+            }
+        }
+        out
+    };
+    let mut shown = Shown::default();
+    shown.sent = format!(
+        "{} {}\n{}{}",
+        built.method,
+        masked(&built.url),
+        built.headers.iter().map(|(n, v, secret)| format!("{n}: {}\n", if *secret { "••••" } else { v })).collect::<String>(),
+        if built.body_shown.is_empty() { String::new() } else { format!("\n{}", start(&hide(&built.body_shown), ANSWER_SHOWN)) }
+    );
+    let mut tries = 0;
+    let said = loop {
+        tries += 1;
+        let began = Instant::now();
+        let mut ask = http::Request::builder().method(built.method.as_str()).uri(&built.url);
+        for (name, value, _) in &built.headers {
+            ask = ask.header(name, value);
+        }
+        let answer = match &built.body {
+            Some(body) => ask.body(&body[..]).map_err(|e| ureq::Error::Http(e)).and_then(|r| agent.run(r)),
+            None => ask.body(()).map_err(|e| ureq::Error::Http(e)).and_then(|r| agent.run(r)),
+        };
+        let last = tries > retries.len();
+        let why = match answer {
+            Ok(mut response) => {
+                let code = response.status().as_u16();
+                let mut bytes = Vec::new();
+                let _ = std::io::Read::read_to_end(&mut std::io::Read::take(response.body_mut().as_reader(), ANSWER_READ), &mut bytes);
+                let text = hide(String::from_utf8_lossy(&bytes).trim());
+                shown.got = format!("{code} {} · {} ms{}", response.status().canonical_reason().unwrap_or(""), began.elapsed().as_millis(), if text.is_empty() { String::new() } else { format!("\n\n{}", start(&text, ANSWER_SHOWN)) });
+                if (200..300).contains(&code) {
+                    break Ok(if tries == 1 { format!("Answered {code}") } else { format!("Answered {code} on try {tries}") });
+                }
+                let told = if text.is_empty() { format!("Answered {code}") } else { format!("Answered {code}: {}", start(&text, ANSWER_LOGGED)) };
+                if code != 429 && code < 500 {
+                    break Err(told);
+                }
+                told
+            }
+            Err(e) => {
+                let told = hide(&format!("No answer: {e}"));
+                shown.got = told.clone();
+                if !repeatable(&built.method) && !never_sent(&e) {
+                    break Err(format!("{told} (not sent again: it may have arrived)"));
+                }
+                told
+            }
+        };
+        if last {
+            break Err(if retries.is_empty() { why } else { format!("{why} (gave up after {tries} tries)") });
+        }
+        std::thread::sleep(retries[tries - 1]);
+    };
+    (said, shown)
+}
+
+/// As every version before the request builder called a web address.
+#[cfg(test)]
+fn call(url: &str, pictures: bool, fact: &Fact, retries: &[Duration]) -> Result<String, String> {
+    send(&Request { url: url.into(), pictures, ..Request::default() }, fact, retries).0
+}
+
+/// The command as it will be started: each argument one argument with its values written in
+/// as they are, the folder and the extra environment, and the facts in the environment.
+/// No shell is involved: a value can never become a second argument or be read as code.
+pub fn command(run: &Run, fact: &Fact) -> Command {
+    let values = Values::of(fact, true);
+    let mut cmd = Command::new(&run.program);
+    cmd.args(run.args.iter().map(|a| fill::fill(a, &values, As::Plain)));
+    if !run.folder.is_empty() {
+        cmd.current_dir(fill::fill(&run.folder, &values, As::Plain));
+    }
+    for e in &run.env {
+        cmd.env(&e.name, fill::fill(&e.value, &values, As::Plain));
+    }
+    cmd.env("REGION_WATCH_NAME", &fact.watch_name)
         .env("REGION_WATCH_ID", &fact.watch_id)
         .env("REGION_WATCH_TIME", fact.time.to_string())
         .env("REGION_WATCH_PERCENT", format!("{:.1}", fact.percent))
@@ -427,10 +842,23 @@ fn with_usual(path: Option<std::ffi::OsString>, usual: &[&str]) -> std::ffi::OsS
     std::env::join_paths(dirs).unwrap_or_else(|_| path.unwrap_or_default())
 }
 
-fn execute(program: &str, args: &[String], fact: &Fact, limit: Duration) -> Result<String, String> {
+fn execute(run: &Run, fact: &Fact, limit: Duration) -> (Result<String, String>, Shown) {
+    let cmd = command(run, fact);
+    let mut shown = Shown::default();
+    shown.sent = std::iter::once(cmd.get_program().to_string_lossy().into_owned()).chain(cmd.get_args().enumerate().map(|(i, a)| format!("{}: {}", i + 1, a.to_string_lossy()))).collect::<Vec<_>>().join("\n");
+    if let Some(dir) = cmd.get_current_dir() {
+        shown.sent.push_str(&format!("\nin {}", dir.display()));
+    }
+    let began = Instant::now();
     // `proc::run` stops it with everything it started when the time is up, and never waits
     // for output that something left behind still holds open.
-    let ended = crate::proc::run(command(program, args, fact), limit, crate::proc::KEPT).map_err(|e| format!("Could not start it: {e}"))?;
+    let ended = match crate::proc::run(cmd, limit, crate::proc::KEPT) {
+        Ok(ended) => ended,
+        Err(e) => {
+            shown.got = format!("Could not start it: {e}");
+            return (Err(shown.got.clone()), shown);
+        }
+    };
     let status = ended.status;
     let mut printed = ended.out;
     printed.extend(ended.err);
@@ -438,11 +866,12 @@ fn execute(program: &str, args: &[String], fact: &Fact, limit: Duration) -> Resu
     let printed = printed.trim();
     let from = printed.char_indices().rev().nth(OUTPUT_KEPT - 1).map(|(i, _)| i).unwrap_or(0);
     let tail = if printed.is_empty() { String::new() } else { format!(": {}", &printed[from..]) };
-    match status {
-        None => Err(format!("Stopped after {} seconds{tail}", limit.as_secs())),
-        Some(s) if s.success() => Ok(format!("Ended with code 0{tail}")),
-        Some(s) => Err(format!("Ended with code {}{tail}", s.code().map(|c| c.to_string()).unwrap_or_else(|| "?".into()))),
-    }
+    let how = match status {
+        None => format!("Stopped after {} seconds", limit.as_secs()),
+        Some(s) => format!("Ended with code {}", s.code().map(|c| c.to_string()).unwrap_or_else(|| "?".into())),
+    };
+    shown.got = format!("{how} · {:.1} s{}", began.elapsed().as_secs_f32(), if printed.is_empty() { String::new() } else { format!("\n\n{}", &printed[from..]) });
+    (if status.is_some_and(|s| s.success()) { Ok(format!("{how}{tail}")) } else { Err(format!("{how}{tail}")) }, shown)
 }
 
 // ---------- the log ----------
@@ -568,7 +997,7 @@ mod tests {
 
     #[test]
     fn a_change_is_checked_in_order() {
-        let web = Action::Web { url: "https://example.com/hook".into(), pictures: false };
+        let web = Action::web("https://example.com/hook", false);
         let rule = ColourRule { away: false, rgb: RED, tolerance: 10, share: 50.0 };
         let hours = Hours { from: 540, to: 1020, days: [true; 7] };
         let t = Trigger { hold_s: 0, colour: Some(rule), hours: Some(hours), actions: vec![web] };
@@ -589,7 +1018,7 @@ mod tests {
 
     #[test]
     fn actions_put_a_floor_under_the_quiet_time() {
-        let with = Trigger { actions: vec![Action::Command { program: "x".into(), args: vec![] }], ..Trigger::default() };
+        let with = Trigger { actions: vec![Action::command("x", &[])], ..Trigger::default() };
         assert_eq!(with.quiet(0), Duration::from_secs(MIN_QUIET_S));
         assert_eq!(with.quiet(300), Duration::from_secs(300));
         assert_eq!(Trigger::default().quiet(0), Duration::ZERO);
@@ -600,7 +1029,7 @@ mod tests {
         let url = "https://hooks.example.com/services/T000/SECRET-TOKEN?key=abc123";
         assert_eq!(masked(url), "https://hooks.example.com/…");
         assert_eq!(masked("not an address"), "web address");
-        let action = Action::Web { url: url.into(), pictures: true };
+        let action = Action::web(url, true);
         assert_eq!(action.label(), "https://hooks.example.com/…");
         let error = format!("No answer: io: failed to reach {url} (path /services/T000/SECRET-TOKEN?key=abc123)");
         let shown = without_secret(&error, url);
@@ -611,7 +1040,7 @@ mod tests {
     #[test]
     fn a_program_gets_its_arguments_as_they_are_and_the_facts_in_the_environment() {
         let args = vec!["--note".to_string(), "a b; echo $HOME && calc.exe | %PATH% \"quoted\"".to_string()];
-        let cmd = command("C:/tools/notify.exe", &args, &fact());
+        let cmd = command(&Run { program: "C:/tools/notify.exe".into(), args: args.clone(), ..Run::default() }, &fact());
         assert_eq!(cmd.get_program(), "C:/tools/notify.exe");
         let got: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy().to_string()).collect();
         assert_eq!(got, args, "no shell, no splitting, no expanding");
@@ -628,17 +1057,17 @@ mod tests {
     #[test]
     fn a_trigger_from_the_window_is_checked() {
         let mut t = Trigger { hold_s: 999_999, ..Trigger::default() };
-        t.actions.push(Action::Web { url: "  https://example.com/x  ".into(), pictures: false });
+        t.actions.push(Action::web("  https://example.com/x  ", false));
         assert_eq!(t.check(), Ok(()));
         assert_eq!(t.hold_s, 3600);
-        assert_eq!(t.actions[0], Action::Web { url: "https://example.com/x".into(), pictures: false });
+        assert_eq!(t.actions[0], Action::web("https://example.com/x", false));
         for bad in ["file:///etc/passwd", "ftp://example.com/x", "example.com/hook", "javascript:alert(1)", ""] {
-            let mut t = Trigger { actions: vec![Action::Web { url: bad.into(), pictures: false }], ..Trigger::default() };
+            let mut t = Trigger { actions: vec![Action::web(bad, false)], ..Trigger::default() };
             assert!(t.check().is_err(), "{bad}");
         }
-        let mut t = Trigger { actions: vec![Action::Command { program: "  ".into(), args: vec![] }], ..Trigger::default() };
+        let mut t = Trigger { actions: vec![Action::command("  ", &[])], ..Trigger::default() };
         assert!(t.check().is_err());
-        let mut t = Trigger { actions: vec![Action::Command { program: "x".into(), args: vec![] }; MAX_ACTIONS + 1], ..Trigger::default() };
+        let mut t = Trigger { actions: vec![Action::command("x", &[]); MAX_ACTIONS + 1], ..Trigger::default() };
         assert!(t.check().is_err());
         let mut t = Trigger { hours: Some(Hours { from: 0, to: 60, days: [false; 7] }), ..Trigger::default() };
         assert!(t.check().is_err());
@@ -696,13 +1125,242 @@ mod tests {
     fn a_program_is_run_stopped_when_too_slow_and_reported() {
         // the test program itself: `--list` prints the test names and ends well
         let me = std::env::current_exe().unwrap().to_string_lossy().to_string();
-        let ok = execute(&me, &["--list".into()], &fact(), Duration::from_secs(30)).unwrap();
+        let run = |program: &str, args: &[&str], limit: u64| execute(&Run { program: program.into(), args: args.iter().map(|a| a.to_string()).collect(), ..Run::default() }, &fact(), Duration::from_secs(limit)).0;
+        let ok = run(&me, &["--list"], 30).unwrap();
         assert!(ok.starts_with("Ended with code 0: "), "{ok}");
         assert!(ok.chars().count() <= OUTPUT_KEPT + 30);
-        let bad = execute(&me, &["--no-such-flag".into()], &fact(), Duration::from_secs(30)).unwrap_err();
+        let bad = run(&me, &["--no-such-flag"], 30).unwrap_err();
         assert!(bad.starts_with("Ended with code "), "{bad}");
-        let missing = execute("C:/no/such/program-anywhere", &[], &fact(), Duration::from_secs(5)).unwrap_err();
+        let missing = run("C:/no/such/program-anywhere", &[], 5).unwrap_err();
         assert!(missing.starts_with("Could not start it"), "{missing}");
+    }
+
+    #[test]
+    fn actions_saved_before_the_builders_read_as_what_they_were() {
+        let old = r#"{"holdS":0,"actions":[{"kind":"web","url":"https://example.com/hook?k=1","pictures":true},{"kind":"command","program":"C:/tools/notify.exe","args":["--now","a b"]}]}"#;
+        let mut t: Trigger = serde_json::from_str(old).unwrap();
+        assert_eq!(t.actions, vec![Action::web("https://example.com/hook?k=1", true), Action::command("C:/tools/notify.exe", &["--now", "a b"])]);
+        t.check().unwrap();
+        let Action::Web(r) = &t.actions[0] else { panic!() };
+        assert_eq!((r.method.as_str(), &r.body, r.pictures), ("POST", &Body::Standard, true));
+        let built = build(r, &fact());
+        assert_eq!((built.method.as_str(), built.url.as_str()), ("POST", "https://example.com/hook?k=1"));
+        assert!(built.headers.iter().any(|h| h.0 == "Content-Type" && h.1.starts_with("multipart/form-data; boundary=")));
+        let plain = build(&Request { pictures: false, ..r.clone() }, &fact());
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&plain.body.unwrap()).unwrap(), payload(&fact()), "the same JSON as ever");
+        let Action::Command(c) = &t.actions[1] else { panic!() };
+        assert_eq!((c.limit(), c.folder.as_str(), c.env.len()), (COMMAND_TIMEOUT, "", 0));
+        let got: Vec<_> = command(c, &fact()).get_args().map(|a| a.to_string_lossy().to_string()).collect();
+        assert_eq!(got, ["--now", "a b"]);
+        // and written back, a newer file still says what kind each is, under the old keys
+        let again: serde_json::Value = serde_json::to_value(&t).unwrap();
+        assert_eq!((again["actions"][0]["kind"].as_str(), again["actions"][0]["url"].as_str(), again["actions"][1]["program"].as_str()), (Some("web"), Some("https://example.com/hook?k=1"), Some("C:/tools/notify.exe")));
+        assert_eq!(serde_json::from_value::<Trigger>(again).unwrap(), t);
+    }
+
+    fn pair(name: &str, value: &str, secret: bool) -> Pair {
+        Pair { name: name.into(), value: value.into(), secret }
+    }
+
+    #[test]
+    fn a_request_is_built_with_each_value_written_for_its_place() {
+        let mut f = fact();
+        f.watch_name = "A \"b\" & c=d?\r\nX-Evil: 1 {{time}}".into();
+        let mut t = Trigger {
+            actions: vec![Action::Web(Request {
+                url: " https://example.com/w/{{watch.name}}?fixed=1 ".into(),
+                method: "put".into(),
+                params: vec![pair("name", "{{watch.name}}", false), pair("", "", false), pair("p c", "{{percent}}", false)],
+                headers: vec![pair("X-Watch", "{{watch.name}}", false), pair("Authorization", "Bearer tok-12345", true), pair("content-type", "application/vnd.x+json", false)],
+                body: Body::Json { text: "{\n  \"name\": \"{{watch.name}}\",\n  \"n\": {{percent}}\n}".into() },
+                ..Request::default()
+            })],
+            ..Trigger::default()
+        };
+        t.check().unwrap();
+        let Action::Web(r) = &t.actions[0] else { panic!() };
+        assert_eq!((r.method.as_str(), r.params.len()), ("PUT", 2), "the empty row is dropped");
+        let b = build(r, &f);
+        assert_eq!(b.url, "https://example.com/w/A%20%22b%22%20%26%20c%3Dd%3F%0D%0AX-Evil%3A%201%20%7B%7Btime%7D%7D?fixed=1&name=A%20%22b%22%20%26%20c%3Dd%3F%0D%0AX-Evil%3A%201%20%7B%7Btime%7D%7D&p%20c=12.3");
+        assert!(b.url.parse::<http::Uri>().is_ok());
+        assert_eq!(b.headers, vec![("User-Agent".to_string(), "Region Watch".to_string(), false), ("X-Watch".into(), "A \"b\" & c=d?X-Evil: 1 {{time}}".into(), false), ("Authorization".into(), "Bearer tok-12345".into(), true), ("content-type".into(), "application/vnd.x+json".into(), false)], "one line each, and the typed content type takes the place of the app's");
+        let body: serde_json::Value = serde_json::from_slice(b.body.as_ref().unwrap()).unwrap();
+        assert_eq!(body, serde_json::json!({ "name": f.watch_name, "n": 12.3 }));
+
+        let form = build(&Request { url: "https://example.com/".into(), body: Body::Form { fields: vec![pair("who", "{{watch.name}}", false), pair("a b", "1+1", false)] }, ..Request::default() }, &f);
+        assert_eq!(String::from_utf8(form.body.unwrap()).unwrap(), "who=A%20%22b%22%20%26%20c%3Dd%3F%0D%0AX-Evil%3A%201%20%7B%7Btime%7D%7D&a%20b=1%2B1");
+        assert!(form.headers.contains(&("Content-Type".into(), "application/x-www-form-urlencoded".into(), false)));
+        let text = build(&Request { url: "https://example.com/".into(), body: Body::Text { text: "{{watch.name}}!".into(), content_type: "text/markdown".into() }, ..Request::default() }, &f);
+        assert_eq!(String::from_utf8(text.body.unwrap()).unwrap(), format!("{}!", f.watch_name));
+        let none = build(&Request { url: "https://example.com/".into(), method: "GET".into(), body: Body::None, ..Request::default() }, &f);
+        assert!(none.body.is_none() && !none.headers.iter().any(|h| h.0 == "Content-Type"));
+    }
+
+    #[test]
+    fn a_request_that_cannot_work_is_refused_when_saving() {
+        let said = |r: Request| Trigger { actions: vec![Action::Web(r)], ..Trigger::default() }.check().unwrap_err();
+        let base = || Request { url: "https://example.com/x".into(), ..Request::default() };
+        assert!(said(Request { method: "TRACE".into(), ..base() }).contains("GET, POST, PUT, PATCH or DELETE"));
+        assert!(said(Request { url: "https://example.com/{{watch.nam}}".into(), ..base() }).contains("{{watch.nam}}"));
+        assert!(said(Request { url: "{{watch.name}}".into(), ..base() }).contains("http://"), "the address itself is typed, not a value");
+        assert!(said(Request { url: "ftp://example.com".into(), ..base() }).contains("http://"));
+        assert!(said(Request { headers: vec![pair("Bad Name", "x", false)], ..base() }).contains("cannot be the name of a header"));
+        assert!(said(Request { headers: vec![pair("Host", "evil.example", false)], ..base() }).contains("set by the app"));
+        assert!(said(Request { headers: vec![pair("", "value without a name", false)], ..base() }).contains("needs a name"));
+        assert!(said(Request { params: vec![pair("a", "{{nope}}", false)], ..base() }).contains("{{nope}}"));
+        assert!(said(Request { method: "GET".into(), ..base() }).contains("No body"), "a GET with the standard body");
+        let bad = said(Request { body: Body::Json { text: "{\n  \"a\": \"{{watch.name}}\",\n  \"b\": oops\n}".into() }, ..base() });
+        assert!(bad.contains("not valid JSON at line 3"), "{bad}");
+        assert!(said(Request { body: Body::Json { text: "{\"a\": {{watch.name}}}".into() }, ..base() }).contains("not valid JSON"), "a name outside quotes is caught with the sample name");
+        assert!(said(Request { body: Body::Json { text: "{\"a\": \"{{before}}\"}".into() }, ..base() }).contains("{{before}}"), "no picture paths in a request");
+        assert!(said(Request { body: Body::Multipart { fields: vec![], before: "a\"b".into(), after: String::new() }, ..base() }).contains("field name of a picture"));
+        assert!(said(Request { params: vec![pair("a", "b", false); MAX_ROWS + 1], ..base() }).contains("At most"));
+    }
+
+    #[test]
+    fn a_test_shows_what_was_sent_and_what_came_back_without_the_secrets() {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        std::thread::spawn(move || {
+            for request in server.incoming_requests() {
+                let token = request.headers().iter().find(|h| h.field.equiv("Authorization")).map(|h| h.value.to_string()).unwrap_or_default();
+                let code = if request.url().contains("no") { 403 } else { 200 };
+                let _ = request.respond(tiny_http::Response::from_string(format!("  you sent {token} to {}  ", "x".repeat(5000))).with_status_code(code));
+            }
+        });
+        let request = Request {
+            url: format!("http://127.0.0.1:{port}/hook/PATHSECRET"),
+            params: vec![pair("key", "PARAMSECRET", false)],
+            headers: vec![pair("Authorization", "Bearer HEADERSECRET", true), pair("X-Note", "open {{watch.id}}", false)],
+            body: Body::Json { text: "{\"n\":{{percent}}}".into() },
+            ..Request::default()
+        };
+        let mut f = fact();
+        f.test = true;
+        let (done, shown) = run_shown(&Action::Web(request.clone()), &f);
+        assert!(done.ok && done.result == "Answered 200" && done.test, "{done:?}");
+        assert_eq!(done.label, "http://127.0.0.1/…");
+        assert!(shown.sent.starts_with("POST http://127.0.0.1/…\nUser-Agent: Region Watch\nContent-Type: application/json\nAuthorization: ••••\nX-Note: open w1\n\n{\"n\":12.3}"), "{}", shown.sent);
+        assert!(shown.got.starts_with("200 OK · ") && shown.got.contains("you sent •••• to xxxx"), "{}", &shown.got[..120]);
+        assert!(shown.got.chars().count() < ANSWER_SHOWN + 60, "only the first part of the answer");
+        for text in [&shown.sent, &shown.got, &done.result, &done.label] {
+            assert!(!["PATHSECRET", "PARAMSECRET", "HEADERSECRET"].iter().any(|s| text.contains(s)), "{text}");
+        }
+        // a refusal keeps a short piece of the answer in the log, again without the secret
+        let no = Request { url: format!("http://127.0.0.1:{port}/no/PATHSECRET"), ..request };
+        let (done, _) = run_shown(&Action::Web(no), &f);
+        assert!(!done.ok && done.result.starts_with("Answered 403: you sent •••• to xxx") && done.result.chars().count() <= ANSWER_LOGGED + 20, "{}", done.result);
+    }
+
+    #[test]
+    fn a_request_that_may_have_arrived_is_only_sent_again_when_that_is_harmless() {
+        // a server that takes the request and hangs up without an answer
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let taken = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = taken.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut buffer = [0u8; 2048];
+                let _ = std::io::Read::read(&mut &stream, &mut buffer);
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+        let quick = [Duration::from_millis(10), Duration::from_millis(10)];
+        let ask = |method: &str, body: Body| send(&Request { url: format!("http://127.0.0.1:{port}/x"), method: method.into(), body, ..Request::default() }, &fact(), &quick).0.unwrap_err();
+        let post = ask("POST", Body::Standard);
+        assert!(post.starts_with("No answer") && post.ends_with("(not sent again: it may have arrived)"), "{post}");
+        assert_eq!(taken.swap(0, std::sync::atomic::Ordering::SeqCst), 1, "a POST is not posted twice");
+        let patch = ask("PATCH", Body::Standard);
+        assert!(patch.ends_with("(not sent again: it may have arrived)"), "{patch}");
+        assert_eq!(taken.swap(0, std::sync::atomic::Ordering::SeqCst), 1);
+        for (method, body) in [("GET", Body::None), ("PUT", Body::Standard), ("DELETE", Body::None)] {
+            let said = ask(method, body);
+            assert!(said.ends_with("(gave up after 3 tries)"), "{method}: {said}");
+            assert_eq!(taken.swap(0, std::sync::atomic::Ordering::SeqCst), 3, "{method}");
+        }
+    }
+
+    /// Not a test of its own: the program for the test below. Says its last argument and
+    /// two values of its environment, as JSON.
+    #[test]
+    #[ignore]
+    fn says_what_it_was_given() {
+        let args: Vec<String> = std::env::args().collect();
+        println!("GIVEN{}NEVIG", serde_json::json!({ "count": args.len(), "last": args.last(), "extra": std::env::var("EXTRA").ok(), "name": std::env::var("REGION_WATCH_NAME").ok(), "dir": std::env::current_dir().ok() }));
+    }
+
+    #[test]
+    fn a_name_full_of_trouble_reaches_a_command_as_one_argument() {
+        let mut f = fact();
+        f.watch_name = "x \"q\" 'a' ; & | $(whoami) `id` %PATH% ^ < > \\\" end\\\nsecond line\ttab".into();
+        let me = std::env::current_exe().unwrap().to_string_lossy().to_string();
+        let dir = std::env::temp_dir();
+        let mut t = Trigger {
+            actions: vec![Action::Command(Run {
+                program: me,
+                args: ["--ignored", "--exact", "--nocapture", "trigger::tests::says_what_it_was_given", "name={{watch.name}}|{{percent}}"].map(String::from).to_vec(),
+                folder: dir.to_string_lossy().into_owned(),
+                env: vec![pair("EXTRA", "{{watch.name}} / {{after}}", false)],
+                limit_s: 0,
+            })],
+            ..Trigger::default()
+        };
+        t.check().unwrap();
+        let Action::Command(run) = &t.actions[0] else { panic!() };
+        assert_eq!(run.limit_s, 60);
+        let (said, shown) = execute(run, &f, Duration::from_secs(30));
+        let said = said.unwrap();
+        let given: serde_json::Value = serde_json::from_str(said.split("GIVEN").nth(1).unwrap().split("NEVIG").next().unwrap()).unwrap();
+        assert_eq!(given["count"], 6, "five arguments and the program: the name added none");
+        assert_eq!(given["last"], format!("name={}|12.3", f.watch_name), "whole, to the last character");
+        assert_eq!(given["extra"], format!("{} / C:/pics/w1/1_after.png", f.watch_name));
+        assert_eq!(given["name"], f.watch_name);
+        assert_eq!(std::fs::canonicalize(given["dir"].as_str().unwrap()).unwrap(), std::fs::canonicalize(&dir).unwrap());
+        assert!(shown.sent.contains("\n5: name=x \"q\" 'a' ;") && shown.sent.contains("\nin "), "{}", shown.sent);
+        assert!(shown.got.starts_with("Ended with code 0 · "), "{}", shown.got);
+    }
+
+    #[test]
+    fn a_command_that_reads_its_arguments_again_gets_no_values_in_them() {
+        let said = |program: &str, args: &[&str]| Trigger { actions: vec![Action::command(program, args)], ..Trigger::default() }.check();
+        for (program, args) in [
+            ("C:\\Scripts\\go.bat", vec!["{{watch.name}}"]),
+            ("C:\\Scripts\\GO.CMD", vec!["x", "{{percent}}"]),
+            ("cmd.exe", vec!["/c", "echo {{watch.name}}"]),
+            ("cmd", vec!["/c", "echo", "{{watch.name}}"]),
+            ("powershell", vec!["-NoProfile", "-Command", "Write-Host {{watch.name}}"]),
+            ("powershell.exe", vec!["{{watch.name}}"]),
+            ("pwsh", vec!["-c", "echo {{watch.name}}"]),
+            ("/bin/sh", vec!["-c", "echo {{watch.name}}"]),
+            ("bash", vec!["-lc", "echo {{watch.name}}"]),
+        ] {
+            let why = said(program, &args).expect_err(program);
+            assert!(why.contains("cannot go into its arguments") && why.contains("REGION_WATCH_"), "{program}: {why}");
+        }
+        // the same commands without a value in the arguments, and the safe ways with one
+        for (program, args) in [
+            ("C:\\Scripts\\go.bat", vec!["fixed"]),
+            ("cmd", vec!["/c", "echo fixed"]),
+            ("powershell", vec!["-NoProfile", "-Command", "(New-Object Media.SoundPlayer 'x.wav').PlaySync()"]),
+            ("powershell", vec!["-NoProfile", "-File", "C:\\s.ps1", "{{watch.name}}"]),
+            ("pwsh", vec!["script.ps1", "{{watch.name}}"]),
+            ("/bin/sh", vec!["/path/script.sh", "{{watch.name}}"]),
+            ("bash", vec!["--norc", "script.sh", "{{watch.name}}"]),
+            ("python3", vec!["s.py", "{{watch.name}}", "{{before}}", "{{after}}"]),
+        ] {
+            said(program, &args).unwrap_or_else(|e| panic!("{program} {args:?}: {e}"));
+        }
+        let run = |r: Run| Trigger { actions: vec![Action::Command(r)], ..Trigger::default() }.check().unwrap_err();
+        assert!(run(Run { program: "x".into(), args: vec!["{{nope}}".into()], ..Run::default() }).contains("{{nope}}"));
+        assert!(run(Run { program: "x".into(), env: vec![pair("A=B", "1", false)], ..Run::default() }).contains("environment value"));
+        assert!(run(Run { program: "x".into(), env: vec![pair("region_watch_name", "1", false)], ..Run::default() }).contains("the app's own"));
+        // the command itself takes no values: it is started exactly as typed
+        let typed = Run { program: "{{watch.name}}".into(), ..Run::default() };
+        assert_eq!(command(&typed, &fact()).get_program(), "{{watch.name}}");
+        let mut long = Trigger { actions: vec![Action::Command(Run { program: "x".into(), limit_s: 99_999, ..Run::default() })], ..Trigger::default() };
+        long.check().unwrap();
+        assert_eq!(long.actions[0], Action::Command(Run { program: "x".into(), limit_s: MAX_LIMIT_S, ..Run::default() }));
     }
 
     /// Not a test of its own: the slow program for the test below.
@@ -717,7 +1375,7 @@ mod tests {
         let me = std::env::current_exe().unwrap().to_string_lossy().to_string();
         let args = ["--ignored".to_string(), "--exact".into(), "trigger::tests::only_waits_a_few_seconds".into()];
         let started = Instant::now();
-        let said = execute(&me, &args, &fact(), Duration::from_secs(1)).unwrap_err();
+        let said = execute(&Run { program: me, args: args.to_vec(), ..Run::default() }, &fact(), Duration::from_secs(1)).0.unwrap_err();
         assert!(said.starts_with("Stopped after 1 seconds"), "{said}");
         assert!(started.elapsed() < Duration::from_secs(4), "it did not wait for the program to end by itself");
     }
@@ -755,9 +1413,9 @@ mod tests {
 
     #[test]
     fn quotes_around_a_program_path_are_not_part_of_it() {
-        let mut t = Trigger { actions: vec![Action::Command { program: "  \"C:\\Program Files\\Tool\\tool.exe\" ".into(), args: vec!["  kept as typed ".into(), String::new()] }], ..Default::default() };
+        let mut t = Trigger { actions: vec![Action::command("  \"C:\\Program Files\\Tool\\tool.exe\" ", &["  kept as typed ", ""])], ..Default::default() };
         t.check().unwrap();
-        let Action::Command { program, args } = &t.actions[0] else { panic!() };
+        let Action::Command(Run { program, args, .. }) = &t.actions[0] else { panic!() };
         assert_eq!(program, "C:\\Program Files\\Tool\\tool.exe");
         assert_eq!(args, &["  kept as typed ".to_string(), String::new()], "arguments are passed on exactly, spaces and empty ones too");
     }

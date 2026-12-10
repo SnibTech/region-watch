@@ -396,7 +396,7 @@ mod tests {
         std::fs::write(pictures.join("w1").join("thumb.png"), b"png-bytes").unwrap();
         std::fs::write(dir.join("secret.txt"), b"not a picture").unwrap();
         let (mut config, _, _) = store::load_config(&dir.join("config.json"), &pictures.to_string_lossy());
-        config.watches.push(store::Watch { id: "w1".into(), name: "Build status".into(), x: 0, y: 0, w: 30, h: 20, interval_ms: 2000, threshold: 1.5, ignore_faint: true, quiet_s: 30, notify: true, enabled: true, window: None, trigger: crate::trigger::Trigger { actions: vec![crate::trigger::Action::Web { url: "https://hooks.example.com/SECRET?k=1".into(), pictures: false }, crate::trigger::Action::Command { program: "C:/tools/hidden-program.exe".into(), args: vec!["hidden-argument".into()] }], ..Default::default() } });
+        config.watches.push(store::Watch { id: "w1".into(), name: "Build status".into(), x: 0, y: 0, w: 30, h: 20, interval_ms: 2000, threshold: 1.5, ignore_faint: true, quiet_s: 30, notify: true, enabled: true, window: None, trigger: crate::trigger::Trigger { actions: vec![crate::trigger::Action::web("https://hooks.example.com/SECRET?k=1", false), crate::trigger::Action::command("C:/tools/hidden-program.exe", &["hidden-argument"])], ..Default::default() } });
         let shared = Arc::new(Shared {
             config_file: dir.join("config.json"),
             config: std::sync::Mutex::new(config),
@@ -428,7 +428,7 @@ mod tests {
         assert_eq!(state["watches"][0]["name"], "Build status");
         assert_eq!(state["watches"][0]["status"], "watching");
         assert!(!body.contains("pictures"), "the folder's place on disk is not told");
-        assert_eq!(state["watches"][0]["does"], serde_json::json!(["Web address", "Command"]));
+        assert_eq!(state["watches"][0]["does"], serde_json::json!(["Web request", "Command"]));
         for secret in ["SECRET", "hooks.example.com", "hidden-program", "hidden-argument"] {
             assert!(!body.contains(secret), "{secret} is not told to the page");
         }

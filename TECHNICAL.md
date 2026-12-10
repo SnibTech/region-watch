@@ -27,18 +27,62 @@ A change that fails the colour or the hours is still recorded, and History says 
 **Then** any of these happen:
 
 - the desktop notification, as before;
-- **a web address is called:** a POST with JSON (`app`, `test`, `watch.id`, `watch.name`, `time`, `timeMs`, `percent`, `picture.width`, `picture.height`). With "Send the before and after pictures along" it is a multipart form instead: the same JSON as the field `event`, and the files `before` and `after` (PNG). It waits 10 seconds for an answer. No answer, a 5xx or a 429 is tried again after 5 and after 30 seconds, then given up; any other refusal is not tried again;
+- **a web request is sent:** built on the screen like in a request tool. A method (GET, POST, PUT, PATCH, DELETE), the address, parameters and headers as rows, and a body: none, JSON, a form (`application/x-www-form-urlencoded`), a form with the pictures (`multipart/form-data`: fields, and the before and after pictures as PNG files under the field names you give), or any text with its content type. "The change as JSON (as before)" is what every earlier version sent, and what a web address saved by an earlier version still sends, unchanged: a POST with JSON (`app`, `test`, `watch.id`, `watch.name`, `time`, `timeMs`, `percent`, `picture.width`, `picture.height`), or with "Send the before and after pictures along" a multipart form with that JSON as the field `event` and the files `before` and `after`. It waits 10 seconds for an answer, follows at most 3 redirects and reads at most 64 KB of the answer. An answer of 429 or 5xx is asked again after 5 and after 30 seconds, then given up; any other refusal is not asked again. **No answer at all** is asked again only when that cannot double anything: always for GET, PUT and DELETE, and for POST and PATCH only when the request never left this computer (the name was not found, the connection was refused). A POST or PATCH that may have arrived is not sent a second time, so a message is not posted twice; History says "not sent again: it may have arrived";
+- **a command is run:** the command (typed or chosen with Browse), its arguments as rows, optionally the folder to run it in, extra environment values, and after how many seconds to stop it (60 unless changed, 600 at most). It is started directly: no shell reads anything, so `;`, `&`, `|`, `$VAR` and `%VAR%` are plain text, and one row is one argument whatever it holds. The change also comes in the environment: `REGION_WATCH_NAME`, `REGION_WATCH_ID`, `REGION_WATCH_TIME` (milliseconds since 1970), `REGION_WATCH_PERCENT`, `REGION_WATCH_BEFORE` and `REGION_WATCH_AFTER` (the picture files), `REGION_WATCH_TEST` (1 for the Test button). When its time is up it is stopped, together with everything it started. A command that ends in time is left alone with what it started, so it may open an app that stays; output that such a leftover still holds open is not waited for. On a Mac `/opt/homebrew/bin` and `/usr/local/bin` are added to `PATH`, which an app started from the Dock does not have. To run a script, name its interpreter as the command and the script as the first argument. A command saved by an earlier version runs as it did.
+
+### Values from the change
+
+A text of a request or a command can hold places for values, typed as `{{watch.name}}` or put in with "Insert a value":
+
+| Value | What it is |
+| --- | --- |
+| `{{watch.name}}` | the watch's name, as you typed it |
+| `{{watch.id}}` | the watch's id |
+| `{{time}}` | the time of the change, `2026-01-31T14:05:09Z` |
+| `{{timeMs}}` | the same, in milliseconds since 1970 |
+| `{{time.local}}` | the same in this computer's time, `2026-01-31 15:05:09` |
+| `{{percent}}` | how much of the area changed, one decimal |
+| `{{picture.width}}`, `{{picture.height}}` | the size of the pictures |
+| `{{test}}` | `true` for the Test button, else `false` |
+| `{{before}}`, `{{after}}` | commands only: the paths of the two picture files |
+
+Every value is something you typed (the name) or the app measured or made. Nothing read from the screen or the network is ever a value.
+
+How a value is written depends on where it lands, and that is done for you:
+
+- in the address and in parameters it is percent-encoded, so it cannot end the path or start another parameter;
+- in a JSON body (and in a form field that holds JSON) it is escaped for a JSON text: quotes, backslashes and line ends cannot break out of the quotes they stand in;
+- in a header, line ends and other control characters are taken out, so it stays one header;
+- in a form it is encoded by the form; in a text body and in a command it is put in as it is.
+
+In a command a value stays inside its row: it never becomes a second argument, and the command itself takes no values. A value is put in once and not read again, so a name that itself holds `{{time}}` stays those characters.
+
+Saving refuses a place for a value that does not exist, and a JSON body that is not JSON once made-up values (among them a name full of quotes and line ends) are put in, with the line of the mistake.
+
+**Commands that read their arguments a second time get no values in their arguments.** A `.bat` or `.cmd` file is run by `cmd.exe`, which reads the whole line again, and no quoting makes arbitrary text safe there; the same goes for `cmd` itself, for `powershell` without `-File` or with `-Command`, and for a shell with `-c`. Saving refuses those with the reason. Fixed arguments are fine, and inside such a script the `REGION_WATCH_…` environment values are there to read.
+
+### Start from…
+
+Requests and commands already filled in. The request formats were read from each service's own documentation on 2026-12-09; none was sent to the real service, only to a stand-in on this computer, so a first Test with your own address is the proof.
+
+- **Plain JSON (as before).**
+- **Discord, a message / with both pictures:** POST to the webhook address; JSON `content`, or a multipart form with `payload_json` (the `content` and an `attachments` list) and the files `files[0]` and `files[1]`.
+- **Slack, a message:** POST JSON `text` to an incoming webhook. Slack's incoming webhooks take no files.
+- **Telegram, a message / both pictures:** `sendMessage` with JSON `chat_id` and `text`; `sendMediaGroup` as a multipart form with `chat_id`, `media` (a JSON list that names the files as `attach://before` and `attach://after`) and the two files.
+- **ntfy:** POST to the topic's address with the message as the body, and the headers `Title` and `Tags`. ntfy takes one file per message, so no preset sends the pictures.
+- **Home Assistant, a webhook trigger:** POST JSON to `/api/webhook/<id>`; the automation reads it as `trigger.json`. Home Assistant answers 200 even for an id it does not know, and takes only requests from the local network unless the trigger's `local_only` is switched off.
+- **Commands:** play a sound, run a PowerShell script (Windows) or a shell script (macOS, Linux), run a Python script, open a file or app, copy the after picture to a folder. PowerShell may refuse to run scripts until its execution policy allows them.
 - **a program is run:** the program and its arguments, one per line, passed on exactly as typed (a line with only `""` is an empty argument). It is started directly: no shell reads the line, so `;`, `&`, `|`, `$VAR` and `%VAR%` are plain text, and nothing from the screen or the network is ever put on the command line. The change comes in the environment: `REGION_WATCH_NAME`, `REGION_WATCH_ID`, `REGION_WATCH_TIME` (milliseconds since 1970), `REGION_WATCH_PERCENT`, `REGION_WATCH_BEFORE` and `REGION_WATCH_AFTER` (the picture files), `REGION_WATCH_TEST` (1 for the Test button). After 60 seconds it is stopped, together with everything it started. A program that ends in time is left alone with what it started, so a command may open an app that stays; output that such a leftover still holds open is not waited for. On a Mac `/opt/homebrew/bin` and `/usr/local/bin` are added to `PATH`, which an app started from the Dock does not have. To run a script, name its interpreter as the program and the script as the first argument.
 
-Every action has a **Test** button that runs it once, marked as a test, with the watch's latest picture.
+Every action has a **Test** button that runs it once, marked as a test, with the watch's latest picture, and shows what happened: for a request **What was sent** (method, address as `https://host/…`, headers with secret ones as dots, the body) and **What came back** (status, time taken, the first 2,000 characters of the answer); for a command **What ran** (the command and each argument as it was handed over) and **What it printed** (exit code, time taken, the end of its output).
 
 Limits that cannot be switched off:
 
-- A watch with a web address or a program fires at most every 5 seconds, whatever its quiet time, and at most 30 times in an hour. A watch that only notifies behaves as before.
+- A watch with a web request or a command fires at most every 5 seconds, whatever its quiet time, and at most 30 times in an hour. A watch that only notifies behaves as before.
 - A watch runs its actions one after the other, in the order on the screen, and one batch at a time; a change that fires while the last batch is still running is noted as skipped. A web address that does not answer can therefore hold the next action back for up to about a minute.
-- A program runs with your rights on this computer. The screen says so where you set it up.
-- A web address may hold a secret. It is kept in the settings file on this computer and typed in a hidden field; History, the log and the page for other devices only ever show `https://host/…`.
-- Only this window can create or change actions. The page for other devices cannot see or touch them: it is told nothing but the words "Web address" and "Command".
+- A command runs with your rights on this computer. The screen says so where you set it up.
+- A request may hold secrets. The address is typed in a hidden field, and a header can be ticked **Secret** (it is ticked by itself for Authorization and for names with key, token, secret, password or cookie). They are kept in the settings file on this computer. History, the log, the Test panes and the page for other devices only ever show the address as `https://host/…` and a secret header as dots; a secret that the answer repeats is dotted out there too.
+- Only this window can create or change actions. The page for other devices cannot see or touch them: it is told nothing but the words "Web request" and "Command".
 
 History shows under each change what its actions did (answered 200, gave up after 3 tries, ended with code 1 and the last 2,000 characters the program printed, stopped after 60 seconds). The log is `triggers.jsonl` in the watch's folder and is cleaned up with the changes.
 
@@ -83,7 +127,9 @@ The private key is not in this repository. `tools/latest.mjs` reads it from `~/.
 - `src-tauri/src/web.rs` and `src-tauri/remote/`: the web page for other devices and the small server behind it.
 - `src-tauri/src/push.rs`: notifications in those browsers (web push).
 - `src-tauri/src/proc.rs`: runs another program with a time limit, stops it with everything it started, keeps the end of its output.
-- `src-tauri/src/trigger.rs`: when a change counts (stays, colour, hours, limits) and what it does (web address, program), with the log.
+- `src-tauri/src/trigger.rs`: when a change counts (stays, colour, hours, limits) and what it does (web request, command), with the log.
+- `src-tauri/src/fill.rs`: the values from the change and how each is written for the place it lands in.
+- `src-tauri/src/presets.rs`: the requests and commands to start from.
 - `src-tauri/src/update.rs`: looks for a newer version on GitHub and installs it when asked. `tools/latest.mjs` signs a release's files.
 - `src-tauri/src/access.rs`: the macOS Screen Recording permission (always allowed on Windows).
 - `src-tauri/src/store.rs`: the settings file, the per-watch change log and the clean-up of old changes.

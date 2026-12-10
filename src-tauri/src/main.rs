@@ -2,6 +2,8 @@
 
 mod access;
 mod compare;
+mod fill;
+mod presets;
 mod net;
 #[cfg(target_os = "linux")]
 mod wayland;
@@ -539,17 +541,32 @@ fn trigger_log(shared: State<App>, id: String) -> Vec<trigger::Done> {
 /// The Test button of one action: runs it once, now, marked as a test, with the watch's
 /// latest picture. Works on the watch as it is in the window, saved or not.
 #[tauri::command(async)]
-fn test_action(shared: State<App>, mut watch: Watch, index: usize) -> Result<trigger::Done, String> {
+fn test_action(shared: State<App>, mut watch: Watch, index: usize) -> Result<serde_json::Value, String> {
     watch.trigger.check()?;
     let action = watch.trigger.actions.get(index).ok_or("That action is gone.")?.clone();
     let dir = shared.folder().join(if watch.id.is_empty() { "test" } else { &watch.id });
     let picture = dir.join("thumb.png");
     let fact = trigger::Fact { watch_id: watch.id.clone(), watch_name: watch.name.trim().to_string(), time: now_ms(), percent: 100.0, w: watch.w, h: watch.h, before: picture.clone(), after: picture, test: true };
-    let done = trigger::run(&action, &fact);
+    let (done, shown) = trigger::run_shown(&action, &fact);
     if !watch.id.is_empty() {
         trigger::append(&dir, &done);
     }
-    Ok(done)
+    Ok(json!({ "ok": done.ok, "result": done.result, "ms": done.ms, "sent": shown.sent, "got": shown.got }))
+}
+
+/// What the "When it changes" screen offers: the values a text can hold and the requests
+/// and commands to start from, for this system.
+#[tauri::command]
+fn action_help() -> serde_json::Value {
+    json!({ "values": fill::NAMES, "files": fill::FILES, "requests": presets::requests(), "commands": presets::commands(std::env::consts::OS) })
+}
+
+/// The Browse buttons of a command: a file to run, or the folder to run it in.
+#[tauri::command(async)]
+fn choose_path(app: AppHandle, folder: bool) -> Option<String> {
+    let dialog = app.dialog().file().set_title(if folder { "Folder to run the command in" } else { "Command to run" });
+    let picked = if folder { dialog.blocking_pick_folder() } else { dialog.blocking_pick_file() };
+    picked?.into_path().ok().map(|p| p.to_string_lossy().to_string())
 }
 
 /// A saved picture as a data URL. `path` is "<watch id>/<file>" inside the captures folder.
@@ -1018,6 +1035,8 @@ fn main() {
             history,
             trigger_log,
             test_action,
+            action_help,
+            choose_path,
             picture,
             save_settings,
             remote_status,

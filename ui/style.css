@@ -165,3 +165,19 @@ html:has(body.picker) { background: transparent; }
 .buttons .btn.narrow { flex: none; width: 44px; padding: 0; display: flex; align-items: center; justify-content: center; }
 .row .tick { width: 18px; height: 18px; flex: none; border-radius: 4px; border: 1px solid var(--line-strong); display: flex; align-items: center; justify-content: center; font-size: 13px; line-height: 1; }
 .row.pick.on .tick { background: var(--amber); border-color: var(--amber); color: #16171B; }
+
+/* request and command builders */
+.card h3 { margin: 4px 0 0; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--soft); }
+.card .line > select[data-do-change] { width: auto; max-width: 240px; min-height: 36px; }
+.card .line > .push { flex: 1; }
+.card .line > input { flex: 1; min-width: 0; }
+.card select.narrow, .card input.narrow { width: 104px; flex: none; }
+input[type=number] { min-height: 40px; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--line-strong); background: var(--well); font: inherit; color: inherit; }
+.rows { display: flex; flex-direction: column; gap: 6px; }
+.rows .add { align-self: flex-start; padding: 4px 0; }
+.kv { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr) auto auto; gap: 6px; align-items: center; }
+.kv.one { grid-template-columns: minmax(0, 1fr) auto; }
+.kv.two { grid-template-columns: 1fr 1fr; align-items: end; }
+.kv .hide { display: flex; align-items: center; gap: 4px; font-size: 12px; color: var(--soft); }
+.kv > .link { min-width: 28px; font-size: 18px; line-height: 1; }
+pre.shown { margin: 0; padding: 8px 10px; max-height: 220px; overflow: auto; border-radius: 8px; background: var(--well); border: 1px solid var(--line); font: 12px/1.4 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
