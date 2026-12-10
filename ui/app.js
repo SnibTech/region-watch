@@ -1147,9 +1147,10 @@ $('#settings').addEventListener('change', async (e) => {
   if (key === 'remote') { remoteInfo = null; e.target.disabled = true; $('#remote-note').textContent = e.target.checked ? 'Starting…' : 'Stopping…'; }
   try { await call('save_settings', { settings }); } finally { await refresh(); }
 });
-// Esc closes what an "i" opened.
-$('#settings').addEventListener('keydown', (e) => {
-  if (e.key !== 'Escape' || !infoOpen.size) return;
+// Esc closes what an "i" opened, wherever the focus is: a click does not move it to the
+// button on a Mac, so the page as a whole listens.
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || !infoOpen.size || view !== 'settings') return;
   for (const key of [...infoOpen]) setInfo(key, false);
   e.preventDefault();
 });
