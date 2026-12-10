@@ -164,7 +164,10 @@ function statusOf(item) {
 // again until the button is pressed.
 function sharingBanner() {
   if (state.sharing !== 'stopped') return '';
-  return '<div class="banner bad long"><span>The screen is not being shared with Region Watch, so nothing is being watched. Share the same screen as before, so that every watch finds its area.</span><button type="button" class="btn small" data-do="share">Share the screen again</button></div>';
+  // something failed: said as it is, not as if the screen had been refused or stopped
+  const said = state.sharingTrouble ? esc(state.sharingTrouble) + ' Try again, and share the same screen as before.'
+    : 'The screen is not being shared with Region Watch, so nothing is being watched. Share the same screen as before, so that every watch finds its area.';
+  return `<div class="banner bad long"><span>${said}</span>` + '<button type="button" class="btn small" data-do="share">Share the screen again</button></div>';
 }
 
 // Something that went wrong while starting, such as a settings file that could not be read.

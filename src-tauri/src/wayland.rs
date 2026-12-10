@@ -82,7 +82,60 @@ enum State {
     Off,
     Asking,
     On { screens: Arc<Vec<Screen>>, stop: pipewire::channel::Sender<bool> },
-    Stopped(&'static str),
+    Stopped(Ended),
+}
+
+/// Why a share is not running. The user saying no, the user stopping it, and the desktop's
+/// own parts failing are three things, and only the first two are the user's doing.
+#[derive(Debug, Clone, PartialEq)]
+enum Ended {
+    /// The user closed the desktop's question, or chose no screen.
+    Refused,
+    /// The desktop ended the share. With what its picture stream reported, when it did.
+    Stopped(Option<String>),
+    /// A part did not work: which one, and its own error.
+    Failed(&'static str, String),
+}
+
+const PORTAL: &str = "asking the desktop's screen sharing service (xdg-desktop-portal)";
+const PIPEWIRE: &str = "receiving the pictures (PipeWire)";
+
+impl Ended {
+    /// The sentence for the watch's row.
+    fn why(&self) -> String {
+        match self {
+            Ended::Refused => REFUSED.into(),
+            Ended::Stopped(None) => STOPPED.into(),
+            Ended::Stopped(Some(e)) => format!("Screen sharing ended, so nothing is being watched. The desktop's picture stream reported: {e}. Press \"Share the screen again\" at the top of Region Watch to go on."),
+            Ended::Failed(what, e) => format!("The screen could not be shared, so nothing is being watched: {what} failed ({e}). Press \"Share the screen again\" at the top of Region Watch to try again."),
+        }
+    }
+
+    /// For the banner at the top: only when something failed, in place of its usual words.
+    fn trouble(&self) -> Option<String> {
+        match self {
+            Ended::Refused | Ended::Stopped(None) => None,
+            Ended::Stopped(Some(e)) => Some(format!("Screen sharing ended, so nothing is being watched. The desktop's picture stream reported: {e}.")),
+            Ended::Failed(what, e) => Some(format!("The screen could not be shared, so nothing is being watched: {what} failed ({e}).")),
+        }
+    }
+}
+
+/// What the desktop's answer to the question means: only its "cancelled" is a refusal.
+fn asked(e: ashpd::Error) -> Ended {
+    match e {
+        ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled) => Ended::Refused,
+        other => Ended::Failed(PORTAL, other.to_string()),
+    }
+}
+
+/// What failed, when the share is not running because something failed. None when the
+/// user refused or stopped it, and while it runs.
+pub fn trouble() -> Option<String> {
+    match &share().state {
+        State::Stopped(ended) => ended.trouble(),
+        _ => None,
+    }
 }
 
 struct Share {
@@ -166,7 +219,7 @@ pub fn capture(r: Rect) -> Result<RgbaImage, String> {
                 return Err(ASKING.into());
             }
             State::Asking => return Err(ASKING.into()),
-            State::Stopped(why) => return Err((*why).into()),
+            State::Stopped(ended) => return Err(ended.why()),
             State::On { screens, .. } => screens.clone(),
         }
     };
@@ -228,9 +281,9 @@ pub fn screens() -> Vec<Rect> {
 type Shared = Vec<(u32, (i32, i32), (u32, u32))>;
 
 /// Asks the desktop for the share. With a token it still accepts, nothing is shown.
-fn ask(token: Option<&str>) -> Result<(Shared, Option<String>, ashpd::desktop::Session<Screencast>), String> {
+fn ask(token: Option<&str>) -> Result<(Shared, Option<String>, ashpd::desktop::Session<Screencast>), Ended> {
     pollster::block_on(async {
-        let e = |e: ashpd::Error| e.to_string();
+        let e = asked;
         let proxy = Screencast::new().await.map_err(e)?;
         let session = proxy.create_session(Default::default()).await.map_err(e)?;
         let mut pick = SelectSourcesOptions::default().set_sources(SourceType::MONITOR).set_multiple(true).set_cursor_mode(CursorMode::HIDDEN).set_persist_mode(PersistMode::ExplicitlyRevoked);
@@ -248,7 +301,7 @@ fn ask(token: Option<&str>) -> Result<(Shared, Option<String>, ashpd::desktop::S
             })
             .collect();
         if screens.is_empty() {
-            return Err("no screen was chosen".to_string());
+            return Err(Ended::Refused);
         }
         Ok((screens, answer.restore_token().map(|t| t.to_string()), session))
     })
@@ -259,10 +312,10 @@ fn session(run: u64, token_file: Option<PathBuf>) {
     let token = token_file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
     let (found, new_token, portal) = match ask(token.as_deref()) {
         Ok(v) => v,
-        Err(_) => {
+        Err(ended) => {
             let mut s = share();
             if s.run == run {
-                s.state = State::Stopped(REFUSED);
+                s.state = State::Stopped(ended);
             }
             return;
         }
@@ -277,8 +330,9 @@ fn session(run: u64, token_file: Option<PathBuf>) {
     let mut s = share();
     if s.run == run {
         s.state = match ended_by_us {
-            Ok(true) => State::Off,
-            _ => State::Stopped(STOPPED),
+            Ok(None) => State::Off,
+            Ok(Some(ended)) => State::Stopped(ended),
+            Err(e) => State::Stopped(Ended::Failed(PIPEWIRE, e)),
         };
     }
 }
@@ -298,15 +352,17 @@ fn keep_token(file: &std::path::Path, token: &str) {
     }
 }
 
-/// Receives the shared screens' pictures until the share ends. Ok(true) when this app
-/// ended it, Ok(false) when the desktop did (the user pressed stop, or signed out).
-fn stream_all(run: u64, found: &Shared, screens: &Arc<Vec<Screen>>, portal: &Arc<ashpd::desktop::Session<Screencast>>) -> Result<bool, String> {
+/// Receives the shared screens' pictures until the share ends. Ok(None) when this app
+/// ended it, Ok(Some(..)) when the desktop did (the user pressed stop, or signed out), with
+/// the stream's own error when it gave one. Err when the pictures could not be received at all.
+fn stream_all(run: u64, found: &Shared, screens: &Arc<Vec<Screen>>, portal: &Arc<ashpd::desktop::Session<Screencast>>) -> Result<Option<Ended>, String> {
     let e = |e: pipewire::Error| e.to_string();
     pipewire::init();
     let main_loop = MainLoopRc::new(None).map_err(e)?;
     let context = ContextRc::new(&main_loop, None).map_err(e)?;
     let core = context.connect_rc(None).map_err(e)?;
     let by_us = std::rc::Rc::new(std::cell::Cell::new(false));
+    let broke: std::rc::Rc<std::cell::RefCell<Option<String>>> = Default::default();
 
     let wish = pod::object!(
         SpaTypes::ObjectParamFormat,
@@ -323,12 +379,15 @@ fn stream_all(run: u64, found: &Shared, screens: &Arc<Vec<Screen>>, portal: &Arc
     let mut alive = Vec::new();
     for (i, &(node, _, _)) in found.iter().enumerate() {
         let stream = StreamRc::new(core.clone(), "Region Watch", properties::properties! { *MEDIA_TYPE => "Video", *MEDIA_CATEGORY => "Capture", *MEDIA_ROLE => "Screen" }).map_err(e)?;
-        let (screens, quit) = (screens.clone(), main_loop.clone());
+        let (screens, quit, broke) = (screens.clone(), main_loop.clone(), broke.clone());
         let listener = stream
             .add_local_listener_with_user_data(VideoInfoRaw::default())
             .state_changed(move |_, _, old, new| {
                 // The desktop took the screen away: the user pressed stop in its sharing sign.
                 let gone = matches!(new, StreamState::Error(_)) || (matches!(old, StreamState::Streaming | StreamState::Paused) && matches!(new, StreamState::Unconnected));
+                if let StreamState::Error(said) = &new {
+                    broke.borrow_mut().get_or_insert_with(|| said.to_string());
+                }
                 if gone {
                     quit.quit();
                 }
@@ -410,12 +469,41 @@ fn stream_all(run: u64, found: &Shared, screens: &Arc<Vec<Screen>>, portal: &Arc
     {
         let mut s = share();
         if s.run != run {
-            return Ok(true); // given up on while the desktop was still asking
+            return Ok(None); // given up on while the desktop was still asking
         }
         s.state = State::On { screens: screens.clone(), stop };
     }
     main_loop.run();
     drop(over);
     drop(alive);
-    Ok(by_us.get())
+    let said = broke.borrow_mut().take();
+    Ok(if by_us.get() { None } else { Some(Ended::Stopped(said)) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failure_is_not_called_a_refusal_or_a_stop() {
+        // the user's own doing keeps its words
+        assert_eq!(asked(ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled)), Ended::Refused);
+        assert_eq!(Ended::Refused.why(), REFUSED);
+        assert_eq!(Ended::Stopped(None).why(), STOPPED);
+        assert_eq!((Ended::Refused.trouble(), Ended::Stopped(None).trouble()), (None, None));
+        // the desktop's service answering with an error is a failure, said with the error
+        let failed = asked(ashpd::Error::Response(ashpd::desktop::ResponseError::Other));
+        let Ended::Failed(what, error) = &failed else { panic!("{failed:?}") };
+        assert_eq!(*what, PORTAL);
+        let why = failed.why();
+        assert!(why.contains("xdg-desktop-portal") && why.contains(error.as_str()) && why.contains("try again"), "{why}");
+        assert!(why != REFUSED && why != STOPPED && !why.contains("was not shared") && !why.contains("was stopped"));
+        assert!(failed.trouble().unwrap().contains(error.as_str()));
+        // PipeWire not answering, and a stream that broke
+        let pipe = Ended::Failed(PIPEWIRE, "Creation failed".into());
+        assert!(pipe.why().contains("PipeWire") && pipe.why().contains("Creation failed"));
+        let broke = Ended::Stopped(Some("no more input formats".into()));
+        assert!(broke.why().contains("no more input formats") && broke.why() != STOPPED);
+        assert!(broke.trouble().unwrap().contains("no more input formats"));
+    }
 }

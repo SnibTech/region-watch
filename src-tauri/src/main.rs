@@ -677,6 +677,7 @@ fn get_state(app: AppHandle, shared: State<App>) -> serde_json::Value {
         "tray": tray_shown(),
         "screenAccess": access::allowed(),
         "sharing": sharing(),
+        "sharingTrouble": sharing_trouble(),
         "version": app.package_info().version.to_string(),
         "update": app.state::<update::Found>().version(),
         "notice": shared.notice.held().clone(),
@@ -948,6 +949,16 @@ fn sharing() -> Option<&'static str> {
     #[cfg(target_os = "linux")]
     if wayland::active() {
         return Some(wayland::status());
+    }
+    None
+}
+
+/// Linux on Wayland: what failed, when the screen is not shared because something failed
+/// and not because the user said no or stopped it.
+fn sharing_trouble() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    if wayland::active() {
+        return wayland::trouble();
     }
     None
 }
