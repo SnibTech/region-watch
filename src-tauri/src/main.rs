@@ -733,6 +733,9 @@ fn test_action(shared: State<App>, mut watch: Watch, index: usize) -> Result<ser
     let action = watch.trigger.actions.get(index).ok_or("That action is gone.")?.clone();
     let dir = shared.folder().join(if watch.id.is_empty() { "test" } else { &watch.id });
     let picture = dir.join("thumb.png");
+    if let Some(why) = trigger::no_test(&action, !watch.id.is_empty(), picture.is_file()) {
+        return Err(why.into());
+    }
     let fact = trigger::Fact { watch_id: watch.id.clone(), watch_name: watch.name.trim().to_string(), time: now_ms(), percent: 100.0, w: watch.w, h: watch.h, before: picture.clone(), after: picture, test: true };
     let (done, shown) = trigger::run_shown(&action, &fact);
     if !watch.id.is_empty() {

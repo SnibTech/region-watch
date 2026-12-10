@@ -137,8 +137,8 @@ pub fn commands(system: &str) -> Vec<Preset> {
 /// What the agent is asked. It reads this as words, not as code, so a value stays the one
 /// argument it is; but the watch's name is then part of what the agent is told.
 const AGENT_PROMPT: &str = "The watched area \"{{watch.name}}\" on my screen changed by {{percent}}%. Look at the picture {{after}} and say in one or two sentences what it shows now.";
-const AGENT: &str = "Starts Claude Code with the prompt in the second row and lets it read files, nothing else; its answer is kept in History. The prompt carries the watch's name, and the agent sees whatever the picture shows, so text in either reaches it as words: give an agent no more rights than the task needs. For another agent, put its command and options in place of these.";
-const AGENT_WINDOWS: &str = "Starts Claude Code with the prompt in the second row and lets it read files, nothing else; its answer is kept in History. The prompt carries the watch's name, and the agent sees whatever the picture shows, so text in either reaches it as words: give an agent no more rights than the task needs. For another agent, put its command and options in place of these. An agent installed as a .cmd file (through npm) cannot take values: use the one installed as an .exe.";
+const AGENT: &str = "Starts Claude Code with the prompt in the second row and lets it read files, nothing else; its answer is kept in History. If claude is not found, put its full path in the first row. The prompt carries the watch's name, and the agent sees whatever the picture shows, so text in either reaches it as words: give an agent no more rights than the task needs. An agent can take minutes, and while it runs, the watch's next changes skip all their actions: put the agent last and raise the quiet time. For another agent, put its command and options in place of these.";
+const AGENT_WINDOWS: &str = "Starts Claude Code with the prompt in the second row and lets it read files, nothing else; its answer is kept in History. If claude is not found, put its full path in the first row. The prompt carries the watch's name, and the agent sees whatever the picture shows, so text in either reaches it as words: give an agent no more rights than the task needs. An agent can take minutes, and while it runs, the watch's next changes skip all their actions: put the agent last and raise the quiet time. For another agent, put its command and options in place of these. An agent installed as a .cmd file (through npm) cannot take values: use the one installed as an .exe.";
 
 #[cfg(test)]
 mod tests {
@@ -250,6 +250,7 @@ mod tests {
         for system in ["windows", "macos", "linux"] {
             let p = commands(system).into_iter().find(|p| p.name == "Run an agent").unwrap();
             assert!(p.note.contains("The prompt carries the watch's name"), "{system}");
+            assert!(p.note.contains("put its full path in the first row") && p.note.contains("skip all their actions"), "{system}");
             assert_eq!(p.note.contains(".cmd"), system == "windows");
             let Action::Command(run) = checked(&p.action) else { panic!() };
             assert_eq!(crate::trigger::reads_again(&run.program, &run.args), None, "an agent reads its prompt as words");
@@ -264,7 +265,7 @@ mod tests {
 
     #[test]
     fn an_agent_that_is_a_cmd_file_is_refused_its_prompt() {
-        let Action::Command(mut run) = commands("windows").pop().unwrap().action else { panic!() };
+        let Action::Command(mut run) = commands("windows").into_iter().find(|p| p.name == "Run an agent").unwrap().action else { panic!() };
         run.program = "C:\\Users\\me\\AppData\\Roaming\\npm\\claude.cmd".into();
         let mut t = Trigger { actions: vec![Action::Command(run)], ..Trigger::default() };
         assert!(t.check().unwrap_err().starts_with("A .bat or .cmd file is run by cmd.exe"));

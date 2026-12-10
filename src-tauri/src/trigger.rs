@@ -858,27 +858,50 @@ pub fn command(run: &Run, fact: &Fact) -> Command {
         .env("REGION_WATCH_AFTER", &fact.after)
         .env("REGION_WATCH_TEST", if fact.test { "1" } else { "0" });
     // An app started from Finder or the Dock has a short PATH without Homebrew's folders, so
-    // "python3" or "terminal-notifier" would not be found, here or by the program itself.
-    #[cfg(target_os = "macos")]
-    cmd.env("PATH", with_usual(own_path(run, &values).or_else(|| std::env::var_os("PATH")), MAC_USUAL));
+    // "python3" or "terminal-notifier" would not be found, here or by the program itself; and
+    // one started by the desktop need not have the user's own ~/.local/bin, where "claude" is.
+    #[cfg(unix)]
+    cmd.env("PATH", with_usual(own_path(run, &values).or_else(|| std::env::var_os("PATH")), &usual(std::env::consts::OS, std::env::var_os("HOME").as_deref())));
     cmd
 }
 
-/// Where command line tools usually are on a Mac, besides what every app is given.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-const MAC_USUAL: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin"];
+/// Where command line tools usually are besides what every app is given: Homebrew's folders
+/// on a Mac, and on a Mac and on Linux the user's own `~/.local/bin`.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn usual(system: &str, home: Option<&std::ffi::OsStr>) -> Vec<std::path::PathBuf> {
+    let mut dirs: Vec<std::path::PathBuf> = if system == "macos" { vec!["/opt/homebrew/bin".into(), "/usr/local/bin".into()] } else { Vec::new() };
+    if let Some(home) = home.filter(|h| !h.is_empty() && system != "windows") {
+        dirs.push(std::path::Path::new(home).join(".local").join("bin"));
+    }
+    dirs
+}
+
+/// Does the command name a picture of the change in its arguments, folder or environment?
+fn names_a_picture(run: &Run) -> bool {
+    let names = |text: &str| fill::FILES.iter().any(|f| fill::names(text, f));
+    run.args.iter().any(|a| names(a)) || names(&run.folder) || run.env.iter().any(|e| names(&e.value))
+}
+
+/// Why Test cannot run this action now, when it cannot: a command that is handed a picture
+/// file, while the watch has none yet. (A web request sends its form without the files.)
+pub fn no_test(action: &Action, saved: bool, picture_there: bool) -> Option<&'static str> {
+    match action {
+        Action::Command(run) if !picture_there && names_a_picture(run) => Some(if saved { "This watch has no picture yet, and the command is handed one. Test it after the watch's first look." } else { "Save the watch first: the command is handed the watch's picture, and there is none before it is saved." }),
+        _ => None,
+    }
+}
 
 /// A PATH given in the command's own Environment rows: that one is built on, not replaced.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(unix), allow(dead_code))]
 fn own_path(run: &Run, values: &Values) -> Option<std::ffi::OsString> {
     run.env.iter().rev().find(|e| e.name == "PATH").map(|e| fill::fill(&e.value, values, As::Plain).into())
 }
 
 /// PATH with the usual folders added behind what is there, each once.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn with_usual(path: Option<std::ffi::OsString>, usual: &[&str]) -> std::ffi::OsString {
+#[cfg_attr(not(unix), allow(dead_code))]
+fn with_usual(path: Option<std::ffi::OsString>, usual: &[std::path::PathBuf]) -> std::ffi::OsString {
     let mut dirs: Vec<std::path::PathBuf> = path.as_deref().map(|p| std::env::split_paths(p).collect()).unwrap_or_default();
-    for dir in usual.iter().map(std::path::PathBuf::from) {
+    for dir in usual.iter().cloned() {
         if !dirs.contains(&dir) {
             dirs.push(dir);
         }
@@ -1387,7 +1410,7 @@ mod tests {
         assert_eq!(own.as_deref(), Some(std::ffi::OsStr::new("/my/tools:/opt/homebrew/bin")));
         assert_eq!(own_path(&Run::default(), &Values::of(&fact(), true)), None);
         if cfg!(unix) {
-            assert_eq!(with_usual(own, &["/opt/homebrew/bin", "/usr/local/bin"]), "/my/tools:/opt/homebrew/bin:/usr/local/bin");
+            assert_eq!(with_usual(own, &usual("macos", None)), "/my/tools:/opt/homebrew/bin:/usr/local/bin");
         }
     }
 
@@ -1551,8 +1574,37 @@ mod tests {
     fn the_usual_folders_are_added_behind_path_once() {
         let sep = if cfg!(windows) { ";" } else { ":" };
         let given = ["/usr/bin", "/opt/homebrew/bin"].join(sep);
-        let got = with_usual(Some(given.into()), &["/opt/homebrew/bin", "/usr/local/bin"]);
+        let got = with_usual(Some(given.into()), &usual("macos", None));
         assert_eq!(got.to_string_lossy(), ["/usr/bin", "/opt/homebrew/bin", "/usr/local/bin"].join(sep));
-        assert_eq!(with_usual(None, &["/opt/homebrew/bin"]).to_string_lossy(), "/opt/homebrew/bin");
+        assert_eq!(with_usual(None, &["/opt/homebrew/bin".into()]).to_string_lossy(), "/opt/homebrew/bin");
+    }
+
+    #[test]
+    fn the_users_own_bin_folder_is_among_the_usual_ones_on_a_mac_and_on_linux() {
+        let home = std::ffi::OsStr::new("/Users/me");
+        let own = std::path::Path::new("/Users/me").join(".local").join("bin");
+        assert_eq!(usual("macos", Some(home)), ["/opt/homebrew/bin".into(), "/usr/local/bin".into(), own.clone()]);
+        assert_eq!(usual("linux", Some(home)), [own.clone()]);
+        assert!(usual("linux", None).is_empty() && usual("linux", Some(std::ffi::OsStr::new(""))).is_empty());
+        assert!(usual("windows", Some(home)).is_empty());
+        // behind what PATH already has, and not twice
+        let sep = if cfg!(windows) { ";" } else { ":" };
+        let given = ["/usr/bin".to_string(), own.to_string_lossy().into_owned()].join(sep);
+        assert_eq!(with_usual(Some(given.clone().into()), &usual("linux", Some(home))).to_string_lossy(), given);
+        assert_eq!(with_usual(Some("/usr/bin".into()), &usual("linux", Some(home))).to_string_lossy(), given);
+    }
+
+    #[test]
+    fn test_is_refused_for_a_command_that_is_handed_a_picture_that_is_not_there() {
+        let with = |args: &[&str], folder: &str, env: &str| Action::Command(Run { program: "x".into(), args: args.iter().map(|a| a.to_string()).collect(), folder: folder.into(), env: vec![pair("P", env, false)], ..Run::default() });
+        for action in [with(&["-p", "Look at {{after}} now"], "", ""), with(&["{{ before }}"], "", ""), with(&[], "{{after}}", ""), with(&[], "", "{{before}}")] {
+            assert!(no_test(&action, false, false).unwrap().starts_with("Save the watch first"), "{action:?}");
+            assert!(no_test(&action, true, false).unwrap().starts_with("This watch has no picture yet"));
+            assert_eq!(no_test(&action, true, true), None, "with the picture there it runs");
+            assert_eq!(no_test(&action, false, true), None);
+        }
+        // nothing of the picture asked for: it runs, saved or not
+        assert_eq!(no_test(&with(&["{{watch.name}}", "{{percent}}", "after", "{{afterwards"], "", ""), false, false), None);
+        assert_eq!(no_test(&Action::web("https://example.com/", true), false, false), None, "a request goes without the files");
     }
 }

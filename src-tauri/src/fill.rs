@@ -88,6 +88,11 @@ fn name(place: &str) -> &str {
     place[2..place.len() - 2].trim()
 }
 
+/// Does the text have a place for this value?
+pub fn names(text: &str, value: &str) -> bool {
+    parts(text).into_iter().filter_map(|p| p.err()).any(|place| name(place) == value)
+}
+
 /// Does the text have a place for a value at all?
 pub fn has_places(text: &str) -> bool {
     parts(text).iter().any(|p| p.is_err())
