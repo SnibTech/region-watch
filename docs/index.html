@@ -177,7 +177,8 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
 .top nav a.gh .ic { width: 20px; height: 20px; color: var(--soft); }
 .top nav a.gh:hover .ic { color: var(--text); }
 .top nav a:hover .ic { color: var(--amber-text); }
-.btn { flex-direction: row; align-items: center; gap: 14px; }
+.btn { flex-direction: row; align-items: center; justify-content: flex-start; gap: 14px; text-align: left; }
+.btn .ic { flex: none; }
 .btn .t { display: flex; flex-direction: column; min-width: 0; }
 .btn .ic { width: 24px; height: 24px; }
 /* steps, code blocks, file names: shared by the guides and the questions */
