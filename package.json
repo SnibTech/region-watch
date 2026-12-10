@@ -9,7 +9,7 @@
     "tauri": "tauri",
     "build": "tauri build",
     "build:debug": "tauri build --debug --no-bundle",
-    "check": "tsc -p tsconfig.json && tsc -p tsconfig.node.json && eslint ."
+    "check": "node tools/check.mts"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.13.0",

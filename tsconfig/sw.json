@@ -1,0 +1,12 @@
+{
+  "extends": "../tsconfig.base.json",
+  "include": [
+    "../src-tauri/remote/sw.ts"
+  ],
+  "compilerOptions": {
+    "lib": [
+      "ES2022",
+      "WebWorker"
+    ]
+  }
+}

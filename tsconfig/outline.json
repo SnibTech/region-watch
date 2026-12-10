@@ -1,0 +1,7 @@
+{
+  "extends": "../tsconfig.base.json",
+  "include": [
+    "../ui/outline.ts",
+    "../ui/types/outline.d.ts"
+  ]
+}
