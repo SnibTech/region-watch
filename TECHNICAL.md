@@ -178,3 +178,61 @@ Pack the app for the updater only after it is stapled. The environment variable 
 ### Checking the Mac code from Windows
 
 Two of the Mac crates compile Objective-C, so `cargo check --target aarch64-apple-darwin` on Windows stops at "failed to find tool cc". With a stand-in for the C compiler and `ar` (a program that only creates the empty file it is asked for, given through `CC_aarch64_apple_darwin` and `AR_aarch64_apple_darwin`), the check runs through and proves that the Rust code for macOS has no type errors. It links nothing and runs nothing: the real build has to happen on a Mac.
+
+## Linux
+
+Tried on Ubuntu 24.04 (GNOME 46), in a Wayland session and in an X11 session. Other distributions and desktops are not tried yet.
+
+Packages to build on Ubuntu 24.04, plus Rust (`rustup`) and Node.js:
+
+```
+sudo apt-get install build-essential curl wget file git pkg-config libwebkit2gtk-4.1-dev libxdo-dev libssl-dev \
+  libayatana-appindicator3-dev librsvg2-dev libpipewire-0.3-dev libclang-dev clang libgbm-dev libxcb1-dev \
+  libxrandr-dev libdbus-1-dev
+```
+
+```
+npm install
+npm run tauri dev
+npm run tauri build -- --bundles deb,appimage   # src-tauri/target/release/bundle/deb/*.deb and bundle/appimage/*.AppImage
+cd src-tauri && cargo test
+```
+
+To run, the computer needs `xdg-desktop-portal` with the desktop's own part of it (`xdg-desktop-portal-gnome` on GNOME) and PipeWire; a current desktop has both. The `.deb` names PipeWire, WebKitGTK, GTK and the tray library as what it depends on.
+
+### Wayland: the screen is shared, once
+
+A Wayland desktop does not let a program take pictures of the screen. The app asks the desktop to share the screen instead (the ScreenCast portal), and reads the pictures from PipeWire (`wayland.rs`).
+
+- **One share for all watches.** The first enabled watch starts it; the desktop shows its dialog to pick the screen, and its sharing indicator stays on while a watch runs.
+- **Asked once.** With the answer the desktop gives a token, kept in `screen-share-token` beside the settings file (readable by this user only). With it the next start shares the same screen again without a dialog. A token the desktop no longer accepts just means the dialog comes back.
+- **Stopping from the desktop.** "Stop sharing" in the desktop's indicator ends the share. The app notices, says so on each watch and in a banner with "Share the screen again", and does not ask again by itself.
+- **No watch, no share.** About 20 seconds after the last watch is paused or deleted the share is closed and the indicator goes away. It starts again with the next enabled watch.
+- **Units.** A region is kept in the desktop's units, not the screen's pixels, and the picture is cut by the ratio between the two, so a scaled screen works without the region moving. (Tried at 100% only so far.)
+- **Windows.** Watching one window is not possible on Wayland: the desktop does not let a program list or picture other programs' windows. The window says so and points to a region watch or the X11 session.
+
+### X11
+
+Regions and windows both work, pictured directly, as on Windows. A window is seen behind other windows.
+
+### The picker
+
+A see-through window is not drawn on every Linux desktop (it came up black), so on Linux the sheet to drag on shows a picture of the screen as it was when the picker opened. On X11 there is one full-screen sheet per monitor. On Wayland a program cannot place its windows, so there is one full-screen sheet, for the shared screen.
+
+### Notifications, tray, start at sign-in
+
+- Notifications are sent by the app itself over one connection that stays open while it runs: GNOME takes an installed app's notifications away the moment the connection that sent them closes. They carry the app's name, its icon and its desktop file, so they read "Region Watch" once the `.deb` is installed.
+- The tray icon needs a desktop that shows app indicators. Ubuntu does; plain GNOME needs the AppIndicator extension. Without it the app still runs, and closing the window with "Keep watching in the tray" on leaves no icon to bring it back: start the app again to get the window.
+- "Start when I sign in" writes `~/.config/autostart/Region Watch.desktop`, which starts the app hidden.
+
+### Tailscale
+
+The same as elsewhere, with one difference: on Linux only the administrator may change what Tailscale serves, until you make yourself its operator once: `sudo tailscale set --operator=$USER`. The app says so when Tailscale refuses. (Not tried against a real tailnet on Linux yet.)
+
+### Updates
+
+An AppImage replaces its own file. A `.deb` install downloads the new `.deb` and asks for the administrator password to install it. `latest.json` needs the entries `linux-x86_64-appimage` and `linux-x86_64-deb`; `tools/latest.mjs` writes them when given the two files. (The update itself is not tried on Linux yet.)
+
+### Not tried or not done yet
+
+More than one monitor, a scaled screen, refusing the share dialog, a rejected token, the update, Tailscale on a real tailnet, plain GNOME (Fedora), KDE, an `.rpm`.
