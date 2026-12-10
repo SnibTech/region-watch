@@ -1046,32 +1046,34 @@ function renderSettings() {
   const s = state.settings;
   // a path the way this system writes it, whatever it was put together from
   const folder = state.platform === 'windows' ? s.folder.replace(/\//g, '\\') : s.folder;
+  // what was opened stays open when the page is drawn again
+  const open = $$('#settings details[open]').map((d) => d.dataset.k);
   $('#settings').innerHTML = `<div class="head"><h1>Settings</h1></div>
     <h2>General</h2>
     <div class="checks">
       <label class="check"><input type="checkbox" data-key="autostart"${s.autostart ? ' checked' : ''}> Start when I sign in</label>
       <label class="check"><input type="checkbox" data-key="keepInTray"${s.keepInTray ? ' checked' : ''}> Keep watching ${state.tray === false ? '' : `in the ${state.platform === 'macos' ? 'menu bar' : 'tray'} `}when the window is closed</label>
-      ${state.tray === false ? '<p class="small muted hint under">This desktop shows no tray icons, so closing the window only minimises it. To quit Region Watch, untick this and close the window.</p>' : ''}
+      ${state.tray === false ? `<div class="small muted hint under"><p>Closing the window only minimises it here.</p>${more('tray', 'More', 'This desktop shows no tray icons. To quit Region Watch, untick this and close the window.')}</div>` : ''}
       <label class="check"><input type="checkbox" data-key="notifications"${s.notifications ? ' checked' : ''}> Desktop notifications</label>
     </div>
     <h2>Phone and other devices</h2>
     <div class="checks">
       <label class="check"><input type="checkbox" data-key="remote" id="s-remote"${s.remote ? ' checked' : ''} disabled> Show on my other devices over Tailscale</label>
-      <p class="small muted hint under" id="remote-note">Looking for Tailscale…</p>
+      <div class="small muted hint under"><p id="remote-note">Looking for Tailscale…</p><span id="remote-more" hidden>${more('remote', 'More', '')}</span></div>
       <div class="folder under" id="remote-url" hidden><span class="path"><bdi></bdi></span>
         <button type="button" class="btn small" data-do="copy">Copy</button><button type="button" class="btn small" data-do="test">Test</button></div>
-      <div class="qr under" id="remote-qr" hidden><img alt="The address as a QR code" width="132" height="132"><p class="small muted hint">On your phone: be signed in to Tailscale, point the camera here, then press <b>Turn on notifications</b> at the top of the page. On an iPhone or iPad first add the page to the Home Screen (Share, then Add to Home Screen) and open it from there.</p></div>
+      <div class="qr under" id="remote-qr" hidden><img alt="The address as a QR code" width="132" height="132"><div class="small muted hint"><p>Point your phone's camera here.</p>${more('qr', 'More', 'Be signed in to Tailscale on the phone, then press <b>Turn on notifications</b> at the top of the page. On an iPhone or iPad first add the page to the Home Screen (Share, then Add to Home Screen) and open it from there.')}</div></div>
     </div>
     <h2>Command line and agents</h2>
     <div class="checks">
       <label class="check"><input type="checkbox" data-key="cli"${s.cli ? ' checked' : ''}> Let command line tools and agents on this computer use Region Watch</label>
-      <p class="small muted hint under">Any program running as you can then make watches, pause them and read the pictures of changes. It cannot make Region Watch send or run anything, and cannot edit or delete a watch, an action or a setting.</p>
-      ${s.cli && state.setup ? `<div class="setup under">
-        <p class="small muted hint">To connect an agent to this copy, run its line once in a terminal. The agent's own program then starts Region Watch's server when it needs it; Region Watch has to be running.</p>
-        ${state.setup.agents.map((a, n) => `<div class="agent"><div class="agent-top"><b>${esc(a.name)}</b><button type="button" class="btn small" data-do="copy-setup" data-n="${n}">Copy</button></div><code>${esc(a.line)}</code></div>`).join('')}
-        <div class="agent"><div class="agent-top"><b>Another agent</b><span class="small muted">in its settings file</span><button type="button" class="btn small" data-do="copy-setup" data-n="json">Copy</button></div><code class="block">${esc(state.setup.json)}</code></div>
-        ${state.setup.note ? `<p class="small muted hint">${esc(state.setup.note)}</p>` : ''}
-      </div>` : ''}
+      <div class="small muted hint under"><p>Programs running as you can make, pause and read watches.</p>${more('cli', 'More', 'They can read the pictures of changes too. They cannot make Region Watch send or run anything, and cannot edit or delete a watch, an action or a setting.')}</div>
+      ${s.cli && state.setup ? `<details class="more setup under" data-k="agent"><summary>Connect an agent</summary>
+        <p>Run a line once in a terminal. The agent then starts the server by itself; Region Watch has to be running.</p>
+        ${state.setup.agents.map((a, n) => `<div class="agent"><div class="agent-top"><b>${esc(a.name)}</b><button type="button" class="btn small" data-do="copy-setup" data-n="${n}" aria-label="Copy the line for ${esc(a.name)}">Copy</button></div><code>${esc(a.line)}</code></div>`).join('')}
+        <div class="agent"><div class="agent-top"><b>Another agent</b><span>JSON for its settings file</span><button type="button" class="btn small" data-do="copy-setup" data-n="json" aria-label="Copy the JSON for another agent">Copy</button></div></div>
+        ${state.setup.note ? `<p>${esc(state.setup.note)}</p>` : ''}
+      </details>` : ''}
     </div>
     <h2>Pictures</h2>
     <div class="field"><label for="s-keep">Keep changes for</label><select id="s-keep" data-key="keepDays">${options(KEEP, s.keepDays)}</select></div>
@@ -1083,6 +1085,7 @@ function renderSettings() {
     <div class="line">${state.update ? '<button type="button" class="btn small" data-do="update">Update now</button>' : '<button type="button" class="btn small" data-do="check">Check for updates</button>'}<span class="small muted" id="update-note">${state.update ? `Version ${esc(state.update)} is ready. This is version ${esc(state.version)}.` : `This is version ${esc(state.version)}.`}</span></div>
     <h2>About</h2>
     <div class="line small muted"><span>Pictures stay on this computer. Region Watch is made by Nando Sangenetto.</span><button type="button" class="link push" data-do="site">Project page</button></div>`;
+  for (const d of $$('#settings details')) d.open = open.includes(d.dataset.k);
   if (remoteInfo && Date.now() - remoteInfo.at < 10000) showRemote(remoteInfo);
   else invoke('remote_status').then((info) => { remoteInfo = { ...info, at: Date.now() }; if (view === 'settings') showRemote(remoteInfo); }).catch(() => {});
 }
@@ -1097,10 +1100,16 @@ function showRemote(info) {
   box.disabled = !ready && !box.checked;
   $('#remote-note').textContent = !ready ? info.why
     : info.error ? info.error
-    : box.checked && info.url ? 'The page is on. Open this address on a phone or another computer that is signed in to Tailscale as you. Nobody else can open it.'
+    : box.checked && info.url ? 'The page is on, for your own devices only.'
     : box.checked ? 'Starting…'
-    : 'The page is off. Tick this to see the watches and changes in a browser on your own devices, with notifications there. Never on the open internet.';
+    : 'The page is off.';
   const on = box.checked && !!info.url;
+  // the longer words, behind "More", for the two states that have them
+  const rest = !ready || info.error || (box.checked && !info.url) ? ''
+    : on ? 'Open this address on a phone or another computer that is signed in to Tailscale as you. Nobody else can open it.'
+    : 'Tick this to see the watches and changes in a browser on your own devices, with notifications there. Never on the open internet.';
+  $('#remote-more').hidden = !rest;
+  $('#remote-more p').textContent = rest;
   $('#remote-url').hidden = !on;
   $('#remote-url bdi').textContent = info.url || '';
   $('#remote-qr').hidden = true;

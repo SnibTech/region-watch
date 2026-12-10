@@ -117,13 +117,16 @@ input[type=color]::-webkit-color-swatch { border: 0; border-radius: 5px; }
 .folder { display: flex; gap: 8px; align-items: center; }
 .folder .path { flex: 1; min-width: 0; height: var(--h); padding: 0 12px; border-radius: 8px; background: var(--well); border: 1px solid var(--field-line); line-height: 38px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; user-select: text; }
 
-.setup { display: flex; flex-direction: column; gap: 8px; }
+.setup[open] { display: flex; flex-direction: column; gap: 8px; }
+.setup > summary { font-size: 13px; }
+.setup > p { margin: 0; }
 .setup .agent { display: flex; flex-direction: column; gap: 4px; }
-.setup .agent-top { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.setup .agent-top { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text); }
 .setup .agent-top b { font-weight: 600; }
+.setup .agent-top span { font-size: 12px; color: var(--muted); }
+.hint > p { margin: 0; }
 .setup .agent-top .btn { margin-left: auto; height: 28px; min-height: 0; padding: 0 10px; }
-.setup code { display: block; padding: 6px 10px; border-radius: 8px; background: var(--well); border: 1px solid var(--field-line); font: 12px/1.45 ui-monospace, Consolas, Menlo, monospace; overflow-wrap: anywhere; user-select: text; }
-.setup code.block { white-space: pre-wrap; }
+.setup code { display: block; padding: 6px 10px; border-radius: 8px; background: var(--well); border: 1px solid var(--field-line); color: var(--text); font: 12px/1.45 ui-monospace, Consolas, Menlo, monospace; overflow-wrap: anywhere; user-select: text; }
 
 /* ---------- messages ---------- */
 .banner, .warn { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-height: var(--h); padding: 8px 12px; border-radius: 8px; background: var(--amber-bg); color: var(--amber-text); font-size: 13px; }

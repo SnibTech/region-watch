@@ -310,6 +310,9 @@ pub fn answer(host: &dyn Host, state: &State, request: Request, conn: &mut dyn C
                 }
                 _ => return Some(fail("bad_request", "Give either a region or a window.")),
             }
+            if watch.window.is_none() && (watch.w < 8 || watch.h < 8) {
+                return Some(fail("refused", "The region has to be at least 8 by 8."));
+            }
             if let Err(why) = watch.check() {
                 return Some(fail("refused", why));
             }
@@ -910,6 +913,9 @@ Every answer is one line of JSON.
   add --name NAME --region X,Y,W,H
   add --name NAME --window ID     options: --interval 2s  --threshold 1.5  --quiet 30
                                            --no-notify  --paused
+                                  A change smaller than the threshold (percent of the
+                                  picture) is not recorded: watch a small region around
+                                  what changes rather than a whole window or screen.
   pause WATCH    resume WATCH     WATCH is an id, or a name only one watch has
   history WATCH [--limit 20]      its changes, newest first, with the picture files
   wait WATCH [--timeout SECONDS]  waits for the watch's next change and prints it
@@ -1116,6 +1122,15 @@ mod tests {
         let fine = send(&host, &state, r#"{"cmd":"wait","watch":"Whole screen","timeout_s":0}"#);
         assert_eq!(of(&fine), (Some("watching".into()), None));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_region_too_small_is_refused_in_the_command_lines_own_words() {
+        let (host, dir) = host("small");
+        let got = send(&host, &quick(), r#"{"cmd":"add","name":"Dot","region":[0,0,4,4]}"#);
+        assert_eq!(got, json!({ "ok": false, "code": "refused", "error": "The region has to be at least 8 by 8." }));
+        assert_eq!(host.saves.load(Ordering::SeqCst), 0);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
