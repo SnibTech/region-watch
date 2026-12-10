@@ -126,6 +126,10 @@ pub struct Settings {
     /// Let command line tools and agents on this computer use Region Watch (see cli.rs).
     #[serde(default)]
     pub cli: bool,
+    /// Folders the pictures went to before `folder`, which still hold changes: cleaned by
+    /// the keep time like the present one, and forgotten once nothing is left in them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub old_folders: Vec<String>,
 }
 
 fn yes() -> bool {
@@ -185,7 +189,7 @@ pub fn load_config(file: &Path, default_folder: &str) -> (Config, Option<String>
 fn load(file: &Path, default_folder: &str, pause: std::time::Duration) -> Loaded {
     let fresh = || Config {
         watches: Vec::new(),
-        settings: Settings { autostart: false, keep_in_tray: true, notifications: true, keep_days: 7, folder: String::new(), remote: false, updates: true, cli: false },
+        settings: Settings { autostart: false, keep_in_tray: true, notifications: true, keep_days: 7, folder: String::new(), remote: false, updates: true, cli: false, old_folders: Vec::new() },
     };
     let mut read = std::fs::read(file);
     for _ in 0..5 {
@@ -452,6 +456,37 @@ pub fn sweep(folder: &Path, keep_days: u32) {
     sweep_to(folder, keep_days, MOST_EVENTS, MOST_BYTES);
 }
 
+/// At most this many earlier folders are remembered; the one left longest ago goes first.
+const MOST_OLD: usize = 8;
+
+/// The pictures folder changed from `from` to `to`: `from` is remembered, so its changes
+/// still go when their time is up. A folder that is in use again is none of the old ones.
+pub fn left_folder(old: &mut Vec<String>, from: &str, to: &str) {
+    old.retain(|f| f != from && f != to);
+    if !from.is_empty() && from != to {
+        old.push(from.to_string());
+    }
+    if old.len() > MOST_OLD {
+        old.drain(..old.len() - MOST_OLD);
+    }
+}
+
+/// Cleans the earlier pictures folders like the present one, and forgets each that holds no
+/// change any more. One that cannot be read now (a drive that is away) is kept for later.
+/// True when the list changed.
+pub fn sweep_old(old: &mut Vec<String>, keep_days: u32) -> bool {
+    let before = old.len();
+    old.retain(|folder| {
+        let folder = Path::new(folder);
+        sweep(folder, keep_days);
+        match std::fs::read_dir(folder) {
+            Ok(dirs) => dirs.flatten().any(|d| !all_events(&d.path()).is_empty()),
+            Err(e) => e.kind() != std::io::ErrorKind::NotFound || folder.parent().is_some_and(|p| !p.exists()),
+        }
+    });
+    old.len() != before
+}
+
 fn sweep_to(folder: &Path, keep_days: u32, most_events: usize, most_bytes: u64) {
     let cutoff = now_ms() - keep_days as i64 * 86_400_000;
     let Ok(dirs) = std::fs::read_dir(folder) else { return };
@@ -671,6 +706,67 @@ mod tests {
         assert!(!dir.join(&old.before).exists() && !dir.join(&old.after).exists());
         assert!(dir.join(&new.before).exists() && dir.join("notes.txt").exists());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_folder_the_pictures_left_is_still_cleaned_and_then_forgotten() {
+        let (root, now) = (temp("old-folder"), temp("new-folder"));
+        let dir = root.join("w1");
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = event(now_ms() - 10 * 86_400_000);
+        let new = event(now_ms());
+        for e in [&old, &new] {
+            append_event(&dir, e).unwrap();
+            std::fs::write(dir.join(&e.before), b"x").unwrap();
+            std::fs::write(dir.join(&e.after), b"x").unwrap();
+        }
+        std::fs::write(dir.join("notes.txt"), b"mine").unwrap();
+        std::fs::write(root.join("holiday.png"), b"mine").unwrap();
+        let (from, to) = (root.to_string_lossy().to_string(), now.to_string_lossy().to_string());
+        let mut list = Vec::new();
+        left_folder(&mut list, &from, &to);
+        assert_eq!(list, vec![from.clone()]);
+        // its old change goes by the keep time; the young one keeps it on the list
+        assert!(!sweep_old(&mut list, 7));
+        assert_eq!(read_events(&dir, 10), vec![new.clone()]);
+        assert!(!dir.join(&old.before).exists() && !dir.join(&old.after).exists());
+        assert!(dir.join(&new.before).exists());
+        // nothing left of the app's: forgotten, and what the app did not name is untouched
+        assert!(sweep_old(&mut list, 0) || { std::thread::sleep(std::time::Duration::from_millis(5)); sweep_old(&mut list, 0) });
+        assert!(list.is_empty());
+        assert!(!dir.join(&new.before).exists() && dir.join("notes.txt").exists() && root.join("holiday.png").exists());
+        // settings without the list read as before, and an empty list is not written
+        let plain = serde_json::from_str::<Settings>(r#"{"keepInTray":true,"notifications":true,"keepDays":7}"#).unwrap();
+        assert!(plain.old_folders.is_empty());
+        assert!(!serde_json::to_string(&plain).unwrap().contains("oldFolders"));
+        std::fs::remove_dir_all(root).unwrap();
+        let _ = std::fs::remove_dir_all(now);
+    }
+
+    #[test]
+    fn the_list_of_earlier_folders_stays_short_and_true() {
+        let mut list = Vec::new();
+        left_folder(&mut list, "", "a");
+        left_folder(&mut list, "a", "a");
+        assert!(list.is_empty(), "no folder yet, or the same one picked again");
+        left_folder(&mut list, "a", "b");
+        left_folder(&mut list, "b", "c");
+        assert_eq!(list, ["a", "b"]);
+        left_folder(&mut list, "c", "a");
+        assert_eq!(list, ["b", "c"], "in use again: not an old one");
+        for n in 0..20 {
+            left_folder(&mut list, &format!("f{n}"), "x");
+        }
+        assert_eq!(list.len(), MOST_OLD);
+        assert_eq!(list.last().unwrap(), "f19");
+        // a folder that is gone is forgotten; one whose drive is away is kept
+        let gone = temp("gone");
+        let mut list = vec![gone.join("was-here").to_string_lossy().to_string(), gone.join("no-drive").join("pictures").to_string_lossy().to_string()];
+        std::fs::create_dir_all(&gone).unwrap();
+        assert!(sweep_old(&mut list, 7));
+        assert_eq!(list.len(), 1);
+        assert!(list[0].contains("no-drive"));
+        std::fs::remove_dir_all(gone).unwrap();
     }
 
     #[test]

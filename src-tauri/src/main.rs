@@ -382,6 +382,13 @@ fn engine(app: AppHandle, shared: App) {
         let folder = PathBuf::from(&cfg.settings.folder);
         if Instant::now() >= next_sweep {
             store::sweep(&folder, cfg.settings.keep_days);
+            // the folders the pictures went to before, too
+            let mut old = cfg.settings.old_folders.clone();
+            if store::sweep_old(&mut old, cfg.settings.keep_days) {
+                // only what was cleaned is taken off: a folder left meanwhile stays on
+                shared.config.held().settings.old_folders.retain(|f| old.contains(f) || !cfg.settings.old_folders.contains(f));
+                let _ = shared.save();
+            }
             next_sweep = Instant::now() + Duration::from_secs(3600);
         }
         for id in shared.resets.held().drain() {
@@ -892,9 +899,10 @@ fn save_settings(app: AppHandle, shared: State<App>, settings: Settings) -> Resu
         }
         set_cli(&app, shared.inner(), settings.cli)?;
         let mut cfg = shared.config.held();
-        let folder = cfg.settings.folder.clone();
+        let (folder, old) = (cfg.settings.folder.clone(), std::mem::take(&mut cfg.settings.old_folders));
         cfg.settings = settings;
         cfg.settings.folder = folder; // the folder only changes through choose_folder
+        cfg.settings.old_folders = old;
         cfg.settings.keep_days = cfg.settings.keep_days.clamp(1, 365);
     }
     shared.save()?;
@@ -924,7 +932,8 @@ fn choose_folder(app: AppHandle, shared: State<App>) -> Result<Option<String>, S
     let folder = path.to_string_lossy().to_string();
     {
         let mut cfg = shared.config.held();
-        cfg.settings.folder = folder.clone();
+        let from = std::mem::replace(&mut cfg.settings.folder, folder.clone());
+        store::left_folder(&mut cfg.settings.old_folders, &from, &folder);
         let ids: Vec<String> = cfg.watches.iter().map(|w| w.id.clone()).collect();
         shared.resets.held().extend(ids);
     }
