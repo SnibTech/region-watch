@@ -495,7 +495,7 @@ impl Skip {
         match self {
             Skip::Colour => "Not the colour",
             Skip::Hours => "Outside the hours",
-            Skip::Quiet => "Quiet time",
+            Skip::Quiet => "Quiet after an alert",
             Skip::Cap => "Hourly limit",
         }
     }

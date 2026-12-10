@@ -43,7 +43,7 @@ Each watch has a **When it changes** screen (Edit watch → Set up).
 - **colour:** only when the area turns to a colour, or away from it. The colour has to cover the chosen share of the area, as close as chosen;
 - **hours:** only between two times of day, on the chosen days. From 22:00 to 06:00 runs through the night and belongs to the day it started on. The same time twice is the whole day.
 
-A change that fails the colour or the hours is still recorded, and History says why it did not fire ("Not the colour", "Outside the hours", "Quiet time", "Hourly limit").
+A change that fails the colour or the hours is still recorded, and History says why it did not fire ("Not the colour", "Outside the hours", "Quiet after an alert", "Hourly limit").
 
 **Then** any of these happen:
 
