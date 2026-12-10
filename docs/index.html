@@ -175,6 +175,7 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
 .top nav a.gh:hover .ic { color: var(--text); }
 .top nav a:hover .ic { color: var(--amber-text); }
 .btn { flex-direction: row; align-items: center; gap: 14px; }
+.btn .sz { display: inline-block; min-width: 10ch; white-space: pre; }
 .btn .t { display: flex; flex-direction: column; min-width: 0; }
 .btn .ic { width: 24px; height: 24px; }
 </style>
@@ -269,11 +270,11 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
     </div>
     <div class="herodl">
       <div class="get">
-        <a class="btn primary" data-get="win" href="https://github.com/SnibTech/region-watch/releases/latest"><svg class="ic" aria-hidden="true"><use href="#i-win"/></svg><span class="t">Download for Windows<small data-meta="win">Windows 10 and 11, 64-bit</small></span></a>
-        <a class="btn" data-get="mac" href="https://github.com/SnibTech/region-watch/releases/latest"><svg class="ic" aria-hidden="true"><use href="#i-mac"/></svg><span class="t">Download for Mac<small data-meta="mac">Apple Silicon, macOS 12.3+</small></span></a>
+        <a class="btn primary" data-get="win" href="https://github.com/SnibTech/region-watch/releases/latest"><svg class="ic" aria-hidden="true"><use href="#i-win"/></svg><span class="t">Download for Windows<small>Windows 10 and 11, 64-bit<span class="sz" data-size="win"> · 3.5 MB</span></small></span></a>
+        <a class="btn" data-get="mac" href="https://github.com/SnibTech/region-watch/releases/latest"><svg class="ic" aria-hidden="true"><use href="#i-mac"/></svg><span class="t">Download for Mac<small>Apple Silicon, macOS 12.3+<span class="sz" data-size="mac"> · 4.0 MB</span></small></span></a>
         <a class="btn" href="#linux"><svg class="ic" aria-hidden="true"><use href="#i-linux"/></svg><span class="t">Download for Linux<small>.deb or AppImage, 64-bit</small></span></a>
       </div>
-      <p class="fine"><span data-version>Latest version</span> · free · no account · updates itself when you say so</p>
+      <p class="fine"><span data-version>Version 0.6.0</span> · free · no account · updates itself when you say so</p>
     </div>
   </div>
 </div>
@@ -429,7 +430,7 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
         <li>Watching a single window needs an X11 session. Wayland does not let one app follow another app's window.</li>
         <li>Where the desktop shows no tray icons, as GNOME on Fedora, closing the window minimises it instead.</li>
       </ul>
-      <div class="get"><a class="btn" data-get="deb" href="https://github.com/SnibTech/region-watch/releases/latest"><svg class="ic" aria-hidden="true"><use href="#i-linux"/></svg><span class="t">.deb for Ubuntu and Debian<small data-meta="deb">64-bit</small></span></a><a class="btn" data-get="appimage" href="https://github.com/SnibTech/region-watch/releases/latest"><svg class="ic" aria-hidden="true"><use href="#i-linux"/></svg><span class="t">AppImage<small data-meta="appimage">64-bit, any recent distribution</small></span></a></div>
+      <div class="get"><a class="btn" data-get="deb" href="https://github.com/SnibTech/region-watch/releases/latest"><svg class="ic" aria-hidden="true"><use href="#i-linux"/></svg><span class="t">.deb for Ubuntu and Debian<small>64-bit<span class="sz" data-size="deb"> · 5.8 MB</span></small></span></a><a class="btn" data-get="appimage" href="https://github.com/SnibTech/region-watch/releases/latest"><svg class="ic" aria-hidden="true"><use href="#i-linux"/></svg><span class="t">AppImage<small>64-bit, any recent distribution<span class="sz" data-size="appimage"> · 82.6 MB</span></small></span></a></div>
       <p class="fine">On Fedora use the AppImage. On Wayland the app's own window over a watched area counts as a change. The AppImage updates itself; the .deb asks for your password to update. Tell us what breaks in <a href="https://github.com/SnibTech/region-watch/issues">the issues</a>.</p>
     </div>
   </div>
@@ -558,12 +559,12 @@ args = ["mcp"]</code></pre>
     <h2>Get Region Watch</h2>
     <p class="intro">Free. The installers come from the project's GitHub releases; the Mac app is signed and notarized by Apple.</p>
     <div class="get">
-      <a class="btn primary" data-get="win" href="https://github.com/SnibTech/region-watch/releases/latest"><svg class="ic" aria-hidden="true"><use href="#i-win"/></svg><span class="t">Download for Windows<small data-meta="win">Windows 10 and 11, 64-bit</small></span></a>
-      <a class="btn" data-get="mac" href="https://github.com/SnibTech/region-watch/releases/latest"><svg class="ic" aria-hidden="true"><use href="#i-mac"/></svg><span class="t">Download for Mac<small data-meta="mac">Apple Silicon, macOS 12.3+</small></span></a>
-      <a class="btn" data-get="deb" href="https://github.com/SnibTech/region-watch/releases/latest"><svg class="ic" aria-hidden="true"><use href="#i-linux"/></svg><span class="t">Linux .deb<small data-meta="deb">64-bit</small></span></a>
-      <a class="btn" data-get="appimage" href="https://github.com/SnibTech/region-watch/releases/latest"><svg class="ic" aria-hidden="true"><use href="#i-linux"/></svg><span class="t">Linux AppImage<small data-meta="appimage">64-bit, any recent distribution</small></span></a>
+      <a class="btn primary" data-get="win" href="https://github.com/SnibTech/region-watch/releases/latest"><svg class="ic" aria-hidden="true"><use href="#i-win"/></svg><span class="t">Download for Windows<small>Windows 10 and 11, 64-bit<span class="sz" data-size="win"> · 3.5 MB</span></small></span></a>
+      <a class="btn" data-get="mac" href="https://github.com/SnibTech/region-watch/releases/latest"><svg class="ic" aria-hidden="true"><use href="#i-mac"/></svg><span class="t">Download for Mac<small>Apple Silicon, macOS 12.3+<span class="sz" data-size="mac"> · 4.0 MB</span></small></span></a>
+      <a class="btn" data-get="deb" href="https://github.com/SnibTech/region-watch/releases/latest"><svg class="ic" aria-hidden="true"><use href="#i-linux"/></svg><span class="t">Linux .deb<small>64-bit<span class="sz" data-size="deb"> · 5.8 MB</span></small></span></a>
+      <a class="btn" data-get="appimage" href="https://github.com/SnibTech/region-watch/releases/latest"><svg class="ic" aria-hidden="true"><use href="#i-linux"/></svg><span class="t">Linux AppImage<small>64-bit, any recent distribution<span class="sz" data-size="appimage"> · 82.6 MB</span></small></span></a>
     </div>
-    <p class="needs"><span data-version>Latest version</span> · <a href="#linux">about the Linux build</a> · <a href="https://github.com/SnibTech/region-watch/releases">all versions and release notes</a> · <a href="https://github.com/SnibTech/region-watch/blob/main/TECHNICAL.md">how it works, in detail</a></p>
+    <p class="needs"><span data-version>Version 0.6.0</span> · <a href="#linux">about the Linux build</a> · <a href="https://github.com/SnibTech/region-watch/releases">all versions and release notes</a> · <a href="https://github.com/SnibTech/region-watch/blob/main/TECHNICAL.md">how it works, in detail</a></p>
   </div>
 </section>
 
@@ -578,6 +579,8 @@ args = ["mcp"]</code></pre>
 
 <script>
 // Points the buttons at the newest release's files. Without it they open the releases page.
+// The sizes and the version are already written in the page and each size has a fixed width,
+// so nothing moves when the answer arrives; update them here at each release.
 (async () => {
   try {
     const r = await fetch('https://api.github.com/repos/SnibTech/region-watch/releases/latest', { headers: { Accept: 'application/vnd.github+json' } });
@@ -585,12 +588,11 @@ args = ["mcp"]</code></pre>
     const rel = await r.json();
     const size = (a) => (a.size / 1048576).toFixed(1) + ' MB';
     const pick = { win: (rel.assets || []).find((a) => /_x64-setup\.exe$/.test(a.name)), mac: (rel.assets || []).find((a) => /_aarch64\.dmg$/.test(a.name)), deb: (rel.assets || []).find((a) => /_amd64\.deb$/.test(a.name)), appimage: (rel.assets || []).find((a) => /_amd64\.AppImage$/.test(a.name)) };
-    const note = { win: 'Windows 10 and 11, 64-bit', mac: 'Apple Silicon, macOS 12.3+', deb: '64-bit', appimage: '64-bit, any recent distribution' };
     for (const key of Object.keys(pick)) {
       const a = pick[key];
       if (!a || !/^https:\/\/github\.com\/SnibTech\/region-watch\/releases\/download\//.test(a.browser_download_url)) continue;
       document.querySelectorAll('[data-get="' + key + '"]').forEach((el) => { el.href = a.browser_download_url; });
-      document.querySelectorAll('[data-meta="' + key + '"]').forEach((el) => { el.textContent = note[key] + ' · ' + size(a); });
+      document.querySelectorAll('[data-size="' + key + '"]').forEach((el) => { el.textContent = ' · ' + size(a); });
     }
     const v = String(rel.tag_name || '').replace(/^v/, '');
     if (/^\d+\.\d+\.\d+$/.test(v)) document.querySelectorAll('[data-version]').forEach((el) => { el.textContent = 'Version ' + v; });
