@@ -488,7 +488,8 @@ $('#edit').addEventListener('change', (e) => {
 });
 
 let deleteAsk = false; // the question before a watch is deleted is on the page
-let leaveAsk = false; // the question before Esc throws away what was changed is on the page
+let leaveAsk = false; // the question before Esc or a tab throws away what was changed is on the page
+let leaveTo = 'watches'; // where "Leave" goes: the page of the tab that was pressed
 let savedDraft = null; // the watch as it was when Edit watch opened; null for a new one
 // A watch without what belongs to the page only: what is saved, as text to compare.
 const core = ({ preview, full, fullWhy, moved, ...watch }) => JSON.stringify(watch);
@@ -506,8 +507,9 @@ $('#edit').addEventListener('click', async (e) => {
     draft.h = draft.full.h;
     renderEdit();
   }
-  if (b.dataset.do === 'trigger') { tested = {}; revealed = {}; menu = null; startAsk = null; show('trigger'); } // results belong to one visit of the screen
-  if (b.dataset.do === 'cancel' || b.dataset.do === 'leave-yes') show('watches');
+  if (b.dataset.do === 'trigger') { forgetTests(); revealed = {}; menu = null; startAsk = null; show('trigger'); } // results belong to one visit of the screen
+  if (b.dataset.do === 'cancel') show('watches');
+  if (b.dataset.do === 'leave-yes') { const to = leaveTo; leaveTo = 'watches'; show(to); }
   if (b.dataset.do === 'leave-no') { leaveAsk = false; renderEdit(); $('#edit [data-do="save"]').focus(); }
   if (b.dataset.do === 'save') {
     const { preview, full, fullWhy, moved, ...watch } = draft;
@@ -546,6 +548,13 @@ const minutes = (text, was) => {
   return m && Number(m[1]) < 24 && Number(m[2] || 0) < 60 ? Number(m[1]) * 60 + Number(m[2] || 0) : was;
 };
 let tested = {}; // what each action's Test button said, by its place in the list
+let testing = {}; // the test that is running for each place: its number
+let testRuns = 0;
+// The results belong to the actions as they stand. One that was removed, replaced or left
+// behind takes its result with it, also one that is still on its way.
+function forgetTests(i) {
+  if (i === undefined) { tested = {}; testing = {}; } else { delete tested[i]; delete testing[i]; }
+}
 
 // What a watch does at a change, and the conditions it has, as two short lines.
 function triggerSummary(d) {
@@ -606,7 +615,7 @@ function startWith(i, n) {
   if (!from) return;
   t.actions[i] = JSON.parse(JSON.stringify(from.action));
   started[i] = from.note;
-  delete tested[i];
+  forgetTests(i);
   delete revealed[i];
   renderTrigger();
   // the address of what one starts from is an example to write over
@@ -863,7 +872,7 @@ $('#trigger').addEventListener('click', async (e) => {
   readTrigger();
   const i = Number(b.dataset.i);
   const t = draft.trigger;
-  if (b.dataset.do === 'back') { tested = {}; show('edit'); }
+  if (b.dataset.do === 'back') { forgetTests(); show('edit'); }
   if (b.dataset.do === 'menu') {
     menu = menu === i ? null : i;
     startAsk = null;
@@ -879,7 +888,7 @@ $('#trigger').addEventListener('click', async (e) => {
   if (b.dataset.do === 'start-no' && startAsk) { const at = startAsk.i; startAsk = null; renderTrigger(); $(`[data-action="${at}"] [data-do="menu"]`)?.focus(); }
   if (b.dataset.do === 'add-web') { t.actions.push(newWeb()); renderTrigger(); }
   if (b.dataset.do === 'add-command') { t.actions.push(newCommand()); renderTrigger(); }
-  if (b.dataset.do === 'remove') { t.actions.splice(i, 1); tested = {}; started = {}; revealed = {}; menu = null; startAsk = null; renderTrigger(); $('#trigger [data-do="add-web"]').focus(); }
+  if (b.dataset.do === 'remove') { t.actions.splice(i, 1); forgetTests(); started = {}; revealed = {}; menu = null; startAsk = null; renderTrigger(); $('#trigger [data-do="add-web"]').focus(); }
   if (b.dataset.do === 'row-add' || b.dataset.do === 'row-drop') {
     const a = t.actions[Number(b.closest('[data-action]').dataset.action)];
     const list = b.dataset.list;
@@ -913,8 +922,13 @@ $('#trigger').addEventListener('click', async (e) => {
     line.className = 'result';
     line.textContent = 'Running…';
     const { preview, full, fullWhy, moved, ...watch } = draft;
-    tested[i] = await invoke('test_action', { watch, index: i }).catch((err) => ({ ok: false, result: String(err) }));
-    if (view === 'trigger' && b.isConnected) { readTrigger(); renderTrigger(); }
+    const mine = (testing[i] = ++testRuns);
+    const said = await invoke('test_action', { watch, index: i }).catch((err) => ({ ok: false, result: String(err) }));
+    // the action was removed, replaced or left meanwhile: this is not its result any more
+    if (testing[i] !== mine) return;
+    delete testing[i];
+    tested[i] = said;
+    if (view === 'trigger') { readTrigger(); renderTrigger(); }
   }
 });
 
@@ -1225,7 +1239,7 @@ window.addEventListener('keydown', (e) => {
       else {
         // Esc never throws away what was changed without asking
         readForm();
-        if (changed()) { e.preventDefault(); leaveAsk = true; renderEdit(); $('#edit [data-do="leave-no"]').focus(); } else press('#edit [data-do="cancel"]');
+        if (changed()) { e.preventDefault(); leaveTo = 'watches'; leaveAsk = true; renderEdit(); $('#edit [data-do="leave-no"]').focus(); } else press('#edit [data-do="cancel"]');
       }
     }
     if (view === 'trigger') {
@@ -1239,7 +1253,21 @@ window.addEventListener('keydown', (e) => {
 
 // ---------- start ----------
 
-for (const b of $$('.tabs button')) b.addEventListener('click', () => show(b.dataset.tab));
+// A tab leaves the page. From a watch that was changed, or from its actions, it first asks
+// what Esc asks: the tabs must not be the one way to lose the changes without a word.
+function leaveBy(tab) {
+  if (view !== 'edit' && view !== 'trigger') return show(tab);
+  if (view === 'trigger') readTrigger(); else readForm();
+  if (!changed()) return show(tab);
+  if (view === 'trigger') { forgetTests(); show('edit'); }
+  leaveTo = tab;
+  leaveAsk = true;
+  renderEdit();
+  const no = $('#edit [data-do="leave-no"]');
+  no.scrollIntoView({ block: 'nearest' });
+  no.focus();
+}
+for (const b of $$('.tabs button')) b.addEventListener('click', () => leaveBy(b.dataset.tab));
 window.addEventListener('contextmenu', (e) => e.preventDefault());
 listen('state', () => refresh().catch(() => {}));
 refresh().then(() => show('watches'));
