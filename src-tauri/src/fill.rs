@@ -12,8 +12,9 @@ use crate::trigger::Fact;
 
 /// The values every action can use.
 pub const NAMES: &[&str] = &["watch.name", "watch.id", "time", "timeMs", "time.local", "percent", "picture.width", "picture.height", "test"];
-/// And the two a command gets besides: where the picture files are.
-pub const FILES: &[&str] = &["before", "after"];
+/// And what a command gets besides: where the two picture files are, and the folder they
+/// are in, which is the watch's own.
+pub const FILES: &[&str] = &["before", "after", "folder"];
 
 /// Where a value lands, which decides how it is written.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -49,6 +50,7 @@ impl Values {
         if files {
             all.push(("before", fact.before.to_string_lossy().into_owned()));
             all.push(("after", fact.after.to_string_lossy().into_owned()));
+            all.push(("folder", fact.folder().to_string_lossy().into_owned()));
         }
         Values(all)
     }
@@ -177,6 +179,8 @@ mod tests {
         // plain: exactly as it is
         assert_eq!(fill("{{watch.name}}", &v, As::Plain), "Say \"hi\" {{time}} \\ & ? #\r\nline two; $(rm) `x` | %PATH%");
         assert_eq!(fill("{{before}} -> {{after}}", &v, As::Plain), "C:/p/1_before.png -> C:/p/1_after.png");
+        assert_eq!(fill("{{folder}}", &v, As::Plain), "C:/p", "the folder the pictures are in");
+        assert!(check("{{folder}}", &Values::sample(true)).is_ok() && check("{{folder}}", &Values::sample(false)).is_err(), "a command's alone");
     }
 
     #[test]

@@ -653,6 +653,7 @@ const VALUE_SAYS = {
   test: 'Is it a test? (true or false)',
   before: 'The before picture\'s file',
   after: 'The after picture\'s file',
+  folder: 'The folder of this watch\'s pictures',
 };
 
 function foot(i, sent, got) {
@@ -708,7 +709,7 @@ function commandCard(a, i) {
     <div class="field"><label>Stop it after</label><div class="line"><input type="number" data-f="limitS" class="narrow" min="1" max="600" step="1" value="${Number(a.limitS) || 60}"><span class="muted">seconds</span></div></div>
     ${insertValue([...help.values, ...help.files])}
     <p class="small muted hint">Each row is one argument, passed on exactly as written.</p>
-    ${more(i + '-how', 'More about commands and values', 'No shell reads any of this, so a value from the change stays inside its row and never adds arguments. The command itself takes no values. A command known to read its arguments again as commands (a .bat file, cmd, a shell with -c and the like) is refused when an argument holds a value; that list cannot know every program. The change is also in the environment as REGION_WATCH_NAME, _ID, _TIME, _PERCENT, _BEFORE, _AFTER and _TEST.')}
+    ${more(i + '-how', 'More about commands and values', 'No shell reads any of this, so a value from the change stays inside its row and never adds arguments. The command itself takes no values. A command known to read its arguments again as commands (a .bat file, cmd, a shell with -c and the like) is refused when an argument holds a value; that list cannot know every program. The change is also in the environment as REGION_WATCH_NAME, _ID, _TIME, _PERCENT, _BEFORE, _AFTER, _FOLDER and _TEST.')}
     ${foot(i, 'What ran', 'What it printed')}</div>`;
 }
 

@@ -552,6 +552,13 @@ pub struct Fact {
     pub test: bool,
 }
 
+impl Fact {
+    /// The folder the two pictures are in: the watch's own.
+    pub fn folder(&self) -> &Path {
+        self.after.parent().unwrap_or(Path::new(""))
+    }
+}
+
 /// One line of a watch's trigger log.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -856,6 +863,7 @@ pub fn command(run: &Run, fact: &Fact) -> Command {
         .env("REGION_WATCH_PERCENT", format!("{:.1}", fact.percent))
         .env("REGION_WATCH_BEFORE", &fact.before)
         .env("REGION_WATCH_AFTER", &fact.after)
+        .env("REGION_WATCH_FOLDER", fact.folder())
         .env("REGION_WATCH_TEST", if fact.test { "1" } else { "0" });
     // An app started from Finder or the Dock has a short PATH without Homebrew's folders, so
     // "python3" or "terminal-notifier" would not be found, here or by the program itself; and
@@ -878,8 +886,18 @@ fn usual(system: &str, home: Option<&std::ffi::OsStr>) -> Vec<std::path::PathBuf
 
 /// Does the command name a picture of the change in its arguments, folder or environment?
 fn names_a_picture(run: &Run) -> bool {
-    let names = |text: &str| fill::FILES.iter().any(|f| fill::names(text, f));
+    names_any(run, &["before", "after"])
+}
+
+fn names_any(run: &Run, values: &[&str]) -> bool {
+    let names = |text: &str| values.iter().any(|f| fill::names(text, f));
     run.args.iter().any(|a| names(a)) || names(&run.folder) || run.env.iter().any(|e| names(&e.value))
+}
+
+/// Is the action a command that is handed the watch's picture folder? Then the folder has
+/// to be there, also for a test of a watch that was never saved.
+pub fn names_the_folder(action: &Action) -> bool {
+    matches!(action, Action::Command(run) if names_any(run, &["folder"]))
 }
 
 /// Why Test cannot run this action now, when it cannot: a command that is handed a picture
@@ -1116,6 +1134,7 @@ mod tests {
         assert_eq!(env["REGION_WATCH_PERCENT"], "12.3");
         assert_eq!(env["REGION_WATCH_TIME"], "1800000000000");
         assert_eq!(env["REGION_WATCH_AFTER"], "C:/pics/w1/1_after.png");
+        assert_eq!(env["REGION_WATCH_FOLDER"], "C:/pics/w1");
         assert_eq!(env["REGION_WATCH_TEST"], "0");
         // the name of the watch is nowhere on the command line
         assert!(!got.iter().any(|a| a.contains("whoami")));
@@ -1603,6 +1622,9 @@ mod tests {
             assert_eq!(no_test(&action, true, true), None, "with the picture there it runs");
             assert_eq!(no_test(&action, false, true), None);
         }
+        let folder = with(&["{{folder}}"], "{{folder}}", "");
+        assert_eq!(no_test(&folder, false, false), None, "the folder alone needs no picture");
+        assert!(names_the_folder(&folder) && !names_the_folder(&with(&["{{after}}"], "", "")));
         // nothing of the picture asked for: it runs, saved or not
         assert_eq!(no_test(&with(&["{{watch.name}}", "{{percent}}", "after", "{{afterwards"], "", ""), false, false), None);
         assert_eq!(no_test(&Action::web("https://example.com/", true), false, false), None, "a request goes without the files");

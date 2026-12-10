@@ -126,7 +126,10 @@ pub fn commands(system: &str) -> Vec<Preset> {
         note: if windows { AGENT_WINDOWS } else { AGENT },
         action: Action::Command(Run {
             program: "claude".into(),
-            args: ["-p", AGENT_PROMPT, "--allowedTools", "Read"].iter().map(|a| a.to_string()).collect(),
+            args: ["-p", AGENT_PROMPT].iter().map(|a| a.to_string()).collect(),
+            // Started in the watch's picture folder and given no permission: Claude Code then
+            // reads inside that folder and is refused everything else (tried with 2.1.333).
+            folder: "{{folder}}".into(),
             limit_s: 300,
             ..Run::default()
         }),
@@ -137,8 +140,8 @@ pub fn commands(system: &str) -> Vec<Preset> {
 /// What the agent is asked. It reads this as words, not as code, so a value stays the one
 /// argument it is; but the watch's name is then part of what the agent is told.
 const AGENT_PROMPT: &str = "The watched area \"{{watch.name}}\" on my screen changed by {{percent}}%. Look at the picture {{after}} and say in one or two sentences what it shows now.";
-const AGENT: &str = "Starts Claude Code with the prompt in the second row and lets it read files, nothing else; its answer is kept in History. If claude is not found, put its full path in the first row. The prompt carries the watch's name, and the agent sees whatever the picture shows, so text in either reaches it as words: give an agent no more rights than the task needs. An agent can take minutes, and while it runs, the watch's next changes skip all their actions: put the agent last and raise the quiet time. For another agent, put its command and options in place of these.";
-const AGENT_WINDOWS: &str = "Starts Claude Code with the prompt in the second row and lets it read files, nothing else; its answer is kept in History. If claude is not found, put its full path in the first row. The prompt carries the watch's name, and the agent sees whatever the picture shows, so text in either reaches it as words: give an agent no more rights than the task needs. An agent can take minutes, and while it runs, the watch's next changes skip all their actions: put the agent last and raise the quiet time. For another agent, put its command and options in place of these. An agent installed as a .cmd file (through npm) cannot take values: use the one installed as an .exe.";
+const AGENT: &str = "Starts Claude Code with the prompt in the second row, in the folder of this watch's pictures: it can read what is in that folder and nothing else, and its answer is kept in History. If claude is not found, put its full path in the first row. The prompt carries the watch's name, and the agent sees whatever the picture shows, so text in either reaches it as words: give an agent no more rights than the task needs. An agent can take minutes, and while it runs, the watch's next changes skip all their actions: put the agent last and raise the quiet time. For another agent, put its command and options in place of these.";
+const AGENT_WINDOWS: &str = "Starts Claude Code with the prompt in the second row, in the folder of this watch's pictures: it can read what is in that folder and nothing else, and its answer is kept in History. If claude is not found, put its full path in the first row. The prompt carries the watch's name, and the agent sees whatever the picture shows, so text in either reaches it as words: give an agent no more rights than the task needs. An agent can take minutes, and while it runs, the watch's next changes skip all their actions: put the agent last and raise the quiet time. For another agent, put its command and options in place of these. An agent installed as a .cmd file (through npm) cannot take values: use the one installed as an .exe.";
 
 #[cfg(test)]
 mod tests {
@@ -255,11 +258,13 @@ mod tests {
             let Action::Command(run) = checked(&p.action) else { panic!() };
             assert_eq!(crate::trigger::reads_again(&run.program, &run.args), None, "an agent reads its prompt as words");
             assert_eq!(run.limit_s, 300);
+            let mut there = fact();
+            there.after = std::path::Path::new("pics").join("w1").join("5_after.png");
+            assert_eq!(command(&run, &there).get_current_dir(), Some(std::path::Path::new("pics").join("w1").as_path()), "it starts in the watch's picture folder");
             let args: Vec<String> = command(&run, &fact()).get_args().map(|a| a.to_string_lossy().into_owned()).collect();
-            assert_eq!(args.len(), 4);
+            assert_eq!(args.len(), 2, "no option that lets it read or do more");
             assert_eq!(args[0], "-p");
             assert_eq!(args[1], "The watched area \"Door \"A\"\nrear\" on my screen changed by 12.3%. Look at the picture no-such-after.png and say in one or two sentences what it shows now.");
-            assert_eq!(&args[2..], ["--allowedTools", "Read"], "it may read files and nothing else");
         }
     }
 

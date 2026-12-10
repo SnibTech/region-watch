@@ -736,6 +736,9 @@ fn test_action(shared: State<App>, mut watch: Watch, index: usize) -> Result<ser
     if let Some(why) = trigger::no_test(&action, !watch.id.is_empty(), picture.is_file()) {
         return Err(why.into());
     }
+    if trigger::names_the_folder(&action) {
+        let _ = std::fs::create_dir_all(&dir);
+    }
     let fact = trigger::Fact { watch_id: watch.id.clone(), watch_name: watch.name.trim().to_string(), time: now_ms(), percent: 100.0, w: watch.w, h: watch.h, before: picture.clone(), after: picture, test: true };
     let (done, shown) = trigger::run_shown(&action, &fact);
     if !watch.id.is_empty() {
