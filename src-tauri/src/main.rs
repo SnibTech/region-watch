@@ -830,14 +830,53 @@ fn picture(shared: State<App>, path: String) -> Result<String, String> {
 /// Switches the web page for other devices on or off: the page on this computer, and its
 /// place on the tailnet. Switching on fails with the reason when Tailscale is not ready.
 /// The caller holds `shared.switching`.
+/// Beside the settings: there while the page's entry in Tailscale should be gone but could
+/// not be taken off, because Tailscale did not answer. Kept in a file so that it is not
+/// forgotten when the app is closed in between.
+const SERVE_OWED: &str = "serve-owed";
+
+/// Takes the page's entry off Tailscale, or notes that this is still owed. An entry that is
+/// not ours is never touched, now or later.
+fn take_off(dir: &std::path::Path) {
+    let done = match tailnet::status() {
+        tailnet::State::Ready(net) => web::secret(dir).map(|secret| tailnet::unserve(&net, web::PORT, &secret)).unwrap_or(true),
+        tailnet::State::Missing => true, // no Tailscale, no entry
+        _ => false,
+    };
+    let mark = dir.join(SERVE_OWED);
+    if done {
+        let _ = std::fs::remove_file(mark);
+    } else {
+        let _ = std::fs::write(mark, b"");
+    }
+}
+
+/// Now and then: when taking the entry off is owed and the page is still switched off, tries
+/// again. Tailscale may have been started since.
+fn settle_serve(shared: App) {
+    std::thread::spawn(move || {
+        let dir = shared.config_file.parent().map(PathBuf::from).unwrap_or_default();
+        std::thread::sleep(Duration::from_secs(5));
+        loop {
+            if dir.join(SERVE_OWED).is_file() {
+                // not while the page is being switched: it may be on its way up
+                let _turn = shared.switching.held();
+                if !shared.config.held().settings.remote && shared.web.held().is_none() {
+                    take_off(&dir);
+                }
+            }
+            std::thread::sleep(Duration::from_secs(60));
+        }
+    });
+}
+
 fn set_remote(shared: &App, on: bool) -> Result<(), String> {
     let dir = shared.config_file.parent().map(PathBuf::from).unwrap_or_default();
     if !on {
         let was_up = shared.web.held().take().is_some();
-        if was_up {
-            if let (tailnet::State::Ready(net), Ok(secret)) = (tailnet::status(), web::secret(&dir)) {
-                tailnet::unserve(&net, web::PORT, &secret);
-            }
+        // also when the page never came up this time: its entry may be there from before
+        if was_up || shared.config.held().settings.remote || dir.join(SERVE_OWED).is_file() {
+            take_off(&dir);
         }
         *shared.remote.held() = Remote::default();
         return Ok(());
@@ -859,6 +898,9 @@ fn set_remote(shared: &App, on: bool) -> Result<(), String> {
     let result = up();
     if result.is_err() {
         shared.web.held().take();
+    } else {
+        // the entry is wanted again
+        let _ = std::fs::remove_file(dir.join(SERVE_OWED));
     }
     *shared.remote.held() = Remote { url: result.clone().ok(), error: result.clone().err() };
     result.map(|_| ())
@@ -1707,6 +1749,7 @@ fn main() {
                 }
             }
             app.manage(update::Found::default());
+            settle_serve(shared.clone());
             let (for_updates, for_telling) = (shared.clone(), shared.clone());
             update::watch(handle.clone(), move || for_updates.config.held().settings.updates, move || for_telling.config.held().settings.notifications);
 

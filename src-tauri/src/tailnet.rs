@@ -226,10 +226,35 @@ pub fn serve(net: &Tailnet, port: u16, secret: &str) -> Result<String, String> {
 }
 
 /// Takes the page off the tailnet again, if it is ours that is served there.
-pub fn unserve(net: &Tailnet, port: u16, secret: &str) {
-    let now = run(&["serve", "status", "--json"], Duration::from_secs(8)).map(|j| parse_served(&j, &net.host));
-    if now.is_ok_and(|now| ours(&now, port, secret)) {
-        let _ = run(&["serve", &format!("--https={HTTPS_PORT}"), "off"], Duration::from_secs(20));
+/// True when nothing of ours is left on the port: it was taken off, or what is there is not
+/// ours. False when Tailscale did not say what is served, or did not take it off: then the
+/// removal is still owed.
+pub fn unserve(net: &Tailnet, port: u16, secret: &str) -> bool {
+    let now = run(&["serve", "status", "--json"], Duration::from_secs(8)).ok().map(|j| parse_served(&j, &net.host));
+    match owed(now.as_ref(), port, secret) {
+        Owed::Wait => false,
+        Owed::Forget => true,
+        Owed::Remove => run(&["serve", &format!("--https={HTTPS_PORT}"), "off"], Duration::from_secs(20)).is_ok(),
+    }
+}
+
+/// What to do about an entry that should be gone, given what Tailscale says is served now
+/// (`None`: it did not answer).
+#[derive(Debug, PartialEq)]
+pub enum Owed {
+    /// No answer: it stays owed, and is tried again later.
+    Wait,
+    /// It is still ours: take it off.
+    Remove,
+    /// The port is free, or somebody else's by now: nothing to do, and nothing owed any more.
+    Forget,
+}
+
+pub fn owed(now: Option<&Served>, port: u16, secret: &str) -> Owed {
+    match now {
+        None => Owed::Wait,
+        Some(now) if ours(now, port, secret) => Owed::Remove,
+        Some(_) => Owed::Forget,
     }
 }
 
@@ -248,6 +273,19 @@ mod tests {
         assert_eq!(plan(&Served::Other, 8766, "abc"), Plan::LeaveAlone);
         assert!(ours(&to("http://127.0.0.1:8766/abc"), 8766, "abc") && ours(&to("http://127.0.0.1:8766"), 8766, "abc"));
         assert!(!ours(&to("http://127.0.0.1:3000"), 8766, "abc") && !ours(&Served::Other, 8766, "abc") && !ours(&Served::Free, 8766, "abc"));
+    }
+
+    #[test]
+    fn an_entry_that_could_not_be_taken_off_stays_owed_until_tailscale_answers() {
+        let to = |t: &str| Served::Proxy(t.into());
+        assert_eq!(owed(None, 8766, "abc"), Owed::Wait, "Tailscale is stopped: later");
+        assert_eq!(owed(Some(&to("http://127.0.0.1:8766/abc")), 8766, "abc"), Owed::Remove);
+        assert_eq!(owed(Some(&to("http://127.0.0.1:8766")), 8766, "abc"), Owed::Remove, "an older version's entry is ours too");
+        // meanwhile the port went to something else, or was cleared by hand: not touched
+        assert_eq!(owed(Some(&Served::Free), 8766, "abc"), Owed::Forget);
+        assert_eq!(owed(Some(&to("http://127.0.0.1:3000")), 8766, "abc"), Owed::Forget);
+        assert_eq!(owed(Some(&to("http://127.0.0.1:8766/another")), 8766, "abc"), Owed::Forget);
+        assert_eq!(owed(Some(&Served::Other), 8766, "abc"), Owed::Forget);
     }
 
     /// Whatever is on the port that is not one address for everything is somebody's, and is
