@@ -1,0 +1,179 @@
+# Region Watch: how it works, in detail
+
+The short version, the downloads and how to contribute are in the [README](README.md). This file is the reference: what every part does, its limits, where things are kept, and how releases are made.
+
+## What a watch can follow
+
+- **A part of the screen.** Drag a box; the watch looks at that spot, whatever is shown there.
+- **A window.** Pick it from the list of open windows, then keep the whole window or drag a box on its picture. The watch follows the window when it moves and still sees it when other windows cover it. The box is kept as a share of the window, so it keeps its place when the window is resized (a resize itself is not reported as a change).
+
+A window watch finds its window again by the app's name and the window's title. When the title has changed it still finds it if the app has only one window open; with several windows and no matching title it waits. While the window is minimized, closed, or (on macOS) hidden or on another desktop, the watch reads "Waiting" and carries on by itself when the window is back. If the window looks different then, that counts as a change.
+
+Some windows cannot be captured on Windows and come out black: video with copy protection and a few games.
+
+## Triggers: when a change counts, and what it does
+
+Each watch has a **When it changes** screen (Edit watch → Set up).
+
+**It counts** when all of these hold:
+
+- more than the watch's share of the area changed (as before);
+- **it stayed changed** for the chosen time. A change that goes back before that is not recorded at all;
+- **colour:** only when the area turns to a colour, or away from it. The colour has to cover the chosen share of the area, as close as chosen;
+- **hours:** only between two times of day, on the chosen days. From 22:00 to 06:00 runs through the night and belongs to the day it started on. The same time twice is the whole day.
+
+A change that fails the colour or the hours is still recorded, and History says why it did not fire ("Not the colour", "Outside the hours", "Quiet time", "Hourly limit").
+
+**Then** any of these happen:
+
+- the desktop notification, as before;
+- **a web address is called:** a POST with JSON (`app`, `test`, `watch.id`, `watch.name`, `time`, `timeMs`, `percent`, `picture.width`, `picture.height`). With "Send the before and after pictures along" it is a multipart form instead: the same JSON as the field `event`, and the files `before` and `after` (PNG). It waits 10 seconds for an answer. No answer, a 5xx or a 429 is tried again after 5 and after 30 seconds, then given up; any other refusal is not tried again;
+- **a program is run:** the program and its arguments, one per line, passed on exactly as typed (a line with only `""` is an empty argument). It is started directly: no shell reads the line, so `;`, `&`, `|`, `$VAR` and `%VAR%` are plain text, and nothing from the screen or the network is ever put on the command line. The change comes in the environment: `REGION_WATCH_NAME`, `REGION_WATCH_ID`, `REGION_WATCH_TIME` (milliseconds since 1970), `REGION_WATCH_PERCENT`, `REGION_WATCH_BEFORE` and `REGION_WATCH_AFTER` (the picture files), `REGION_WATCH_TEST` (1 for the Test button). After 60 seconds it is stopped, together with everything it started. A program that ends in time is left alone with what it started, so a command may open an app that stays; output that such a leftover still holds open is not waited for. On a Mac `/opt/homebrew/bin` and `/usr/local/bin` are added to `PATH`, which an app started from the Dock does not have. To run a script, name its interpreter as the program and the script as the first argument.
+
+Every action has a **Test** button that runs it once, marked as a test, with the watch's latest picture.
+
+Limits that cannot be switched off:
+
+- A watch with a web address or a program fires at most every 5 seconds, whatever its quiet time, and at most 30 times in an hour. A watch that only notifies behaves as before.
+- A watch runs its actions one after the other, in the order on the screen, and one batch at a time; a change that fires while the last batch is still running is noted as skipped. A web address that does not answer can therefore hold the next action back for up to about a minute.
+- A program runs with your rights on this computer. The screen says so where you set it up.
+- A web address may hold a secret. It is kept in the settings file on this computer and typed in a hidden field; History, the log and the page for other devices only ever show `https://host/…`.
+- Only this window can create or change actions. The page for other devices is read-only and is told nothing but the words "Web address" and "Command".
+
+History shows under each change what its actions did (answered 200, gave up after 3 tries, ended with code 1 and the last 2,000 characters the program printed, stopped after 60 seconds). The log is `triggers.jsonl` in the watch's folder and is cleaned up with the changes.
+
+## On your other devices, over Tailscale
+
+When [Tailscale](https://tailscale.com) is installed and connected on the computer, **Settings → Show on my other devices over Tailscale** puts a small web page on your tailnet: the watches, the recent changes with their before and after pictures, and a button that turns on notifications in that browser. So a phone is told about a change without an app of its own.
+
+- **Where:** `https://<this computer>.<your tailnet>.ts.net:8443/`. Settings shows the address with a Copy button, and a Test button that sends a notification to every browser that turned them on.
+- **Who:** only devices signed in to Tailscale as the same person as this computer. Other people on the tailnet, and devices with a tag instead of a person, get "Only the owner of this computer can open Region Watch". It is never on the open internet: the app only ever uses `tailscale serve`, not Funnel.
+- **What the page can do:** look, and switch its own notifications on and off. It cannot change or delete watches, settings or pictures.
+- **Notifications:** the browser asks for permission when you press "Turn on notifications". On iPhone and iPad, first use Share → "Add to Home Screen" and open Region Watch from there; Safari only allows notifications for a page that was added that way. A notification is sent when the computer shows one (so the watch's "Show a desktop notification" and its quiet time apply), and a tap opens that change.
+- **Without Tailscale** the switch is greyed out with the reason (not installed, not connected, or HTTPS certificates turned off for the tailnet) and nothing else about the app changes: no port is opened and nothing is sent.
+
+How it is put together: the page listens on `127.0.0.1:8766` only, and only under a path of 32 random characters that is made once and kept beside the settings (`web-path`). Switching it on runs `tailscale serve --bg --https=8443 http://127.0.0.1:8766/<that path>`; switching it off runs `tailscale serve --https=8443 off`. So a request has to come through Tailscale, which knows the path, and carry the owner's login, which Tailscale adds: a device without a login (a tagged one) gets no answer whatever it claims, and another program or user account on this computer that asks the port directly finds only "Not found". Quitting the app takes the page off the tailnet and the next start puts it back, so the port is not left for another program to answer on. That holds for a normal quit: after a crash, or while an update is being installed, the mapping stays until the app runs again. Port 443 of the computer's name is left alone, and if something else is already served on 8443, or Tailscale does not say what is served, the app says so and changes nothing. Notifications are only ever sent to the push services of the browsers (Google, Mozilla, Microsoft, Apple).
+
+To get notifications on a phone: tick the setting, scan the QR code that appears under it with the phone (which has to be signed in to Tailscale as you), and press **Turn on notifications** at the top of the page. On an iPhone or iPad, first add the page to the Home Screen (Share, then Add to Home Screen) and open it from there; the button only exists in the installed page. When there is no button, the page says why in one sentence. **Test** in Settings sends a notification to every browser that turned them on. The key pair that signs the notifications and the list of browsers are kept beside the settings file (`push-key.json`, `push-browsers.json`), outside what the page can read. While the app is closed the address does not answer.
+
+## Updates
+
+Region Watch looks for a newer version among the [GitHub releases](https://github.com/SnibTech/region-watch/releases): half a minute after it starts, then every six hours, and when you press **Settings → Check for updates**. **Settings → Look for updates** turns the automatic look off.
+
+- **Nothing installs by itself.** A found version shows a notification once and an "Update now" line in the window. Pressing it downloads the file, checks its signature, closes the app, installs and opens it again. On Windows the installer shows a small progress window.
+- **Offline, or GitHub not reachable:** the automatic look fails silently and comes again later. The button answers "Could not check for updates. Is this computer online?".
+- **Only signed updates.** Every update file is signed with a private key; the app carries the public half (`plugins.updater.pubkey` in `src-tauri/tauri.conf.json`) and refuses anything else.
+- **macOS:** the app is replaced where it is, so it has to sit in a folder you may write to (Applications is fine for an administrator). The copies on the releases page are signed with a Developer ID and notarized, so an update keeps the Screen Recording permission. Only when updating from 0.1 or 0.2, which were signed ad hoc, macOS asks for it once more.
+- **Versions before 0.3.0** have no updater: install 0.3.0 or later by hand once.
+
+### Making a release the updater can find
+
+1. Set the version in `package.json`, `package-lock.json`, `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json`.
+2. Windows: `npm run build`. Mac: `CI=true npm run tauri build`, then pack the app for the updater: `COPYFILE_DISABLE=1 tar -czf region-watch.app.tar.gz -C src-tauri/target/release/bundle/macos "Region Watch.app"`.
+3. On the computer that holds the key: `node tools/latest.mjs <out folder> <setup.exe> <region-watch.app.tar.gz>`. It copies both under their release names, signs them and writes `latest.json`.
+4. Publish release `v<version>` as a **full release** (the app reads `releases/latest/download/latest.json`, which skips pre-releases) with everything from the out folder, plus the `.dmg` for first installs.
+
+The private key is not in this repository. `tools/latest.mjs` reads it from `~/.tauri/region-watch-updater.key`, or from the file named by `REGION_WATCH_UPDATER_KEY`. Keep a copy somewhere safe: if it is lost, installed copies can never be updated again and everyone has to install a new build by hand.
+
+## Layout
+
+- `src-tauri/src/compare.rs`: captures a region or a window and measures how much of it changed.
+- `src-tauri/src/tailnet.rs`: finds Tailscale and puts the web page on the tailnet.
+- `src-tauri/src/web.rs` and `src-tauri/remote/`: the web page for other devices and the small server behind it.
+- `src-tauri/src/push.rs`: notifications in those browsers (web push).
+- `src-tauri/src/proc.rs`: runs another program with a time limit, stops it with everything it started, keeps the end of its output.
+- `src-tauri/src/trigger.rs`: when a change counts (stays, colour, hours, limits) and what it does (web address, program), with the log.
+- `src-tauri/src/update.rs`: looks for a newer version on GitHub and installs it when asked. `tools/latest.mjs` signs a release's files.
+- `src-tauri/src/access.rs`: the macOS Screen Recording permission (always allowed on Windows).
+- `src-tauri/src/store.rs`: the settings file, the per-watch change log and the clean-up of old changes.
+- `src-tauri/src/main.rs`: the watching loop, the tray, the region picker, the window list and the commands the window calls.
+- `ui/`: the window (plain HTML, CSS and JavaScript, no build step) and the picker sheet.
+- `src-tauri/tauri.conf.json`: settings for every system. `src-tauri/tauri.macos.conf.json` is laid over it on a Mac (bundle kinds, lowest macOS, signing) and `src-tauri/Info.plist` is merged into the app's own.
+
+## Commands
+
+```
+npm install
+npm run tauri dev       # run from source
+npm run build:debug     # src-tauri/target/debug/region-watch(.exe)
+npm run build           # release build under src-tauri/target/release/bundle: installer on Windows, .app and .dmg on macOS
+cd src-tauri && cargo test
+cd src-tauri && cargo test -- --ignored --nocapture   # also captures the real screen
+```
+
+Set `REGION_WATCH_DATA` to a folder to keep a test run's settings and pictures away from the real ones.
+
+## Where things are kept
+
+- Settings: the system's app-config folder for `games.snib.regionwatch`, file `config.json`.
+- Pictures: `Pictures/Region Watch/<watch id>/` with `log.jsonl`, by default. Changes older than the keep time are removed, and so are the oldest of a watch once it has more than 5,000 changes or more than 2 GB of pictures.
+- A settings file that cannot be opened at all (another program holds it) is left as it is: the app says so, runs with empty settings and saves nothing until it is started again.
+- A settings file that cannot be read (damaged, or written by a newer version) is not overwritten: it is renamed to `config.json.bad-<time>` beside it, the app starts with fresh settings and says so at the top of the window.
+
+## macOS
+
+Needs macOS 12.3 or newer, the Xcode Command Line Tools (`xcode-select --install`), Rust (`rustup`) and Node.js.
+
+```
+npm install
+npm run tauri dev       # run from source
+npm run tauri build     # src-tauri/target/release/bundle/macos/Region Watch.app and bundle/dmg/*.dmg
+cd src-tauri && cargo test
+cd src-tauri && cargo test -- --ignored --nocapture   # captures the real screen: needs the permission below
+```
+
+Making the `.dmg` asks Finder to lay out the disk image's window. That needs someone at the desktop to allow the terminal to control Finder the first time; over a remote session or with nobody signed in it stops with "Finder got an error: AppleEvent timed out (-1712)". `CI=true npm run tauri build` skips the layout and makes a plain `.dmg`.
+
+One Mac builds for its own chip. For one app that runs on both Apple Silicon and Intel: `rustup target add aarch64-apple-darwin x86_64-apple-darwin`, then `npm run tauri build -- --target universal-apple-darwin`.
+
+### The Screen Recording permission
+
+macOS lets an app see other apps' windows only after the user allows it. Without that a capture does not fail, it shows just the wallpaper, so Region Watch checks first:
+
+1. The first time you press **New watch**, macOS asks. Choose to open System Settings.
+2. In **Privacy & Security → Screen Recording**, switch on **Region Watch**.
+3. Quit Region Watch (menu bar icon → Quit) and open it again. macOS only tells a running app about the change after a restart.
+
+While the permission is missing, the Watches page shows a red banner with an **Open settings** button and each watch reads "Problem" with the same text. macOS asks only once: after that the button is the way back to the right page.
+
+With `npm run tauri dev` the app runs inside your terminal, so macOS asks for (and lists) the terminal app, not Region Watch. A rebuilt, unsigned app counts as a new app and may be asked again.
+
+### What is different on a Mac
+
+- A region is kept in points, not pixels, because that is how macOS places windows. On a Retina screen the saved pictures are twice as wide and high as the region's numbers. A `config.json` copied between Windows and a Mac keeps its watches but their regions must be picked again.
+- The icon lives in the menu bar and opens its menu on a click. Clicking the Dock icon brings the window back after it was closed to the menu bar.
+- The picker sheet sits under the menu bar and the Dock, and does not show over an app in full screen, so those cannot be picked.
+- The see-through picker sheet needs Tauri's `macOSPrivateApi`. That is fine for an app you hand out yourself; the Mac App Store does not accept it.
+- "Start when I sign in" adds a launch agent in `~/Library/LaunchAgents`.
+- Notifications: macOS asks once whether Region Watch may show them. In `tauri dev` they come from the terminal.
+- Signing: `tauri.macos.conf.json` signs a build you make yourself ad hoc (`"signingIdentity": "-"`), which is enough to run it on the Mac that built it. The copies on the releases page are signed with a Developer ID and notarized. To give your own build to other people it must be signed with a Developer ID certificate and notarized, or macOS blocks it on first open. Put the identity in the `APPLE_SIGNING_IDENTITY` environment variable for that build, never in a file here.
+
+### Opening a downloaded copy
+
+The `.dmg` on the releases page (from 0.3.0 on) is signed with a Developer ID and notarized by Apple, so it opens like any downloaded app. A copy you built yourself and moved to another Mac, or one of the old 0.1 and 0.2 downloads, is signed ad hoc: macOS says "Apple could not verify Region Watch is free of malware". To open such a copy anyway: try to open the app once, then go to **System Settings → Privacy & Security**, scroll to the line about Region Watch and press **Open Anyway**.
+
+### Signing with a Developer ID and notarizing
+
+Needs, on the Mac that builds: a "Developer ID Application" certificate with its private key in the keychain (an Apple Development or Apple Distribution certificate cannot sign a `.dmg` for download), and sign-in details for Apple's notary service stored once with `xcrun notarytool store-credentials region-watch-notary`. Neither is in this repository.
+
+```
+export APPLE_SIGNING_IDENTITY="Developer ID Application: <name> (<team id>)"
+CI=true npm run tauri build
+APP="src-tauri/target/release/bundle/macos/Region Watch.app"
+DMG=$(ls src-tauri/target/release/bundle/dmg/*.dmg)
+codesign -dv --verbose=2 "$APP"                # Authority=Developer ID Application, flags=runtime
+codesign -dvv "$DMG"                           # Tauri signs the disk image too
+xcrun notarytool submit "$DMG" --keychain-profile region-watch-notary --wait
+xcrun stapler staple "$DMG"
+xcrun stapler staple "$APP"                    # the app in the .dmg was notarized with it
+spctl -a -vv "$APP"                            # accepted, source=Notarized Developer ID
+spctl -a -vv -t open --context context:primary-signature "$DMG"
+```
+
+The Developer ID Application certificate made in December 2026 for team `DK6QC9F3VR` ends on **9 January 2028**. Renew it before then: a new signing request from the Mac, a new certificate at developer.apple.com. Builds signed and notarized before that date keep opening afterwards.
+
+Pack the app for the updater only after it is stapled. The environment variable wins over the ad-hoc `"-"` in `tauri.macos.conf.json`, and Tauri turns the hardened runtime on by itself. The app needs no entitlements file: it is not sandboxed, and Screen Recording is a permission the user gives, not an entitlement. The first build signed this way loses the Screen Recording permission of the ad-hoc builds once more, and on the Mac where this was tried the app did not come back into the list by itself: it had to be added with the plus button under Privacy & Security → Screen Recording. After that the permission survives updates, because the signature then names the same developer every time.
+
+### Checking the Mac code from Windows
+
+Two of the Mac crates compile Objective-C, so `cargo check --target aarch64-apple-darwin` on Windows stops at "failed to find tool cc". With a stand-in for the C compiler and `ar` (a program that only creates the empty file it is asked for, given through `CC_aarch64_apple_darwin` and `AR_aarch64_apple_darwin`), the check runs through and proves that the Rust code for macOS has no type errors. It links nothing and runs nothing: the real build has to happen on a Mac.

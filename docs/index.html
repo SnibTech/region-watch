@@ -105,6 +105,9 @@ section h2 { font-size: clamp(26px, 3.4vw, 36px); line-height: 1.15; letter-spac
 .toast img { width: 26px; height: 26px; border-radius: 6px; }
 .toast span { display: block; color: var(--muted); font-size: 12px; }
 
+.linux .wrap { display: grid; grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr); gap: 48px; align-items: center; }
+.shot { margin: 0; border: 1px solid var(--line); border-radius: 14px; overflow: hidden; background: var(--well); box-shadow: 0 30px 80px -40px #000; }
+.shot img { display: block; width: 100%; height: auto; }
 .know { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 40px; margin-top: 28px; padding: 0; }
 .know li { list-style: none; color: var(--soft); font-size: 15px; padding-left: 18px; position: relative; }
 .know li::before { content: ""; position: absolute; left: 0; top: 0.72em; width: 8px; height: 1px; background: var(--muted); }
@@ -119,7 +122,7 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
 
 @media (max-width: 860px) {
   .hero { padding-block: 44px 40px; }
-  .hero .wrap, .phone .wrap { grid-template-columns: minmax(0, 1fr); gap: 32px; }
+  .hero .wrap, .phone .wrap, .linux .wrap { grid-template-columns: minmax(0, 1fr); gap: 32px; }
   .steps, .features, .know { grid-template-columns: minmax(0, 1fr); }
   .steps li + li { border-left: 0; border-top: 1px solid var(--line); }
   .cases { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -141,6 +144,7 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
     <nav aria-label="Sections">
       <a class="opt" href="#features">Features</a>
       <a class="opt" href="#uses">Use cases</a>
+      <a class="opt" href="#linux">Linux</a>
       <a href="#download">Download</a>
       <a href="https://github.com/SnibTech/region-watch">GitHub</a>
     </nav>
@@ -152,7 +156,7 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
 <div class="hero">
   <div class="wrap">
     <div>
-      <p class="eyebrow">Windows · macOS</p>
+      <p class="eyebrow">Windows · macOS · Linux on the way</p>
       <h1>Know the moment a part of your screen changes.</h1>
       <p class="lede">Drag a box over anything on screen, or pick a window. Region Watch keeps an eye on it and tells you when it changes: on the desktop, on your phone, or by calling a web address or running a program.</p>
       <div class="get">
@@ -306,6 +310,23 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
   </div>
 </section>
 
+<section class="linux" id="linux">
+  <div class="wrap">
+    <div>
+      <p class="kicker">Linux · in the works</p>
+      <h2>Coming to Linux.</h2>
+      <p class="intro">Region Watch already runs on Ubuntu 24.04 from source. This is the real thing in a test machine: a watch on the clock, three recorded changes and the desktop's own notification.</p>
+      <ul class="ticks">
+        <li>Watching a part of the screen works on Wayland, through the desktop's own screen sharing, and on X11.</li>
+        <li>You are asked to share the screen once. The desktop shows its sharing indicator while a watch runs.</li>
+        <li>Watching a single window needs an X11 session. Wayland does not let one app follow another app's window.</li>
+      </ul>
+      <p class="fine">No download yet. Packaging, updates and more distributions come next. <a href="https://github.com/SnibTech/region-watch#build-it-yourself">Build it from source</a> if you want to try it today.</p>
+    </div>
+    <figure class="shot"><img src="shots/linux-wayland.png" width="1280" height="800" loading="lazy" alt="Region Watch on Ubuntu 24.04: the Watches list with a Clock watch marked Changed, three recent changes, and a notification reading Clock changed."></figure>
+  </div>
+</section>
+
 <section id="limits">
   <div class="wrap">
     <p class="kicker">Good to know</p>
@@ -316,7 +337,6 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
       <li>On a Mac it needs the Screen Recording permission, which macOS asks for the first time you make a watch.</li>
       <li>The Mac download is for Apple Silicon. There is no Intel Mac build yet.</li>
       <li>The phone page needs Tailscale on the computer and the phone. Without it the rest of the app works the same.</li>
-      <li>Linux is being worked on and is not available yet.</li>
     </ul>
   </div>
 </section>
@@ -330,7 +350,7 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
       <a class="btn primary" data-get="win" href="https://github.com/SnibTech/region-watch/releases/latest">Download for Windows<small data-meta="win">Windows 10 and 11, 64-bit</small></a>
       <a class="btn" data-get="mac" href="https://github.com/SnibTech/region-watch/releases/latest">Download for Mac<small data-meta="mac">Apple Silicon, macOS 12.3 or newer</small></a>
     </div>
-    <p class="needs"><span data-version>Latest version</span> · <a href="https://github.com/SnibTech/region-watch/releases">all versions and release notes</a> · <a href="https://github.com/SnibTech/region-watch#readme">how it works, in detail</a></p>
+    <p class="needs"><span data-version>Latest version</span> · <a href="https://github.com/SnibTech/region-watch/releases">all versions and release notes</a> · <a href="https://github.com/SnibTech/region-watch/blob/main/TECHNICAL.md">how it works, in detail</a></p>
   </div>
 </section>
 
