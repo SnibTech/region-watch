@@ -25,14 +25,14 @@ use crate::{pair, push, Shared};
 /// The port on this computer. Fixed, so the Tailscale mapping still fits after a restart.
 pub const PORT: u16 = 8766;
 
-const INDEX: &str = include_str!("../remote/index.html");
-const SCRIPT: &str = include_str!("../remote/remote.js");
-const STYLE: &str = include_str!("../remote/remote.css");
-const WORKER: &str = include_str!("../remote/sw.js");
-const MANIFEST: &str = include_str!("../remote/manifest.webmanifest");
+const INDEX: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/pages/remote/index.html"));
+const SCRIPT: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/pages/remote/remote.js"));
+const STYLE: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/pages/remote/remote.css"));
+const WORKER: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/pages/remote/sw.js"));
+const MANIFEST: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/pages/remote/manifest.webmanifest"));
 /// What a browser that is not paired gets instead of the page: where to pair, and the script that hands the code in.
-const PAIR_PAGE: &str = include_str!("../remote/pair.html");
-const PAIR_SCRIPT: &str = include_str!("../remote/pair.js");
+const PAIR_PAGE: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/pages/remote/pair.html"));
+const PAIR_SCRIPT: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/pages/remote/pair.js"));
 /// The cookie a paired browser carries. "__Host-" makes the browser keep it for this one
 /// host, over https only. Its path is "/": the browser never sees the secret path, which
 /// Tailscale puts in front on this computer.

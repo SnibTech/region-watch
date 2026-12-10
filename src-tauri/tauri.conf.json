@@ -3,7 +3,7 @@
   "productName": "Region Watch",
   "version": "0.6.2",
   "identifier": "games.snib.regionwatch",
-  "build": { "frontendDist": "../ui" },
+  "build": { "frontendDist": "pages/ui" },
   "app": {
     "withGlobalTauri": true,
     "macOSPrivateApi": true,

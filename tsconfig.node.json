@@ -1,0 +1,16 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "lib": [
+      "ES2023"
+    ],
+    "types": [
+      "node"
+    ],
+    "module": "nodenext"
+  },
+  "include": [
+    "eslint.config.mts",
+    "tools/**/*.ts"
+  ]
+}

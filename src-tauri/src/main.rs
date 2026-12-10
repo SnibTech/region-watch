@@ -2693,6 +2693,18 @@ mod tests {
         assert!(lock.lock().is_err(), "the panic left the lock marked");
         assert_eq!(*lock.held(), 1, "and it can be taken all the same");
     }
+    /// The pages' TypeScript passes the strict compiler and the gate that allows no `any`,
+    /// no `as`, no `!` and no switching the checks off (`npm run check`). Here, so that
+    /// the test run every change gets on every system is also the run that checks this.
+    #[test]
+    fn the_typescript_passes_its_checks() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let npm = if cfg!(windows) { "npm.cmd" } else { "npm" };
+        let ran = std::process::Command::new(npm).args(["run", "--silent", "check"]).current_dir(root).output().expect("npm is installed, and `npm ci` was run");
+        assert!(ran.status.success(), "npm run check failed:
+{}{}", String::from_utf8_lossy(&ran.stdout), String::from_utf8_lossy(&ran.stderr));
+    }
+
     /// A command that keeps ending is started less and less often, and only a page that
     /// stayed up for a minute counts as well again.
     #[test]
