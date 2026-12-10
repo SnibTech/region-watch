@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Region Watch: know the moment a part of your screen changes</title>
-<meta name="description" content="A small desktop app for Windows and macOS that watches a part of the screen or a window and tells you when it changes. Notifications, web requests, commands, and your phone over Tailscale.">
+<meta name="description" content="A small desktop app for Windows, macOS and Linux that watches a part of the screen or a window and tells you when it changes. Notifications, web requests, commands, and your phone over Tailscale.">
 <meta name="theme-color" content="#14161A">
 <meta name="author" content="Nando Sangenetto">
 <meta property="og:title" content="Region Watch">
@@ -162,7 +162,7 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
 <div class="hero">
   <div class="wrap">
     <div>
-      <p class="eyebrow">Windows · macOS · Linux on the way</p>
+      <p class="eyebrow">Windows · macOS · Linux preview</p>
       <h1>Know the moment a part of your screen changes.</h1>
       <p class="lede">Drag a box over anything on screen, or pick a window. Region Watch keeps an eye on it and tells you when it changes: on the desktop, on your phone, or by sending a web request or running a command.</p>
       <div class="get">
@@ -352,15 +352,16 @@ REGION_WATCH_TEST=0</code></pre>
 <section class="linux" id="linux">
   <div class="wrap">
     <div>
-      <p class="kicker">Linux · in the works</p>
-      <h2>Coming to Linux.</h2>
-      <p class="intro">Region Watch already runs on Ubuntu 24.04 from source. This is the real thing in a test machine: a watch on the clock, three recorded changes and the desktop's own notification.</p>
+      <p class="kicker">Linux · preview</p>
+      <h2>Now on Linux, as a preview.</h2>
+      <p class="intro">A first build for Linux, tested on Ubuntu 24.04 with GNOME and not yet anywhere else. This is the real thing in a test machine: a watch on the clock, three recorded changes and the desktop's own notification.</p>
       <ul class="ticks">
         <li>Watching a part of the screen works on Wayland, through the desktop's own screen sharing, and on X11.</li>
         <li>You are asked to share the screen once. The desktop shows its sharing indicator while a watch runs.</li>
         <li>Watching a single window needs an X11 session. Wayland does not let one app follow another app's window.</li>
       </ul>
-      <p class="fine">No download yet. Packaging, updates and more distributions come next. <a href="https://github.com/SnibTech/region-watch#build-it-yourself">Build it from source</a> if you want to try it today.</p>
+      <div class="get"><a class="btn" data-get="deb" href="https://github.com/SnibTech/region-watch/releases/latest">.deb for Ubuntu and Debian<small data-meta="deb">64-bit</small></a><a class="btn" data-get="appimage" href="https://github.com/SnibTech/region-watch/releases/latest">AppImage<small data-meta="appimage">64-bit, any recent distribution</small></a></div>
+      <p class="fine">A preview: other distributions and desktops are untested, and on Wayland the app's own window over a watched area counts as a change. The AppImage updates itself; the .deb asks for your password to update. Tell us what breaks in <a href="https://github.com/SnibTech/region-watch/issues">the issues</a>.</p>
     </div>
     <figure class="shot"><img src="shots/linux-wayland.png" width="1280" height="800" loading="lazy" alt="Region Watch on Ubuntu 24.04: the Watches list with a Clock watch marked Changed, three recent changes, and a notification reading Clock changed."></figure>
   </div>
@@ -389,7 +390,7 @@ REGION_WATCH_TEST=0</code></pre>
       <a class="btn primary" data-get="win" href="https://github.com/SnibTech/region-watch/releases/latest">Download for Windows<small data-meta="win">Windows 10 and 11, 64-bit</small></a>
       <a class="btn" data-get="mac" href="https://github.com/SnibTech/region-watch/releases/latest">Download for Mac<small data-meta="mac">Apple Silicon, macOS 12.3 or newer</small></a>
     </div>
-    <p class="needs"><span data-version>Latest version</span> · <a href="https://github.com/SnibTech/region-watch/releases">all versions and release notes</a> · <a href="https://github.com/SnibTech/region-watch/blob/main/TECHNICAL.md">how it works, in detail</a></p>
+    <p class="needs"><span data-version>Latest version</span> · <a href="#linux">Linux preview</a> · <a href="https://github.com/SnibTech/region-watch/releases">all versions and release notes</a> · <a href="https://github.com/SnibTech/region-watch/blob/main/TECHNICAL.md">how it works, in detail</a></p>
   </div>
 </section>
 
@@ -410,8 +411,8 @@ REGION_WATCH_TEST=0</code></pre>
     if (!r.ok) return;
     const rel = await r.json();
     const size = (a) => (a.size / 1048576).toFixed(1) + ' MB';
-    const pick = { win: (rel.assets || []).find((a) => /_x64-setup\.exe$/.test(a.name)), mac: (rel.assets || []).find((a) => /_aarch64\.dmg$/.test(a.name)) };
-    const note = { win: 'Windows 10 and 11, 64-bit', mac: 'Apple Silicon, macOS 12.3 or newer' };
+    const pick = { win: (rel.assets || []).find((a) => /_x64-setup\.exe$/.test(a.name)), mac: (rel.assets || []).find((a) => /_aarch64\.dmg$/.test(a.name)), deb: (rel.assets || []).find((a) => /_amd64\.deb$/.test(a.name)), appimage: (rel.assets || []).find((a) => /_amd64\.AppImage$/.test(a.name)) };
+    const note = { win: 'Windows 10 and 11, 64-bit', mac: 'Apple Silicon, macOS 12.3 or newer', deb: '64-bit', appimage: '64-bit, any recent distribution' };
     for (const key of Object.keys(pick)) {
       const a = pick[key];
       if (!a || !/^https:\/\/github\.com\/SnibTech\/region-watch\/releases\/download\//.test(a.browser_download_url)) continue;
