@@ -119,7 +119,7 @@ section h2 { font-size: clamp(26px, 3.4vw, 36px); line-height: 1.15; letter-spac
 .toast img { width: 26px; height: 26px; border-radius: 6px; }
 .toast span { display: block; color: var(--muted); font-size: 12px; }
 
-.linux .wrap { display: grid; grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr); gap: 48px; align-items: center; }
+.linux .get { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .looks { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 20px; margin-top: 36px; }
 .looks figure { margin: 0; min-width: 0; }
 .looks img { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 30px 80px -40px #000; }
@@ -147,7 +147,7 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
 @media (max-width: 860px) {
   .hero { padding-block: 44px 40px; }
   .herodl .get { grid-template-columns: minmax(0, 1fr); }
-  .hero .wrap, .phone .wrap, .linux .wrap { grid-template-columns: minmax(0, 1fr); gap: 32px; }
+  .hero .wrap, .phone .wrap { grid-template-columns: minmax(0, 1fr); gap: 32px; }
   .steps, .features, .know, .auto { grid-template-columns: minmax(0, 1fr); }
   .steps li + li { border-left: 0; border-top: 1px solid var(--line); }
   .cases { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -157,7 +157,7 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
   .wrap { padding-inline: 18px; }
   .cases { grid-template-columns: minmax(0, 1fr); }
   .top nav a.opt { display: none; }
-  .get, .download .get, .herodl .get { grid-template-columns: minmax(0, 1fr); width: auto; }
+  .get, .download .get, .herodl .get, .linux .get { grid-template-columns: minmax(0, 1fr); width: auto; }
 }
 </style>
 </head>
@@ -387,7 +387,7 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
     <div>
       <p class="kicker">Linux · preview</p>
       <h2>Now on Linux, as a preview.</h2>
-      <p class="intro">A first build for Linux, for Ubuntu 24.04 (GNOME and KDE Plasma) and Fedora 45 (GNOME). Here it is running: a watch on the clock, three recorded changes and the desktop's own notification.</p>
+      <p class="intro">A first build for Linux, for Ubuntu 24.04 (GNOME and KDE Plasma) and Fedora 45 (GNOME).</p>
       <ul class="ticks">
         <li>Watching a part of the screen works on Wayland, through the desktop's own screen sharing, and on X11.</li>
         <li>You are asked to share the screen once. The desktop shows its sharing indicator while a watch runs.</li>
@@ -397,7 +397,6 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
       <div class="get"><a class="btn" data-get="deb" href="https://github.com/SnibTech/region-watch/releases/latest">.deb for Ubuntu and Debian<small data-meta="deb">64-bit</small></a><a class="btn" data-get="appimage" href="https://github.com/SnibTech/region-watch/releases/latest">AppImage<small data-meta="appimage">64-bit, any recent distribution</small></a></div>
       <p class="fine">On Fedora use the AppImage. On Wayland the app's own window over a watched area counts as a change. The AppImage updates itself; the .deb asks for your password to update. Tell us what breaks in <a href="https://github.com/SnibTech/region-watch/issues">the issues</a>.</p>
     </div>
-    <figure class="shot"><img src="shots/linux-wayland.png" width="1280" height="800" loading="lazy" alt="Region Watch on Ubuntu 24.04: the Watches list with a Clock watch marked Changed, three recent changes, and a notification reading Clock changed."></figure>
   </div>
 </section>
 
