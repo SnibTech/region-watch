@@ -169,7 +169,13 @@ pub fn warning(action: &Action) -> Option<&'static str> {
     let name = if let Some(v6) = host.strip_prefix('[') { v6.split(']').next().unwrap_or_default() } else { host.split(':').next().unwrap_or_default() };
     let name = name.trim_end_matches('.').to_ascii_lowercase();
     let here = name == "localhost" || name.ends_with(".localhost") || name.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
-    let secret = request.headers.iter().chain(&request.params).any(|p| p.secret && !p.name.trim().is_empty());
+    // every row of a request that can be marked secret: the window offers the tick on headers
+    // and parameters; a field of a form marked so in the settings file counts as well
+    let fields: &[Pair] = match &request.body {
+        Body::Form { fields } | Body::Multipart { fields, .. } => fields,
+        _ => &[],
+    };
+    let secret = request.headers.iter().chain(&request.params).chain(fields).any(|p| p.secret && !p.name.trim().is_empty());
     (secret && !here).then_some(PLAIN)
 }
 
@@ -1562,6 +1568,12 @@ mod tests {
             assert_eq!(warning(&with(url, Some(true), Some(true))), None, "{url}");
         }
         assert_eq!(warning(&Action::command("curl", &["http://example.com"])), None);
+        // a field of a form marked secret counts like a header
+        let field = |secret| vec![pair("password", "abc", secret)];
+        let form = |body| Action::Web(Request { url: "http://example.com/login".into(), body, ..Request::default() });
+        assert_eq!(warning(&form(Body::Form { fields: field(true) })), Some(PLAIN));
+        assert_eq!(warning(&form(Body::Multipart { fields: field(true), before: String::new(), after: String::new() })), Some(PLAIN));
+        assert_eq!(warning(&form(Body::Form { fields: field(false) })), None);
         // a warning, not a refusal
         let mut t = Trigger { actions: vec![with("http://192.168.1.20:8123/api", Some(true), None)], ..Trigger::default() };
         t.check().unwrap();
