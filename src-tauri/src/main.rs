@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod access;
+mod cli;
 mod compare;
 mod fill;
 mod presets;
@@ -80,6 +81,54 @@ struct Shared {
     stale: AtomicBool,
     /// When the page for other devices last deleted changes, to hold it to a few a minute.
     page_deletes: Mutex<std::collections::VecDeque<Instant>>,
+    /// The channel of the command line, while its switch in Settings is on.
+    cli: Mutex<Option<cli::Server>>,
+}
+
+/// The app as the command line reaches it.
+struct ForCli(AppHandle, App);
+
+impl cli::Host for ForCli {
+    fn version(&self) -> String {
+        self.0.package_info().version.to_string()
+    }
+    fn paused_all(&self) -> bool {
+        self.1.paused_all.load(Ordering::Relaxed)
+    }
+    fn config(&self) -> Config {
+        self.1.config.held().clone()
+    }
+    /// The same windows, found the same way, as the list in the window; no pictures.
+    fn windows(&self) -> Result<Vec<cli::Open>, String> {
+        #[cfg(target_os = "linux")]
+        if wayland::active() {
+            return Err(wayland::WINDOWS.into());
+        }
+        if !access::allowed() {
+            return Err(access::DENIED.into());
+        }
+        Ok(compare::windows()?.into_iter().map(|w| cli::Open { id: w.id, app: w.app, title: w.title, w: w.picture.width(), h: w.picture.height() }).collect())
+    }
+    fn change(&self, step: &mut dyn FnMut(&mut Config) -> Result<Option<String>, String>) -> Result<(), String> {
+        let again = step(&mut self.1.config.held())?;
+        if let Some(id) = again {
+            self.1.resets.held().insert(id);
+        }
+        self.1.save()?;
+        let _ = self.0.emit("state", ());
+        Ok(())
+    }
+}
+
+/// Opens or closes the command line's channel. Asked for again when it is already so, nothing happens.
+fn set_cli(app: &AppHandle, shared: &App, on: bool) -> Result<(), String> {
+    let mut server = shared.cli.held();
+    if !on {
+        *server = None;
+    } else if server.is_none() {
+        *server = Some(cli::Server::start(Arc::new(ForCli(app.clone(), shared.clone())))?);
+    }
+    Ok(())
 }
 
 /// How the page for other devices is doing: its address on the tailnet, or why it is not up.
@@ -600,23 +649,7 @@ fn dismiss_notice(app: AppHandle, shared: State<App>) {
 
 #[tauri::command]
 fn save_watch(app: AppHandle, shared: State<App>, mut watch: Watch) -> Result<String, String> {
-    watch.name = watch.name.trim().chars().take(60).collect();
-    if watch.name.is_empty() {
-        return Err("Give the watch a name.".into());
-    }
-    if watch.w < 8 || watch.h < 8 {
-        return Err("Pick a part of the screen first.".into());
-    }
-    if let Some(t) = &mut watch.window {
-        if t.app.is_empty() {
-            return Err("Pick a window first.".into());
-        }
-        if t.area.is_some_and(|a| a.iter().any(|v| !v.is_finite())) {
-            return Err("Drag the box again.".into());
-        }
-    }
-    watch.trigger.check()?;
-    watch.tidy();
+    watch.check()?;
     {
         let mut cfg = shared.config.held();
         if let Some(old) = cfg.watches.iter_mut().find(|w| w.id == watch.id && !watch.id.is_empty()) {
@@ -809,6 +842,7 @@ fn save_settings(app: AppHandle, shared: State<App>, settings: Settings) -> Resu
         if settings.remote != was_remote {
             set_remote(shared.inner(), settings.remote)?;
         }
+        set_cli(&app, shared.inner(), settings.cli)?;
         let mut cfg = shared.config.held();
         let folder = cfg.settings.folder.clone();
         cfg.settings = settings;
@@ -1522,6 +1556,10 @@ async fn tokio_sleep(d: Duration) {
 // ---------- start ----------
 
 fn main() {
+    // started as a command ("region-watch list"): answer and end, no window, no second app
+    if let Some(code) = cli::run() {
+        std::process::exit(code);
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
@@ -1584,6 +1622,7 @@ fn main() {
                 read_only: AtomicBool::new(!can_save),
                 stale: AtomicBool::new(false),
                 page_deletes: Mutex::new(Default::default()),
+                cli: Mutex::new(None),
                 config_file,
                 config: Mutex::new(config),
                 status: Mutex::new(HashMap::new()),
@@ -1592,6 +1631,11 @@ fn main() {
                 paused_all: AtomicBool::new(false),
             });
             app.manage(shared.clone());
+            if shared.config.held().settings.cli {
+                if let Err(why) = set_cli(&handle, &shared, true) {
+                    shared.notice.held().get_or_insert(why);
+                }
+            }
             app.manage(update::Found::default());
             let for_updates = shared.clone();
             update::watch(handle.clone(), move || for_updates.config.held().settings.updates);
@@ -1706,6 +1750,7 @@ fn main() {
             // any other program to answer on, in this app's place.
             if let tauri::RunEvent::Exit = event {
                 let shared = app.state::<App>();
+                *shared.cli.held() = None; // the socket file goes with it
                 let _turn = shared.switching.held();
                 let _ = set_remote(shared.inner(), false);
             }

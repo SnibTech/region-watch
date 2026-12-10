@@ -42,6 +42,29 @@ pub const PLACE_MAX: i32 = 100_000;
 pub const SIZE_MAX: u32 = 65_535;
 
 impl Watch {
+    /// Makes a watch that came from outside (the window, the command line) fit to keep, or
+    /// says what is wrong with it.
+    pub fn check(&mut self) -> Result<(), String> {
+        self.name = self.name.trim().chars().take(60).collect();
+        if self.name.is_empty() {
+            return Err("Give the watch a name.".into());
+        }
+        if self.w < 8 || self.h < 8 {
+            return Err("Pick a part of the screen first.".into());
+        }
+        if let Some(t) = &self.window {
+            if t.app.is_empty() {
+                return Err("Pick a window first.".into());
+            }
+            if t.area.is_some_and(|a| a.iter().any(|v| !v.is_finite())) {
+                return Err("Drag the box again.".into());
+            }
+        }
+        self.trigger.check()?;
+        self.tidy();
+        Ok(())
+    }
+
     /// Brings the numbers into the range the watching loop can work with. Done when a watch
     /// is saved and again when the settings file is read, which a person may have edited.
     pub fn tidy(&mut self) {
@@ -100,6 +123,9 @@ pub struct Settings {
     /// Look for a newer version on GitHub now and then. Installing is always the user's choice.
     #[serde(default = "yes")]
     pub updates: bool,
+    /// Let command line tools and agents on this computer use Region Watch (see cli.rs).
+    #[serde(default)]
+    pub cli: bool,
 }
 
 fn yes() -> bool {
@@ -159,7 +185,7 @@ pub fn load_config(file: &Path, default_folder: &str) -> (Config, Option<String>
 fn load(file: &Path, default_folder: &str, pause: std::time::Duration) -> Loaded {
     let fresh = || Config {
         watches: Vec::new(),
-        settings: Settings { autostart: false, keep_in_tray: true, notifications: true, keep_days: 7, folder: String::new(), remote: false, updates: true },
+        settings: Settings { autostart: false, keep_in_tray: true, notifications: true, keep_days: 7, folder: String::new(), remote: false, updates: true, cli: false },
     };
     let mut read = std::fs::read(file);
     for _ in 0..5 {

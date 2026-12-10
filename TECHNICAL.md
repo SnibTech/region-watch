@@ -122,6 +122,56 @@ How it is put together: the page listens on `127.0.0.1:8766` only, and only unde
 
 To get notifications on a phone: tick the setting, scan the QR code that appears under it with the phone (which has to be signed in to Tailscale as you), and press **Turn on notifications** at the top of the page. On an iPhone or iPad, first add the page to the Home Screen (Share, then Add to Home Screen) and open it from there; the button only exists in the installed page. When there is no button, the page says why in one sentence. **Test** in Settings sends a notification to every browser that turned them on. The key pair that signs the notifications and the list of browsers are kept beside the settings file (`push-key.json`, `push-browsers.json`), outside what the page can read. While the app is closed the address does not answer.
 
+## From the command line, for scripts and agents
+
+The program itself answers commands, so that a script or an AI agent on the same computer can use Region Watch: `region-watch list`, `add`, `wait` and so on. It is off until **Let command line tools and agents on this computer use Region Watch** is ticked in Settings, and Region Watch has to be running.
+
+**What it can do, and what it cannot.** It can read the watches and their changes, make a watch, and pause or resume one. It cannot delete or edit anything, cannot set, change or run an action (a web request, a command), and cannot change a setting, its own switch included. A watch it makes has no actions and no conditions. Of a watch's actions it is told only how many there are. With the switch on, any program running as you can do these things; such a program could already take screenshots and read the pictures folder itself, so the switch adds convenience, not reach.
+
+| Command | Does |
+|---|---|
+| `status` | version, how many watches, whether all are paused. An agent calls this first. |
+| `list` | the watches |
+| `windows` | the windows a watch can follow: id, app and title, no pictures |
+| `add --name NAME --region X,Y,W,H` | a watch of a part of the screen, in desktop pixels |
+| `add --name NAME --window ID` | a watch of a window from `windows`, found again the way the window list finds it |
+| | options of `add`: `--interval 2s` (also `500ms`, `1m`), `--threshold 1.5` (percent), `--quiet 30` (seconds), `--no-notify`, `--paused` |
+| `pause WATCH`, `resume WATCH` | `WATCH` is an id, or a name that only one watch has |
+| `history WATCH [--limit 20]` | its changes, newest first, at most 200 |
+| `wait WATCH [--timeout SECONDS]` | waits until the watch records its next change and prints it. Without `--timeout`, and at most, a day. |
+| `help` | this list |
+
+**How it is called.** The same program as the app, with the command as its first word:
+
+- Windows: `"%LOCALAPPDATA%\Region Watch\region-watch.exe" list`
+- macOS: `"/Applications/Region Watch.app/Contents/MacOS/region-watch" list`
+- Linux: `region-watch list` (from the .deb), or `./Region.Watch_x.y.z_amd64.AppImage list`
+
+A first word that is no command is answered as a mistake; it never opens the app. On Windows the program is a window program: with its output captured (how an agent or a script runs it) everything works, exit code included. Typed by hand in a terminal it prints there too, but the terminal does not wait for it and does not get its exit code; `start /wait "" "…\region-watch.exe" wait Door` in cmd, or piping the output in PowerShell, makes it wait.
+
+**Answers.** One line of JSON on standard output, always with `ok`.
+
+```
+{"ok":true,"version":"0.5.2","on":true,"watches":5,"paused_all":false,"system":"windows"}
+{"ok":true,"watches":[{"id":"w1796911766236","name":"Build log","kind":"region","x":100,"y":250,"w":200,"h":120,"interval_ms":2000,"threshold":1.5,"quiet_s":30,"notify":true,"enabled":true,"actions":0,"last_change":1796911801592}]}
+{"ok":true,"windows":[{"id":7,"app":"Editor","title":"notes.txt"}]}
+{"ok":true,"watch":{…one watch, as in list…}}
+{"ok":true,"changes":[{"time":1796911801592,"time_iso":"2026-12-10T14:10:01Z","watch":"w1796911766236","name":"Build log","percent":1.2,"before":"/…/1796911801592_before.png","after":"/…/1796911801592_after.png","box":[140,10,15,9],"w":240,"h":32,"notified":false,"quiet":false}]}
+{"ok":true,"change":{…one change, as in history…}}
+{"ok":true,"change":null,"timeout":true}
+{"ok":false,"code":"paused","error":"The watch is paused."}
+```
+
+A window watch has `"kind":"window","window":{"app":"…","title":"…"}` in place of `x` and `y`. `add`, `pause` and `resume` answer with the watch. The picture paths are whole paths. `box` is what changed, [x, y, width, height] in the picture; a change that a condition held back also has `skipped` with the reason. The codes of a refusal are `not_running`, `off`, `no_such_watch`, `ambiguous`, `paused`, `refused` and `bad_request`.
+
+**Exit codes.** 0 done (for `wait`: a change), 2 `wait` timed out, 3 Region Watch is not running or the switch is off, 1 anything else.
+
+**`wait`.** A change counts when it was recorded after `wait` began, whether or not it notified. It does not start the app: with the app not running, or the switch off, it says `not_running` at once (the two look the same from outside: there is nothing to connect to). It ends with `paused` when the watch or everything is paused, at the start or while it waits; with `no_such_watch` when the watch is deleted meanwhile; with `off` when the switch is unticked meanwhile; and, exit code 3, when Region Watch quits.
+
+**The channel.** On Windows a named pipe, `\.\pipe\region-watch-<your user's SID>`, made so that only your user can open it, nobody from another computer can, and nobody else can have taken the name first; the command also checks that the pipe it found is yours. On Linux a Unix socket `$XDG_RUNTIME_DIR/region-watch/cli.sock` (without that variable, `/tmp/region-watch-<uid>/cli.sock`), on a Mac `~/Library/Application Support/games.snib.regionwatch/cli/cli.sock`: mode 0600, in a folder of mode 0700 that both sides check is yours alone, and the app asks the system for the caller's user id and answers only its own. No network port is opened. The pipe or socket exists only while the switch is on. With `REGION_WATCH_DATA` set, the channel is that data folder's own, so a test run does not meet the real app.
+
+**Bounds.** A request is one line of at most 8 KB and has 3 seconds to arrive; a client that connects and says nothing holds nobody else up. At most 16 `wait`s are open at once (the next is `refused`) and 64 connections. `add` is refused when there are 50 watches. The request is read into a closed list of commands, and a request with any field that is not on the list (`trigger`, `actions`, `settings`, `id`…) is refused whole. A watch from `add` goes through the same checks as one from the window and shows up there at once.
+
 ## Updates
 
 Region Watch looks for a newer version among the [GitHub releases](https://github.com/SnibTech/region-watch/releases): half a minute after it starts, then every six hours, and when you press **Settings → Check for updates**. **Settings → Look for updates** turns the automatic look off.
@@ -153,6 +203,7 @@ The private key is not in this repository. `tools/latest.mjs` reads it from `~/.
 - `src-tauri/src/presets.rs`: the requests and commands to start from.
 - `src-tauri/src/update.rs`: looks for a newer version on GitHub and installs it when asked. `tools/latest.mjs` signs a release's files.
 - `src-tauri/src/access.rs`: the macOS Screen Recording permission (always allowed on Windows).
+- `src-tauri/src/cli.rs`: the command line (`region-watch list`, `add`, `wait`…): the command, the channel to the running app, and the closed list of what can be asked.
 - `src-tauri/src/store.rs`: the settings file, the per-watch change log and the clean-up of old changes.
 - `src-tauri/src/main.rs`: the watching loop, the tray, the region picker, the window list and the commands the window calls.
 - `ui/`: the window (plain HTML, CSS and JavaScript, no build step) and the picker sheet.

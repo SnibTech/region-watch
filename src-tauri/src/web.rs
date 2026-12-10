@@ -412,7 +412,7 @@ mod tests {
             notice: Default::default(),
             read_only: AtomicBool::new(false),
             stale: AtomicBool::new(false),
-            page_deletes: Default::default(),
+            page_deletes: Default::default(), cli: Default::default(),
         });
         let web = Web::start_on(shared, Some("someone@example.com".into()), "5ec2e7".into(), 0).unwrap();
         let port = web.server.server_addr().to_ip().unwrap().port();

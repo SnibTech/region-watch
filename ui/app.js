@@ -1061,6 +1061,11 @@ function renderSettings() {
         <button type="button" class="btn small" data-do="copy">Copy</button><button type="button" class="btn small" data-do="test">Test</button></div>
       <div class="qr under" id="remote-qr" hidden><img alt="The address as a QR code" width="132" height="132"><p class="small muted hint">On your phone: be signed in to Tailscale, point the camera here, then press <b>Turn on notifications</b> at the top of the page. On an iPhone or iPad first add the page to the Home Screen (Share, then Add to Home Screen) and open it from there.</p></div>
     </div>
+    <h2>Command line and agents</h2>
+    <div class="checks">
+      <label class="check"><input type="checkbox" data-key="cli"${s.cli ? ' checked' : ''}> Let command line tools and agents on this computer use Region Watch</label>
+      <p class="small muted hint under">Any program running as you can then make watches, pause them and read the pictures of changes. It cannot make Region Watch send or run anything, and cannot edit or delete a watch, an action or a setting.</p>
+    </div>
     <h2>Pictures</h2>
     <div class="field"><label for="s-keep">Keep changes for</label><select id="s-keep" data-key="keepDays">${options(KEEP, s.keepDays)}</select></div>
     <div class="field"><span>Pictures folder</span>
