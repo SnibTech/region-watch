@@ -169,17 +169,22 @@ impl Drop for Tree {
 /// lives: when the app ends, however it ends (closed, crashed, killed, the power cut), the
 /// system or a small watcher ends the program too.
 ///
+/// The program may be a script that starts the real one (the `tailscale` of the Mac app
+/// is a two-line shell script), so it is always the program and everything it started
+/// that is ended, never the one process alone.
+///
 /// Windows: a job object that kills what is in it when its last handle closes, and this
-/// app holds the only one. Linux: the kernel sends the program a kill when the thread
-/// that started it is gone, so it is started on a thread that lives as long as the app.
-/// Other Unix systems (macOS) have neither: a one-line shell waits for this app to be
-/// gone and then kills the program, within a second.
+/// app holds the only one. Unix: the program gets a process group of its own, and a
+/// one-line shell, also in a group of its own, waits for this app to be gone and then
+/// kills that group, within a second. Linux, in addition and at once: the kernel sends
+/// the program a kill when the thread that started it is gone, so it is started on a
+/// thread that lives as long as the app.
 pub struct Tied {
     child: Child,
     said: Arc<Mutex<Vec<u8>>>,
     #[cfg(windows)]
     job: usize,
-    #[cfg(all(unix, not(target_os = "linux")))]
+    #[cfg(unix)]
     watcher: Option<Child>,
 }
 
@@ -192,6 +197,11 @@ impl Tied {
         {
             use std::os::windows::process::CommandExt as _;
             cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt as _;
+            cmd.process_group(0);
         }
         #[cfg(target_os = "linux")]
         {
@@ -221,14 +231,17 @@ impl Tied {
                 return Err(e);
             }
         };
-        #[cfg(all(unix, not(target_os = "linux")))]
+        #[cfg(unix)]
         let watcher = {
+            use std::os::unix::process::CommandExt as _;
             let mut sh = Command::new("/bin/sh");
-            sh.arg("-c").arg(r#"while kill -0 "$0" 2>/dev/null; do sleep 1; done; kill -9 "$1" 2>/dev/null"#).arg(std::process::id().to_string()).arg(child.id().to_string());
-            sh.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            // a group of its own: what ends this app's group (Ctrl+C in a terminal) must not end the watcher with it
+            sh.arg("-c").arg(r#"while kill -0 "$0" 2>/dev/null; do sleep 1; done; kill -9 "-$1" 2>/dev/null"#).arg(std::process::id().to_string()).arg(child.id().to_string());
+            sh.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
             match sh.spawn() {
                 Ok(watcher) => Some(watcher),
                 Err(e) => {
+                    kill_group(&child);
                     let _ = child.kill();
                     let _ = child.wait();
                     return Err(e);
@@ -255,7 +268,7 @@ impl Tied {
             said,
             #[cfg(windows)]
             job,
-            #[cfg(all(unix, not(target_os = "linux")))]
+            #[cfg(unix)]
             watcher,
         })
     }
@@ -276,11 +289,18 @@ impl Tied {
         }
     }
 
-    /// Ends the program now and waits until it is gone.
+    /// Ends the program and everything it started, now, and waits until it is gone.
     pub fn stop(&mut self) {
+        #[cfg(windows)]
+        // SAFETY: the handle is ours and open until `drop`.
+        unsafe {
+            windows_sys::Win32::System::JobObjects::TerminateJobObject(self.job as _, 1);
+        }
+        #[cfg(unix)]
+        kill_group(&self.child);
         let _ = self.child.kill();
         let _ = self.child.wait();
-        #[cfg(all(unix, not(target_os = "linux")))]
+        #[cfg(unix)]
         if let Some(mut watcher) = self.watcher.take() {
             let _ = watcher.kill();
             let _ = watcher.wait();
@@ -299,9 +319,19 @@ impl Drop for Tied {
     }
 }
 
+/// Ends the group the program was started as the leader of. Asked before the program is
+/// waited for, so the group's number is still its own.
+#[cfg(unix)]
+fn kill_group(child: &Child) {
+    // SAFETY: a signal to a group this app made.
+    unsafe {
+        libc::killpg(child.id() as i32, libc::SIGKILL);
+    }
+}
+
 /// Starts the program. On Linux on a thread of its own that never ends: the kernel ties
 /// the program to the thread that started it, not to the whole app.
-fn start(mut cmd: Command) -> std::io::Result<Child> {
+fn start(#[cfg_attr(target_os = "linux", allow(unused_mut))] mut cmd: Command) -> std::io::Result<Child> {
     #[cfg(target_os = "linux")]
     {
         type Ask = (Command, std::sync::mpsc::Sender<std::io::Result<Child>>);
@@ -399,10 +429,18 @@ mod tests {
         }
         #[cfg(not(windows))]
         {
-            let mut cmd = Command::new("sleep");
-            cmd.arg("300");
+            // a script that starts the real program and waits for it, as the `tailscale` of the
+            // Mac app does; the real one says who it is in the file, when one is named
+            let mut cmd = Command::new("/bin/sh");
+            cmd.arg("-c").arg(r#"sleep 300 & [ -n "$REGION_WATCH_TEST_INNER" ] && echo $! > "$REGION_WATCH_TEST_INNER"; wait"#);
             cmd
         }
+    }
+
+    /// The program the script started, once it has said who it is.
+    #[cfg(unix)]
+    fn inner(file: &std::path::Path) -> u32 {
+        (0..50).find_map(|_| { std::thread::sleep(Duration::from_millis(100)); std::fs::read_to_string(file).ok().and_then(|s| s.trim().parse().ok()) }).expect("the script started its program")
     }
 
     fn runs(pid: u32) -> bool {
@@ -424,7 +462,11 @@ mod tests {
     #[ignore]
     fn holds_a_tied_program() {
         if let Some(file) = std::env::var_os("REGION_WATCH_TEST_TIED") {
-            let tied = Tied::spawn(idle()).unwrap();
+            let mut cmd = idle();
+            if let Some(inner) = std::env::var_os("REGION_WATCH_TEST_TIED_INNER") {
+                cmd.env("REGION_WATCH_TEST_INNER", inner);
+            }
+            let tied = Tied::spawn(cmd).unwrap();
             std::fs::write(file, tied.id().to_string()).unwrap();
             std::thread::sleep(Duration::from_secs(120));
         }
@@ -438,6 +480,20 @@ mod tests {
         assert!(runs(pid) && tied.ended().is_none());
         tied.stop();
         assert!(!runs(pid));
+        // a script's own program goes with the script
+        #[cfg(unix)]
+        {
+            let file = mark("inner");
+            let mut cmd = idle();
+            cmd.env("REGION_WATCH_TEST_INNER", &file);
+            let mut tied = Tied::spawn(cmd).unwrap();
+            let real = inner(&file);
+            assert!(runs(real));
+            tied.stop();
+            let gone = (0..20).any(|_| { std::thread::sleep(Duration::from_millis(50)); !runs(real) });
+            assert!(gone, "the program a script started outlived the stop");
+            let _ = std::fs::remove_file(file);
+        }
         // dropped
         let tied = Tied::spawn(idle()).unwrap();
         let pid = tied.id();
@@ -456,14 +512,23 @@ mod tests {
         assert_eq!(said.as_deref(), Some("gone already"));
         // the app is killed, with no chance to tidy up: the program goes with it
         let file = mark("tied");
-        let mut app = Command::new(std::env::current_exe().unwrap()).args(["--ignored", "--exact", "proc::tests::holds_a_tied_program"]).env("REGION_WATCH_TEST_TIED", &file).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        let inner_file = mark("tied-inner");
+        let mut app = Command::new(std::env::current_exe().unwrap()).args(["--ignored", "--exact", "proc::tests::holds_a_tied_program"]).env("REGION_WATCH_TEST_TIED", &file).env("REGION_WATCH_TEST_TIED_INNER", &inner_file).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
         let pid = (0..100).find_map(|_| { std::thread::sleep(Duration::from_millis(100)); std::fs::read_to_string(&file).ok().and_then(|s| s.parse::<u32>().ok()) }).expect("the app started its program");
         assert!(runs(pid));
+        #[cfg(unix)]
+        let real = inner(&inner_file);
         app.kill().unwrap();
         app.wait().unwrap();
         let gone = (0..50).any(|_| { std::thread::sleep(Duration::from_millis(100)); !runs(pid) });
         assert!(gone, "the program outlived the app that was killed");
+        #[cfg(unix)]
+        {
+            let gone = (0..30).any(|_| { std::thread::sleep(Duration::from_millis(100)); !runs(real) });
+            assert!(gone, "the program a script started outlived the app that was killed");
+        }
         let _ = std::fs::remove_file(file);
+        let _ = std::fs::remove_file(inner_file);
     }
 
     #[test]
