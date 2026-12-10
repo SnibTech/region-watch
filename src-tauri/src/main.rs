@@ -737,6 +737,9 @@ fn show_main(app: &AppHandle) {
 static BACKDROPS: Mutex<Vec<Option<String>>> = Mutex::new(Vec::new());
 #[cfg(target_os = "linux")]
 static PICKED_ON: Mutex<Option<Rect>> = Mutex::new(None);
+/// X11: where each sheet's screen starts, as the sheet itself may be reported a little off.
+#[cfg(target_os = "linux")]
+static SHEETS: Mutex<Vec<Rect>> = Mutex::new(Vec::new());
 
 /// Wayland: makes sure the screen is shared and has sent a picture, asking the desktop for
 /// it when needed, and waits for the user's answer there.
@@ -807,6 +810,7 @@ async fn start_picker(app: AppHandle) -> Result<(), String> {
             None => monitors.iter().map(|m| Rect { x: m.position().x, y: m.position().y, w: m.size().width, h: m.size().height }).collect(),
         };
         *PICKED_ON.held() = on_screen;
+        *SHEETS.held() = places.clone();
         *BACKDROPS.held() = places.iter().map(|r| compare::capture(*r).ok().and_then(|img| data_url(&img))).collect();
     }
     for (i, m) in monitors.iter().enumerate() {
@@ -836,6 +840,10 @@ async fn start_picker(app: AppHandle) -> Result<(), String> {
         if !wayland {
             let _ = w.set_position(PhysicalPosition::new(m.position().x, m.position().y));
             let _ = w.set_size(PhysicalSize::new(m.size().width, m.size().height));
+            // A Linux desktop keeps plain windows out of its top bar and dock: only a
+            // full-screen one covers the whole screen, as the picture on it does.
+            #[cfg(target_os = "linux")]
+            let _ = w.set_fullscreen(true);
         }
         // macOS places windows in points, and each monitor has its own scale: go back to
         // the monitor's points, so a Retina screen beside a plain one still gets its sheet.
@@ -866,7 +874,11 @@ async fn picker_done(app: AppHandle, window: WebviewWindow, x: i32, y: i32, w: u
         let screen = PICKED_ON.held().unwrap_or(Rect { x: 0, y: 0, w: 0, h: 0 });
         Rect { x: (screen.x as f64 + x as f64 / scale).round() as i32, y: (screen.y as f64 + y as f64 / scale).round() as i32, w: (w as f64 / scale).round() as u32, h: (h as f64 / scale).round() as u32 }
     } else {
-        rect
+        let i = window.label().strip_prefix("picker-").and_then(|i| i.parse::<usize>().ok());
+        match i.and_then(|i| SHEETS.held().get(i).copied()) {
+            Some(sheet) => Rect { x: sheet.x + x, y: sheet.y + y, w, h },
+            None => rect,
+        }
     };
     // macOS: a region is kept in points (see `Rect`), so take the sheet's scale back out.
     #[cfg(target_os = "macos")]
