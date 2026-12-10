@@ -207,7 +207,7 @@ function renderWatches() {
     const said = item.error && w.enabled && !state.pausedAll ? `<p class="msg${item.waiting ? '' : ' bad'}" title="${esc(item.error)}">${esc(item.error)}</p>` : '';
     return `<div class="watch ${cls}">
       <div class="thumb"><img alt="" data-pic="${esc(w.id)}/thumb.png"></div>
-      <button type="button" class="text" data-do="edit" data-id="${esc(w.id)}" aria-label="Edit ${esc(w.name)}" title="${esc(w.name)}"><span class="name">${esc(w.name)}</span><span class="meta">${w.window ? esc(w.window.app) : w.w + ' × ' + w.h} · ${every(w.intervalMs)} · ${w.threshold}%</span></button>
+      <button type="button" class="text" data-do="edit" data-id="${esc(w.id)}" aria-label="Edit ${esc(w.name)}" title="${esc(w.name)}"><span class="name">${esc(w.name)}</span><span class="meta">${w.window ? esc(w.window.app) : w.w + ' × ' + w.h} · ${every(w.intervalMs)} · ${+Number(w.threshold).toFixed(2)}%</span></button>
       <button type="button" class="icon" data-do="history" data-id="${esc(w.id)}" aria-label="History of ${esc(w.name)}" title="History">${PAST}</button>
       <span class="pill ${cls}">${label}</span>
       <label class="tick-box" title="${w.enabled ? 'Watching: switch off to pause' : 'Paused: switch on to watch'}"><input type="checkbox" role="switch" class="switch" data-do="toggle" data-id="${esc(w.id)}" aria-label="Watch ${esc(w.name)}"${w.enabled ? ' checked' : ''}></label>
@@ -339,7 +339,7 @@ function renderEdit() {
       <div class="field"><label for="f-int">Check every</label><select id="f-int">${options(INTERVALS, d.intervalMs)}</select></div>
       <div class="field"><label for="f-quiet">Quiet after an alert</label><select id="f-quiet">${options(QUIET, d.quietS)}</select></div>
     </div>
-    <div class="field"><label for="f-thr">Alert when more than <b id="thr">${d.threshold}%</b> of it changes</label>
+    <div class="field"><label for="f-thr">Alert when more than <b id="thr">${+Number(d.threshold).toFixed(2)}%</b> of it changes</label>
       <input id="f-thr" type="range" min="1" max="200" value="${Math.round(d.threshold * 10)}"></div>
     <label class="check"><input id="f-faint" type="checkbox"${d.ignoreFaint ? ' checked' : ''}> Ignore faint differences (blinking cursor, noise)</label>
     <div class="bottom">${deleteAsk ? ask(`Delete this watch? ${GONE}`, 'delete') : leaveAsk ? ask(d.id ? 'Leave without saving the changes to this watch?' : 'Leave without saving this new watch?', 'leave', '', 'Leave') : `
@@ -690,6 +690,7 @@ function requestCard(a, i) {
     ${filled}${adds ? `<div class="line">${adds}</div>` : ''}
     <div class="field"><label>Body</label><select data-f="body">${options(bare ? BODIES.slice(1, 2) : BODIES, b.kind)}</select>${body}</div>
     ${insertValue(help.values)}
+    <p class="warn" data-warn="${i}" role="status" hidden></p>
     <p class="small muted hint">The address and anything ticked Secret never show in History or on the phone page.</p>
     ${more(i + '-how', 'How values are inserted', 'A value from the change is written safely for the place it lands in: escaped inside JSON, encoded in the address, kept to one line in a header. If the server answers that the page has moved to another address, the request does not go there: put the final address in.')}
     ${foot(i, 'What was sent', 'What came back')}</div>`;
@@ -739,7 +740,26 @@ function renderTrigger() {
     <div class="bottom"><button type="button" class="btn primary" data-do="back">Back to the watch</button></div>`;
   for (const d of $$('#trigger details')) d.open = open.includes(d.dataset.k);
   markExamples();
+  warnActions(0);
 }
+
+// Asks the app what to warn about under each action as it stands now, and shows it there.
+let warnTimer = null;
+function warnActions(after = 300) {
+  clearTimeout(warnTimer);
+  warnTimer = setTimeout(async () => {
+    if (view !== 'trigger') return;
+    readTrigger();
+    const { preview, full, fullWhy, moved, ...watch } = draft;
+    const said = await invoke('action_warnings', { watch }).catch(() => []);
+    for (const p of $$('#trigger [data-warn]')) {
+      const text = said[Number(p.dataset.warn)] || '';
+      if (p.textContent !== text) p.textContent = text;
+      p.hidden = !text;
+    }
+  }, after);
+}
+$('#trigger').addEventListener('input', () => warnActions());
 
 function readTrigger() {
   if (view !== 'trigger' || !$('#t-hold')) return;
@@ -793,6 +813,7 @@ $('#trigger').addEventListener('input', markExamples);
 $('#trigger').addEventListener('focusout', (e) => { if (e.target.matches('[data-f="url"]')) setTimeout(markExamples, 0); });
 
 $('#trigger').addEventListener('change', (e) => {
+  warnActions();
   if (['t-colour', 't-hours'].includes(e.target.id)) { readTrigger(); redraw(renderTrigger); }
   // an hour is written back the one way the app writes times; what is no time goes back to what it was
   if (['t-from', 't-to'].includes(e.target.id)) {

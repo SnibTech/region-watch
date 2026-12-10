@@ -764,6 +764,12 @@ fn test_action(shared: State<App>, mut watch: Watch, index: usize) -> Result<ser
 }
 
 /// What the "When it changes" screen offers: the values a text can hold and the requests
+/// What to warn about under each action of the watch as it is in the window, in their order.
+#[tauri::command]
+fn action_warnings(watch: Watch) -> Vec<Option<&'static str>> {
+    watch.trigger.actions.iter().map(trigger::warning).collect()
+}
+
 /// and commands to start from, for this system.
 #[tauri::command]
 fn action_help() -> serde_json::Value {
@@ -1591,6 +1597,7 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             get_state,
+            action_warnings,
             dismiss_notice,
             save_watch,
             delete_watch,

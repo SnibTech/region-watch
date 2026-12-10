@@ -153,6 +153,26 @@ pub enum Action {
     Command(Run),
 }
 
+/// Said under a web request that would carry a secret where everyone on the way can read it.
+pub const PLAIN: &str = "This address starts with http://, so what is ticked Secret travels unencrypted, and anyone on the network between here and there can read it. Use https:// if the server has it.";
+
+/// A warning for this action, when it has one: a web request to a plain http:// address on
+/// another computer that carries a header or a parameter ticked Secret. Not a refusal: a
+/// device at home may speak nothing else. An address on this computer goes over no network.
+pub fn warning(action: &Action) -> Option<&'static str> {
+    let Action::Web(request) = action else { return None };
+    let url = request.url.trim();
+    let rest = url.get(..7).filter(|start| start.eq_ignore_ascii_case("http://")).map(|_| &url[7..])?;
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = host.rsplit('@').next().unwrap_or_default();
+    // [::1]:8080, 127.0.0.1:8080, localhost
+    let name = if let Some(v6) = host.strip_prefix('[') { v6.split(']').next().unwrap_or_default() } else { host.split(':').next().unwrap_or_default() };
+    let name = name.trim_end_matches('.').to_ascii_lowercase();
+    let here = name == "localhost" || name.ends_with(".localhost") || name.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
+    let secret = request.headers.iter().chain(&request.params).any(|p| p.secret && !p.name.trim().is_empty());
+    (secret && !here).then_some(PLAIN)
+}
+
 pub const METHODS: [&str; 5] = ["GET", "POST", "PUT", "PATCH", "DELETE"];
 /// Rows of one kind (parameters, headers, fields, environment) in one action.
 pub const MAX_ROWS: usize = 20;
@@ -1521,6 +1541,31 @@ mod tests {
         assert_eq!(std::fs::canonicalize(given["dir"].as_str().unwrap()).unwrap(), std::fs::canonicalize(&dir).unwrap());
         assert!(shown.sent.contains("\n5: name=x \"q\" 'a' ;") && shown.sent.contains("\nin "), "{}", shown.sent);
         assert!(shown.got.starts_with("Ended with code 0 · "), "{}", shown.got);
+    }
+
+    #[test]
+    fn a_secret_sent_over_plain_http_to_another_computer_gets_a_warning_and_is_still_saved() {
+        let with = |url: &str, header: Option<bool>, param: Option<bool>| {
+            let mut r = Request { url: url.into(), ..Request::default() };
+            r.headers.extend(header.map(|secret| pair("Authorization", "Bearer abc", secret)));
+            r.params.extend(param.map(|secret| pair("token", "abc", secret)));
+            Action::Web(r)
+        };
+        for url in ["http://example.com/hook", "HTTP://Example.com", "http://192.168.1.20:8123/api/webhook/x", "http://nas.local/notify", "http://user@example.com/x", "http://localhost.example.com/", "http://[2001:db8::1]:8080/x", "http://127.0.0.1.example.com/"] {
+            assert_eq!(warning(&with(url, Some(true), None)), Some(PLAIN), "{url}: a secret header");
+            assert_eq!(warning(&with(url, None, Some(true))), Some(PLAIN), "{url}: a secret parameter");
+            assert_eq!(warning(&with(url, Some(false), Some(false))), None, "{url}: nothing secret");
+            assert_eq!(warning(&with(url, None, None)), None, "{url}");
+        }
+        // encrypted, or never leaving this computer
+        for url in ["https://example.com/hook", "http://localhost:8080/x", "http://LOCALHOST/", "http://127.0.0.1:1880/in", "http://127.8.9.1/", "http://[::1]:3000/x", "http://app.localhost/x", "http://localhost./x", "", "example.com"] {
+            assert_eq!(warning(&with(url, Some(true), Some(true))), None, "{url}");
+        }
+        assert_eq!(warning(&Action::command("curl", &["http://example.com"])), None);
+        // a warning, not a refusal
+        let mut t = Trigger { actions: vec![with("http://192.168.1.20:8123/api", Some(true), None)], ..Trigger::default() };
+        t.check().unwrap();
+        assert_eq!(warning(&t.actions[0]), Some(PLAIN));
     }
 
     #[test]
