@@ -1404,6 +1404,7 @@ fn close_pickers(app: &AppHandle) {
     // before the windows go: their going must not be taken for a pick that was given up
     PICKING.store(false, Ordering::SeqCst);
     end_window_pick();
+    put_back_raised(); // the window the part was picked on
     for (label, w) in app.webview_windows() {
         if label.starts_with("picker-") {
             let _ = w.destroy();
@@ -1547,9 +1548,42 @@ thread_local! {
     static BARS: std::cell::RefCell<Vec<gtk::Window>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// The watched window that was brought to the front for a pick on it or for its outline,
+/// until that is over. One at a time: the picker and the outline never show together.
+static RAISED: Mutex<Option<compare::Raised>> = Mutex::new(None);
+
+/// Brings the window a watch follows to the front, opened first when it is minimised, and
+/// remembers how it was. Where the system does not allow it nothing happens, and
+/// everything goes on as before. Takes a moment: not for the main thread.
+fn raise_window(app: &str, title: &str) -> bool {
+    put_back_raised();
+    let raised = compare::raise(app, title);
+    let done = raised.is_some();
+    *RAISED.held() = raised;
+    if done {
+        std::thread::sleep(Duration::from_millis(350)); // until it is drawn where it now is
+    }
+    done
+}
+
+/// The window that was brought to the front is left as it was found: minimised again
+/// when it was. Nothing when none was raised.
+fn put_back_raised() {
+    if let Some(raised) = RAISED.held().take() {
+        raised.put_back();
+    }
+}
+
 /// Takes the outline off the screen, if one is there. `tell` lets the window know, so that
 /// its button reads "Show on screen" again; not wanted when the window itself asked.
 fn outline_down(app: &AppHandle, tell: bool) {
+    outline_off(app, tell);
+    put_back_raised(); // the window it was shown on goes back to how it was
+}
+
+/// `outline_down` without touching the window the outline was on: for putting a new
+/// outline in the old one's place.
+fn outline_off(app: &AppHandle, tell: bool) {
     close_outlines(app, None);
     #[cfg(target_os = "linux")]
     {
@@ -1674,8 +1708,21 @@ async fn show_region(app: AppHandle, watch: Watch) -> Result<Option<serde_json::
     watch.tidy();
     let rect = match &watch.window {
         Some(t) => {
-            let (place, _) = compare::window_now(&t.app, &t.title).map_err(|miss| match miss {
-                compare::Miss::Waiting(why) | compare::Miss::Failed(why) => why,
+            // The window first: to the front, opened when it is minimised, so that the outline
+            // is seen on it. An outline that is up goes before that, with its own window put back.
+            outline_down(&app, false);
+            let (name, title) = (t.app.clone(), t.title.clone());
+            let found = tauri::async_runtime::spawn_blocking(move || {
+                raise_window(&name, &title);
+                compare::window_now(&name, &title)
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+            let (place, _) = found.map_err(|miss| {
+                put_back_raised();
+                match miss {
+                    compare::Miss::Waiting(why) | compare::Miss::Failed(why) => why,
+                }
             })?;
             match t.area {
                 Some(a) => Rect { x: place.x + (a[0] * place.w as f32).round() as i32, y: place.y + (a[1] * place.h as f32).round() as i32, w: ((a[2] * place.w as f32).round() as u32).max(1), h: ((a[3] * place.h as f32).round() as u32).max(1) },
@@ -1708,7 +1755,7 @@ async fn show_region(app: AppHandle, watch: Watch) -> Result<Option<serde_json::
     // pushed down as a whole, off its area. There the name goes below instead.
     let free_above = on_a_screen(rect.x, rect.y - edge - line) && rect.y - edge - line >= under_menu_bar(&app, rect.x, rect.y);
     let above = free_above || !on_a_screen(rect.x, rect.y + rect.h as i32 + edge + line - 1);
-    outline_down(&app, false);
+    outline_off(&app, false); // not `outline_down`: the window this outline goes on was just raised
     let number = OUTLINES.fetch_add(1, Ordering::Relaxed) + 1;
     let run = format!("outline-{number}-");
     let name: String = watch.name.trim().chars().take(60).collect();
@@ -1733,6 +1780,7 @@ async fn show_region(app: AppHandle, watch: Watch) -> Result<Option<serde_json::
     if let Err(e) = built {
         close_outlines(&app, Some(&run));
         cover(&app, AFTER_SHEET);
+        put_back_raised();
         return Err(e);
     }
     // it is up now: covered for as long as it shows, and a moment after it is taken down
@@ -1954,20 +2002,43 @@ async fn start_window_picker(app: AppHandle, name: String, title: String, area: 
     close_pickers(&app);
     outline_down(&app, true);
     *CURRENT.held() = None;
-    let (place, img) = {
+    // Wayland lets no program put a window at a place: there it is always the large picture
+    #[cfg(target_os = "linux")]
+    let large = large || wayland::active();
+    let got = {
         let (name, title) = (name.clone(), title.clone());
-        tauri::async_runtime::spawn_blocking(move || compare::window_for_pick(&name, &title)).await.map_err(|e| e.to_string())??
+        tauri::async_runtime::spawn_blocking(move || {
+            // "Pick on the window": the window itself comes to the front first, opened when it
+            // is minimised, and stays there under the sheet until the pick is over
+            if !large && raise_window(&name, &title) {
+                // a window that was just opened may need a moment more to draw itself
+                for _ in 0..6 {
+                    match compare::window_for_pick(&name, &title) {
+                        Ok((place, img)) if place.w >= 64 && img.pixels().any(|p| p.0[..3] != [0, 0, 0]) => return Ok((place, img)),
+                        _ => std::thread::sleep(Duration::from_millis(150)),
+                    }
+                }
+            }
+            compare::window_for_pick(&name, &title)
+        })
+        .await
+        .map_err(|e| e.to_string())
     };
-    let picture = data_url(&img).ok_or("The window gave no picture.")?;
+    let (place, img) = match got.and_then(|got| got).and_then(|(place, img)| Ok((place, data_url(&img).ok_or("The window gave no picture.")?, img))) {
+        Ok((place, picture, img)) => (place, (picture, img)),
+        Err(why) => {
+            put_back_raised();
+            return Err(why);
+        }
+    };
+    let (picture, img) = img;
     // the screens and the monitors the sheet is put on are one list, asked for once: the
     // screen most of the window is on is that very monitor
     let monitors = app.available_monitors().map_err(|e| e.to_string())?;
     let all = screens_of(&monitors);
     let on = most_on(&place, &all.iter().map(|s| s.0).collect::<Vec<_>>());
-    // Wayland lets no program put a window at a place: there it is always the large picture
-    #[cfg(target_os = "linux")]
-    let large = large || wayland::active();
     let Some((at, shows)) = on.filter(|_| !large) else {
+        put_back_raised(); // the large picture is of a window that stays as it is
         // the large picture: as large as the picture, as far as the screen has room
         let main = app.get_webview_window("main");
         let scale = main.as_ref().and_then(|w| w.scale_factor().ok()).unwrap_or(1.0);

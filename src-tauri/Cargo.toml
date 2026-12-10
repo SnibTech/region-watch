@@ -44,6 +44,8 @@ futures-util = { version = "0.3", default-features = false }
 futures-channel = { version = "0.3", default-features = false, features = ["alloc"] }
 # The outline of a region on an X11 screen: plain pop-up windows, as thin as needed.
 gtk = "0.19"
+# Asking the X11 window manager to bring a watched window to the front, and to minimise it again.
+x11rb = "0.13"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Dwm", "Win32_System_Pipes", "Win32_System_IO", "Win32_Storage_FileSystem", "Win32_Security_Authorization", "Win32_System_Threading", "Win32_System_Console"] }
