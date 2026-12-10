@@ -161,6 +161,15 @@ pub fn match_window(open: &[(u32, String, String)], app: &str, title: &str) -> O
     }
 }
 
+/// The window to look at now: the one of the last look (`last`) for as long as it is open and
+/// still the app's, whatever its title has become; otherwise the one `match_window` picks.
+/// The system hands a closed window's id to a later window, which may be another app's:
+/// that one must not be looked at in its place.
+pub fn followed(open: &[(u32, String, String)], app: &str, title: &str, last: Option<u32>) -> Option<u32> {
+    let kept = last.filter(|id| open.iter().any(|w| w.0 == *id && w.1 == app));
+    kept.or_else(|| match_window(open, app, title))
+}
+
 /// The window a watch for `app` and `title` means, as it is now: where it is on the desktop
 /// (in the units of `Rect`) and its picture. `Waiting` when it is not open or minimized.
 pub fn window_now(app: &str, title: &str) -> Result<(Rect, RgbaImage), Miss> {
@@ -189,13 +198,9 @@ pub fn capture_window(app: &str, title: &str, area: Option<[f32; 4]>, last: &mut
         return Err(Miss::Failed(crate::wayland::WINDOWS.into()));
     }
     let all = xcap::Window::all().map_err(|e| Miss::Failed(e.to_string()))?;
-    let mut found = last.and_then(|id| all.iter().find(|w| w.id().ok() == Some(id)));
-    if found.is_none() {
-        let own = std::process::id();
-        let open: Vec<_> = all.iter().filter(|w| w.pid().ok() != Some(own)).filter_map(|w| Some((w.id().ok()?, w.app_name().ok()?, w.title().unwrap_or_default()))).collect();
-        let id = match_window(&open, app, title);
-        found = id.and_then(|id| all.iter().find(|w| w.id().ok() == Some(id)));
-    }
+    let own = std::process::id();
+    let open: Vec<_> = all.iter().filter(|w| w.pid().ok() != Some(own)).filter_map(|w| Some((w.id().ok()?, w.app_name().ok()?, w.title().unwrap_or_default()))).collect();
+    let found = followed(&open, app, title, *last).and_then(|id| all.iter().find(|w| w.id().ok() == Some(id)));
     let Some(win) = found else {
         *last = None;
         return Err(Miss::Waiting(format!("Waiting for the {app} window to be open.")));
@@ -286,6 +291,23 @@ mod tests {
         assert_eq!(match_window(&open, "Notepad", "c.txt"), None, "two windows, neither has the title");
         assert_eq!(match_window(&open, "Chart", "EUR 1.07"), Some(3), "the title changed, but it is the only one");
         assert_eq!(match_window(&open, "Paint", "a.txt"), None);
+    }
+
+    #[test]
+    fn a_remembered_window_is_only_followed_while_it_is_the_apps() {
+        let w = |id: u32, app: &str, title: &str| (id, app.to_string(), title.to_string());
+        // followed through a change of title, also beside a second window of the app
+        let open = vec![w(1, "Chart", "EUR 1.08"), w(2, "Chart", "USD"), w(3, "Mail", "Inbox")];
+        assert_eq!(followed(&open, "Chart", "EUR 1.07", Some(1)), Some(1));
+        assert_eq!(followed(&open, "Chart", "EUR 1.07", None), None, "without the id there is no telling which");
+        // the window closed and its id went to another app's window: not that one
+        let open = vec![w(1, "Mail", "Inbox"), w(2, "Chart", "USD")];
+        assert_eq!(followed(&open, "Chart", "EUR 1.07", Some(1)), Some(2), "the app's only window instead");
+        let open = vec![w(1, "Mail", "Inbox")];
+        assert_eq!(followed(&open, "Chart", "EUR 1.07", Some(1)), None, "the app has no window: wait, do not watch Mail");
+        // gone altogether: the usual rule
+        let open = vec![w(4, "Chart", "EUR 1.07"), w(5, "Chart", "USD")];
+        assert_eq!(followed(&open, "Chart", "EUR 1.07", Some(1)), Some(4));
     }
 
     /// Needs a real desktop with at least one window open: `cargo test -- --ignored --nocapture`.
