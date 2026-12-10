@@ -110,8 +110,7 @@ function accessBanner() {
 // A newer version was found. Nothing is installed until the button is pressed.
 function updateBanner() {
   if (!state.update) return '';
-  const after = state.platform === 'macos' ? ' macOS asks for the Screen Recording permission again afterwards.' : '';
-  return `<div class="banner"><span>Version ${esc(state.update)} is ready. Region Watch closes, updates and opens again.${after}</span><button type="button" class="link push" data-do="update">Update now</button></div>`;
+  return `<div class="banner"><span>Version ${esc(state.update)} is ready. Region Watch closes, updates and opens again.</span><button type="button" class="link push" data-do="update">Update now</button></div>`;
 }
 
 async function installUpdate(b) {

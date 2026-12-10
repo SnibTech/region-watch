@@ -125,25 +125,54 @@ pub fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
-/// Reads the settings. A file that is there but cannot be understood is never thrown away
-/// and never overwritten: it is set aside under a new name, the app starts with fresh
-/// settings, and the second value says so for the window to show.
-pub fn load_config(file: &Path, default_folder: &str) -> (Config, Option<String>) {
+/// What `load_config` found.
+pub struct Loaded {
+    pub config: Config,
+    /// Something to tell the user at the top of the window.
+    pub notice: Option<String>,
+    /// False when the file is there but could not even be opened: then nothing may be
+    /// saved over it, because what it holds was never seen.
+    pub can_save: bool,
+}
+
+/// Reads the settings. Three ways for it to go wrong, each kept apart:
+/// no file yet is a first start; a file that was read but makes no sense is set aside under
+/// a new name, never thrown away; a file that could not be opened at all (another program
+/// holds it, a disk hiccup) is tried again and then left exactly as it is, with saving off.
+pub fn load_config(file: &Path, default_folder: &str) -> (Config, Option<String>, bool) {
+    let loaded = load(file, default_folder, std::time::Duration::from_millis(200));
+    (loaded.config, loaded.notice, loaded.can_save)
+}
+
+fn load(file: &Path, default_folder: &str, pause: std::time::Duration) -> Loaded {
     let fresh = || Config {
         watches: Vec::new(),
         settings: Settings { autostart: false, keep_in_tray: true, notifications: true, keep_days: 7, folder: String::new(), remote: false, updates: true },
     };
-    let (mut cfg, notice) = match std::fs::read(file) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (fresh(), None),
-        read => match read.ok().and_then(|bytes| serde_json::from_slice::<Config>(&bytes).ok()) {
-            Some(cfg) => (cfg, None),
-            None => {
+    let mut read = std::fs::read(file);
+    for _ in 0..5 {
+        match &read {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                std::thread::sleep(pause);
+                read = std::fs::read(file);
+            }
+            _ => break,
+        }
+    }
+    let (mut cfg, notice, can_save) = match read {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (fresh(), None, true),
+        Err(e) => {
+            let notice = format!("The settings file {} could not be opened ({e}). Region Watch is running with empty settings and saves nothing, so that file stays as it is. Close whatever is using it, then quit and open Region Watch again.", file.display());
+            (fresh(), Some(notice), false)
+        }
+        Ok(bytes) => match serde_json::from_slice::<Config>(&bytes) {
+            Ok(cfg) => (cfg, None, true),
+            Err(_) => {
                 let aside = file.with_extension(format!("json.bad-{}", now_ms()));
-                let notice = match std::fs::rename(file, &aside) {
-                    Ok(()) => format!("The settings file could not be read, so Region Watch started with fresh settings. Your old settings and watches were not deleted: they are in {}.", aside.display()),
-                    Err(e) => format!("The settings file {} could not be read ({e}). Region Watch started with fresh settings; saving will replace that file.", file.display()),
-                };
-                (fresh(), Some(notice))
+                match std::fs::rename(file, &aside) {
+                    Ok(()) => (fresh(), Some(format!("The settings file could not be read, so Region Watch started with fresh settings. Your old settings and watches were not deleted: they are in {}.", aside.display())), true),
+                    Err(e) => (fresh(), Some(format!("The settings file {} could not be read and could not be set aside ({e}). Region Watch is running with empty settings and saves nothing, so that file stays as it is.", file.display())), false),
+                }
             }
         },
     };
@@ -154,7 +183,7 @@ pub fn load_config(file: &Path, default_folder: &str) -> (Config, Option<String>
     for w in &mut cfg.watches {
         w.tidy();
     }
-    (cfg, notice)
+    Loaded { config: cfg, notice, can_save }
 }
 
 pub fn save_config(file: &Path, cfg: &Config) -> Result<(), String> {
@@ -323,14 +352,14 @@ mod tests {
     fn settings_survive_a_save_and_load() {
         let root = temp("config");
         let file = root.join("config.json");
-        let (mut cfg, notice) = load_config(&file, "D:/pictures");
-        assert_eq!(notice, None, "no file yet is not a problem");
+        let (mut cfg, notice, can_save) = load_config(&file, "D:/pictures");
+        assert_eq!((notice, can_save), (None, true), "no file yet is not a problem");
         assert_eq!(cfg.settings.folder, "D:/pictures");
         cfg.watches.push(Watch { id: "w1".into(), name: "Price chart".into(), x: -100, y: 5, w: 300, h: 200, interval_ms: 2000, threshold: 1.5, ignore_faint: true, quiet_s: 30, notify: true, enabled: true, window: None, trigger: Default::default() });
         let target = WindowTarget { app: "Notepad".into(), title: "notes.txt".into(), area: Some([0.5, 0.0, 0.5, 0.25]) };
         cfg.watches.push(Watch { id: "w2".into(), window: Some(target.clone()), ..cfg.watches[0].clone() });
         save_config(&file, &cfg).unwrap();
-        let (back, notice) = load_config(&file, "elsewhere");
+        let (back, notice, _) = load_config(&file, "elsewhere");
         assert_eq!(notice, None);
         assert_eq!(back.watches[0].x, -100);
         assert_eq!(back.watches[0].window, None);
@@ -346,8 +375,8 @@ mod tests {
         // as a newer version would write it: an action of a kind this version does not know
         let newer = r#"{"watches":[{"id":"w1","name":"Chart","x":1,"y":2,"w":30,"h":40,"intervalMs":2000,"threshold":1.5,"ignoreFaint":true,"quietS":30,"notify":true,"trigger":{"actions":[{"kind":"sound","file":"ding.wav"}]}}],"settings":{"keepInTray":true,"notifications":true,"keepDays":7}}"#;
         std::fs::write(&file, newer).unwrap();
-        let (cfg, notice) = load_config(&file, "D:/pictures");
-        assert!(cfg.watches.is_empty());
+        let (cfg, notice, can_save) = load_config(&file, "D:/pictures");
+        assert!(cfg.watches.is_empty() && can_save);
         assert!(!file.exists(), "the file that could not be read is out of the way of the next save");
         let aside: Vec<_> = std::fs::read_dir(&root).unwrap().flatten().map(|f| f.path()).filter(|p| p.to_string_lossy().contains("config.json.bad-")).collect();
         assert_eq!(aside.len(), 1);
@@ -365,7 +394,7 @@ mod tests {
         let file = root.join("config.json");
         let wild = r#"{"watches":[{"id":"w1","name":"Chart","x":1,"y":2,"w":30,"h":40,"intervalMs":18446744073709551615,"threshold":-5,"ignoreFaint":true,"quietS":18446744073709551615,"notify":true,"window":{"app":"Notepad","title":"x","area":[5.0,-1.0,9.0,0.0]},"trigger":{"holdS":18446744073709551615}},{"id":"w2","name":"Fast","x":1,"y":2,"w":30,"h":40,"intervalMs":0,"threshold":1000,"ignoreFaint":true,"quietS":0,"notify":true}],"settings":{"keepInTray":true,"notifications":true,"keepDays":0}}"#;
         std::fs::write(&file, wild).unwrap();
-        let (cfg, notice) = load_config(&file, "D:/pictures");
+        let (cfg, notice, _) = load_config(&file, "D:/pictures");
         assert_eq!(notice, None);
         let w = &cfg.watches[0];
         assert_eq!((w.interval_ms, w.threshold, w.quiet_s, w.trigger.hold_s), (3_600_000, 0.1, 86_400, 3600));
@@ -413,6 +442,22 @@ mod tests {
         assert_eq!(crate::trigger::read(&dir, 99).len(), 6, "and what their actions did");
         sweep_to(&root, 7, 100, 500);
         assert_eq!((read_events(&dir, 99).len(), pictures(&dir)), (2, 4), "two changes are 400 bytes of pictures, three would be 600");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_settings_file_that_cannot_be_opened_is_left_alone_and_nothing_is_saved_over_it() {
+        let root = temp("locked");
+        // something that is there and cannot be read as a file: the same kind of error as a
+        // file another program holds, and one that works on every system
+        let file = root.join("config.json");
+        std::fs::create_dir_all(file.join("inside")).unwrap();
+        let loaded = load(&file, "D:/pictures", std::time::Duration::from_millis(1));
+        assert!(loaded.config.watches.is_empty());
+        assert!(!loaded.can_save, "what the file holds was never seen, so it must not be replaced");
+        assert!(loaded.notice.unwrap().contains("could not be opened"));
+        assert!(file.join("inside").is_dir(), "left exactly as it was, not set aside");
+        assert!(!std::fs::read_dir(&root).unwrap().flatten().any(|f| f.file_name().to_string_lossy().contains("bad-")));
         std::fs::remove_dir_all(root).unwrap();
     }
 }

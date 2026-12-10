@@ -65,6 +65,8 @@ struct Shared {
     switching: Mutex<()>,
     /// Something the user has to be told once, shown at the top of the window until dismissed.
     notice: Mutex<Option<String>>,
+    /// Set when the settings file was there but could not be opened: nothing is saved then.
+    read_only: AtomicBool,
 }
 
 /// How the page for other devices is doing: its address on the tailnet, or why it is not up.
@@ -95,6 +97,9 @@ impl Shared {
         PathBuf::from(&self.config.held().settings.folder)
     }
     fn save(&self) -> Result<(), String> {
+        if self.read_only.load(Ordering::Relaxed) {
+            return Err("Nothing is saved: the settings file could not be opened when Region Watch started. Close whatever is using it, then quit and open Region Watch again.".into());
+        }
         store::save_config(&self.config_file, &self.config.held())
     }
 }
@@ -120,7 +125,13 @@ struct Alerts {
     last: Option<Instant>,
     /// When the watch's actions fired, for the hourly limit.
     fired: trigger::Fired,
+    /// Changes recorded since the folder was last cleaned up.
+    recorded: u32,
 }
+
+/// After this many changes of one watch the clean-up runs without waiting for the hour, so
+/// a watch that records all the time stays near its limits.
+const SWEEP_AFTER: u32 = 200;
 
 /// Runs `step` and, if it panics, comes back with what the panic said instead of taking
 /// the thread down.
@@ -269,6 +280,11 @@ fn look(app: &AppHandle, shared: &App, cfg: &Config, folder: &std::path::Path, w
     if let Err(e) = saved {
         set_error(app, shared, &w.id, Some(format!("Could not save the change: {e}")));
     }
+    alert.recorded += 1;
+    if alert.recorded >= SWEEP_AFTER {
+        alert.recorded = 0;
+        store::sweep(folder, cfg.settings.keep_days);
+    }
     if notified || acts {
         alert.last = Some(now);
     }
@@ -301,6 +317,9 @@ fn act(app: &AppHandle, shared: &App, actions: Vec<trigger::Action>, fact: trigg
     let (app, shared) = (app.clone(), shared.clone());
     std::thread::spawn(move || {
         let free = shared.acting.held().insert(fact.watch_id.clone());
+        // given back when this thread ends, also when an action panics: otherwise the watch
+        // would say "the last run was still going" for ever
+        let _busy = free.then(|| Acting(shared.clone(), fact.watch_id.clone()));
         for action in &actions {
             let done = if free {
                 trigger::run(action, &fact)
@@ -310,10 +329,16 @@ fn act(app: &AppHandle, shared: &App, actions: Vec<trigger::Action>, fact: trigg
             trigger::append(&dir, &done);
             let _ = app.emit("state", ());
         }
-        if free {
-            shared.acting.held().remove(&fact.watch_id);
-        }
     });
+}
+
+/// A watch whose actions are running. Dropping it frees the watch for its next batch.
+struct Acting(App, String);
+
+impl Drop for Acting {
+    fn drop(&mut self) {
+        self.0.acting.held().remove(&self.1);
+    }
 }
 
 fn set_error(app: &AppHandle, shared: &Shared, id: &str, error: Option<String>) {
@@ -814,7 +839,7 @@ fn main() {
                 Some(dir) => (dir.join("config.json"), dir.join("pictures")),
                 None => (app.path().app_config_dir()?.join("config.json"), app.path().picture_dir().unwrap_or(app.path().app_data_dir()?).join("Region Watch")),
             };
-            let (config, notice) = store::load_config(&config_file, &default_folder.to_string_lossy());
+            let (config, notice, can_save) = store::load_config(&config_file, &default_folder.to_string_lossy());
             let remote = config.settings.remote;
             let shared: App = Arc::new(Shared {
                 push: push::Push::new(config_file.parent().map(PathBuf::from).unwrap_or_default()),
@@ -823,6 +848,7 @@ fn main() {
                 acting: Mutex::new(HashSet::new()),
                 switching: Mutex::new(()),
                 notice: Mutex::new(notice),
+                read_only: AtomicBool::new(!can_save),
                 config_file,
                 config: Mutex::new(config),
                 status: Mutex::new(HashMap::new()),
@@ -913,11 +939,19 @@ fn main() {
         })
         .build(tauri::generate_context!())
         .expect("Region Watch could not start")
-        .run(|_app, _event| {
+        .run(|app, event| {
             // macOS: the window was closed to the menu bar and the Dock icon is clicked.
             #[cfg(target_os = "macos")]
-            if let tauri::RunEvent::Reopen { has_visible_windows: false, .. } = _event {
-                show_main(_app);
+            if let tauri::RunEvent::Reopen { has_visible_windows: false, .. } = event {
+                show_main(app);
+            }
+            // Quitting takes the page off the tailnet (the setting stays on, and the next
+            // start puts it back). Left mapped, the port on this computer would be free for
+            // any other program to answer on, in this app's place.
+            if let tauri::RunEvent::Exit = event {
+                let shared = app.state::<App>();
+                let _turn = shared.switching.held();
+                let _ = set_remote(shared.inner(), false);
             }
         });
 }

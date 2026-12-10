@@ -86,6 +86,16 @@ impl Web {
                 if flag.load(Ordering::Relaxed) {
                     continue;
                 }
+                // Who is asking is settled first, from the request line and headers that are
+                // already here: whoever may not look gets the answer at once and never one
+                // of the places.
+                let path = match admitted(&request, who.0.as_deref(), &who.1) {
+                    Ok(path) => path,
+                    Err((code, why)) => {
+                        text(request, code, why);
+                        continue;
+                    }
+                };
                 // Each request on a thread of its own, so one slow sender stalls nobody else
                 // and never the switch in Settings, which waits for this loop only.
                 if busy.fetch_add(1, Ordering::SeqCst) >= AT_ONCE {
@@ -93,10 +103,10 @@ impl Web {
                     text(request, 503, "Busy, try again");
                     continue;
                 }
-                let (shared, who, busy) = (shared.clone(), who.clone(), Free(busy.clone()));
+                let (shared, busy) = (shared.clone(), Free(busy.clone()));
                 std::thread::spawn(move || {
                     let _busy = busy;
-                    answer(request, &shared, who.0.as_deref(), &who.1);
+                    answer(request, &shared, &path);
                 });
             }
         });
@@ -201,15 +211,17 @@ fn state(shared: &Shared) -> serde_json::Value {
     json!({ "watches": watches, "recent": recent, "now": store::now_ms() })
 }
 
-fn answer(mut request: Request, shared: &Shared, owner: Option<&str>, secret: &str) {
-    let url = request.url().to_string();
+/// The path inside the page that the request asks for, or how to turn it away.
+fn admitted(request: &Request, owner: Option<&str>, secret: &str) -> Result<String, (u16, &'static str)> {
     // Not under the secret path: it did not come through Tailscale. Say nothing more.
-    let Some(path) = inside(url.split(['?', '#']).next().unwrap_or(""), secret) else {
-        return text(request, 404, "Not found");
-    };
-    if !may_look(header(&request, "Tailscale-User-Login"), owner) {
-        return text(request, 403, "Only the owner of this computer can open Region Watch.");
+    let path = inside(request.url().split(['?', '#']).next().unwrap_or(""), secret).ok_or((404, "Not found"))?;
+    if !may_look(header(request, "Tailscale-User-Login"), owner) {
+        return Err((403, "Only the owner of this computer can open Region Watch."));
     }
+    Ok(path.to_string())
+}
+
+fn answer(mut request: Request, shared: &Shared, path: &str) {
     let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
     let page = "no-cache";
     match (request.method(), parts.as_slice()) {
@@ -307,7 +319,7 @@ mod tests {
         std::fs::create_dir_all(pictures.join("w1")).unwrap();
         std::fs::write(pictures.join("w1").join("thumb.png"), b"png-bytes").unwrap();
         std::fs::write(dir.join("secret.txt"), b"not a picture").unwrap();
-        let (mut config, _) = store::load_config(&dir.join("config.json"), &pictures.to_string_lossy());
+        let (mut config, _, _) = store::load_config(&dir.join("config.json"), &pictures.to_string_lossy());
         config.watches.push(store::Watch { id: "w1".into(), name: "Build status".into(), x: 0, y: 0, w: 30, h: 20, interval_ms: 2000, threshold: 1.5, ignore_faint: true, quiet_s: 30, notify: true, enabled: true, window: None, trigger: crate::trigger::Trigger { actions: vec![crate::trigger::Action::Web { url: "https://hooks.example.com/SECRET?k=1".into(), pictures: false }, crate::trigger::Action::Command { program: "C:/tools/hidden-program.exe".into(), args: vec!["hidden-argument".into()] }], ..Default::default() } });
         let shared = Arc::new(Shared {
             config_file: dir.join("config.json"),
@@ -321,6 +333,7 @@ mod tests {
             acting: Default::default(),
             switching: Default::default(),
             notice: Default::default(),
+            read_only: AtomicBool::new(false),
         });
         let web = Web::start_on(shared, Some("someone@example.com".into()), "5ec2e7".into(), 0).unwrap();
         let port = web.server.server_addr().to_ip().unwrap().port();

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 pub fn agent(timeout: Duration, status_as_error: bool) -> ureq::Agent {
     let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
-    ureq::Agent::config_builder().tls_config(tls).timeout_global(Some(timeout)).http_status_as_error(status_as_error).build().into()
+    ureq::Agent::config_builder().tls_config(tls).timeout_global(Some(timeout)).http_status_as_error(status_as_error).max_redirects(3).build().into()
 }
 
 #[cfg(test)]
