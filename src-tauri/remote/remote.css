@@ -38,3 +38,12 @@ button { font: inherit; color: inherit; cursor: pointer; }
 figure { margin: 0; min-width: 0; }
 figcaption { margin-bottom: 4px; font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
 .shots img { display: block; max-width: 100%; border-radius: 6px; border: 1px solid var(--line); background: var(--well); }
+.line { display: flex; align-items: center; }
+.line .row { flex: 1; min-width: 0; width: auto; }
+.bin { width: 48px; height: 48px; flex: none; border: 0; border-radius: 10px; background: none; color: var(--muted); display: flex; align-items: center; justify-content: center; }
+.bin:hover { color: var(--red-text); }
+.ask { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 8px 8px; padding: 10px 12px; border-radius: 8px; background: var(--red-bg); color: var(--red-text); font-size: 14px; }
+.ask span { flex: 1 1 100%; }
+.ask button { min-height: 44px; padding: 0 16px; border-radius: 8px; border: 1px solid currentColor; background: none; font-weight: 600; }
+.ask .yes { background: var(--red-text); border-color: var(--red-text); color: #2A0D0B; }
+.ask button:disabled { opacity: 0.6; }

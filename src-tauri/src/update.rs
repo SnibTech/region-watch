@@ -9,7 +9,6 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use tauri::{AppHandle, Emitter, Manager};
-use tauri_plugin_notification::NotificationExt as _;
 use tauri_plugin_updater::{Update, UpdaterExt as _};
 
 /// Shown when the check itself fails: offline, GitHub not reachable, or no release published yet.
@@ -78,7 +77,7 @@ pub fn watch(app: AppHandle, wanted: impl Fn() -> bool + Send + 'static) {
                 if let Ok(Some(version)) = tauri::async_runtime::block_on(check(&app)) {
                     if told.as_ref() != Some(&version) {
                         let body = format!("Version {version} is ready. Open Region Watch to update.");
-                        let _ = app.notification().builder().title("Region Watch update").body(body).show();
+                        crate::notify(&app, "Region Watch update", &body);
                         told = Some(version);
                     }
                 }

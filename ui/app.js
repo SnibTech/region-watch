@@ -16,7 +16,11 @@ const CLOCK = '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24
 let state = null;
 let view = 'watches';
 let draft = null; // the watch being made or edited
-let hist = { id: null, events: [], done: [], time: null, showDiff: false };
+const BIN = '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>';
+// picked: the changes ticked for deleting, or null when not selecting. ask: what the user is
+// asked to confirm, 'one', 'picked' or 'all'.
+let hist = { id: null, events: [], done: [], time: null, showDiff: false, picked: null, ask: null };
+let dropRecent = null; // the recent change ("watch/time") the user is asked about deleting
 const pictures = new Map(); // saved change pictures never change, so they are fetched once
 
 const time = (ms) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
@@ -148,8 +152,12 @@ function renderWatches() {
       <input type="checkbox" data-do="toggle" data-id="${esc(w.id)}" aria-label="Watch ${esc(w.name)}"${w.enabled ? ' checked' : ''}>
     </div>`;
   }).join('');
-  const recent = state.recent.map((e) => `<button type="button" class="row recent" data-do="history" data-id="${esc(e.watch)}" data-time="${e.time}">
-      <span class="time muted">${shortTime(e.time)}</span><span>${esc(e.name)}</span><span class="pct">${pct(e.percent)}</span></button>`).join('');
+  if (dropRecent && !state.recent.some((e) => e.watch + '/' + e.time === dropRecent)) dropRecent = null;
+  const recent = state.recent.map((e) => (e.watch + '/' + e.time === dropRecent
+    ? `<div class="banner bad ask"><span>Delete this change of ${esc(e.name)} and its pictures?</span><button type="button" class="link push" data-do="drop-yes" data-id="${esc(e.watch)}" data-time="${e.time}">Delete</button><button type="button" class="link" data-do="drop-no">Cancel</button></div>`
+    : `<div class="pair"><button type="button" class="row recent" data-do="history" data-id="${esc(e.watch)}" data-time="${e.time}">
+      <span class="time muted">${shortTime(e.time)}</span><span>${esc(e.name)}</span><span class="pct">${pct(e.percent)}</span></button>
+      <button type="button" class="icon" data-do="drop" data-id="${esc(e.watch)}" data-time="${e.time}" aria-label="Delete the change of ${esc(e.name)} at ${shortTime(e.time)}" title="Delete">${BIN}</button></div>`)).join('');
   el.innerHTML = `<h1>Watches</h1>
     ${noticeBanner()}${updateBanner()}${accessBanner()}${sharingBanner()}${state.pausedAll ? '<div class="banner"><span>All watches are paused.</span><button type="button" class="link push" data-do="resume">Resume</button></div>' : ''}
     <div class="list">${rows}</div>
@@ -173,6 +181,14 @@ $('#watches').addEventListener('click', (e) => {
     show('edit');
   }
   if (b.dataset.do === 'history') openHistory(id, b.dataset.time ? Number(b.dataset.time) : null);
+  if (b.dataset.do === 'drop') { dropRecent = id + '/' + b.dataset.time; renderWatches(); }
+  if (b.dataset.do === 'drop-no') { dropRecent = null; renderWatches(); }
+  if (b.dataset.do === 'drop-yes') {
+    dropRecent = null;
+    b.disabled = true;
+    // the window is told when it is done and draws the list again
+    call('delete_changes', { id, times: [Number(b.dataset.time)] }).catch(() => renderWatches());
+  }
   if (b.dataset.do === 'toggle') call('set_enabled', { id, enabled: b.checked });
   if (b.dataset.do === 'resume') call('set_paused_all', { paused: false });
   if (b.dataset.do === 'notice') call('dismiss_notice');
@@ -477,7 +493,11 @@ async function loadHistory(id, selectTime) {
   const item = state.watches.find((i) => i.watch.id === id);
   if (item) item.unseen = false;
   const keep = events.find((e) => e.time === selectTime);
-  hist = { ...hist, id, events, done, time: keep ? keep.time : events[0] ? events[0].time : null };
+  const same = hist.id === id;
+  // what was ticked stays ticked while it is still there; another watch starts fresh
+  const picked = same && hist.picked ? new Set(events.map((e) => e.time).filter((t) => hist.picked.has(t))) : null;
+  hist = { ...hist, id, events, done, time: keep ? keep.time : events[0] ? events[0].time : null, picked, ask: same && events.length ? hist.ask : null };
+  if (hist.ask === 'picked' && !(picked && picked.size)) hist.ask = null;
   if (view === 'history') renderHistory();
 }
 
@@ -504,10 +524,22 @@ function renderHistory() {
     lastDay = day;
     const ran = (hist.done || []).filter((d) => d.change === e.time);
     const mark = [e.notified ? 'Notified' : e.skipped || (e.quiet ? 'Quiet time' : ''), ran.length ? (ran.every((d) => d.ok) ? `${ran.length} done` : 'Action failed') : ''].filter(Boolean).join(' · ');
+    if (hist.picked) {
+      const on = hist.picked.has(e.time);
+      return `${head}<button type="button" class="row pick${on ? ' on' : ''}" data-time="${e.time}" role="checkbox" aria-checked="${on}">
+      <span class="tick" aria-hidden="true">${on ? '✓' : ''}</span><span class="time">${time(e.time)}</span><span class="mark">${mark}</span><span class="pct">${pct(e.percent)}</span></button>`;
+    }
     return `${head}<button type="button" class="row${e.time === sel.time ? ' on' : ''}" data-time="${e.time}"${e.time === sel.time ? ' aria-current="true"' : ''}>
       <span class="time">${time(e.time)}</span><span class="mark">${mark}</span><span class="pct">${pct(e.percent)}</span></button>`;
   }).join('');
   const scroll = $('.scroll', el) ? $('.scroll', el).scrollTop : 0;
+  const count = hist.picked ? hist.picked.size : 0;
+  const name = esc((state.watches.find((i) => i.watch.id === hist.id) || { watch: { name: '' } }).watch.name);
+  const question = { one: `Delete the change of ${time(sel.time)} and its pictures?`, picked: `Delete ${count} ${count === 1 ? 'change' : 'changes'} and their pictures?`, all: `Delete all ${hist.events.length} changes of ${name} and their pictures? The watch itself stays.` }[hist.ask];
+  const asking = question ? `<div class="banner bad ask"><span>${question} This cannot be undone.</span><button type="button" class="link push" data-do="delete-yes">Delete</button><button type="button" class="link" data-do="delete-no">Cancel</button></div>` : '';
+  const tools = hist.picked
+    ? `<div class="tools"><span>${count} selected</span><button type="button" class="link push" data-do="pick-all">${count === hist.events.length ? 'None' : 'All'}</button><button type="button" class="link" data-do="ask-picked"${count ? '' : ' disabled'}>Delete</button><button type="button" class="link" data-do="pick-stop">Done</button></div>`
+    : `<div class="tools"><button type="button" class="link push" data-do="pick-start">Select</button><button type="button" class="link" data-do="ask-all">Clear history</button></div>`;
   const did = (hist.done || []).filter((d) => d.change === sel.time).reverse()
     .map((d) => `<p class="result ${d.ok ? 'ok' : 'bad'}">${esc(d.word)} · ${esc(d.label)}: ${esc(d.result)}${d.ms >= 1000 ? ` (${(d.ms / 1000).toFixed(1)} s)` : ''}</p>`).join('');
   el.innerHTML = `${picker}
@@ -518,8 +550,10 @@ function renderHistory() {
     <div class="buttons">
       <button type="button" class="btn small" data-do="diff" aria-pressed="${hist.showDiff}">Show what changed</button>
       <button type="button" class="btn small" data-do="folder">Open folder</button>
+      <button type="button" class="btn small danger narrow" data-do="ask-one" aria-label="Delete this change" title="Delete this change">${BIN}</button>
     </div>
     ${did ? `<div class="done">${did}</div>` : ''}
+    ${asking || tools}
     <div class="scroll">${rows}</div>`;
   $('.scroll', el).scrollTop = scroll;
   const box = $('.mark-box', el);
@@ -536,12 +570,47 @@ function renderHistory() {
 
 $('#history').addEventListener('click', (e) => {
   const row = e.target.closest('.row');
-  if (row) { hist.time = Number(row.dataset.time); renderHistory(); return; }
+  if (row) {
+    const t = Number(row.dataset.time);
+    if (hist.picked) {
+      if (!hist.picked.delete(t)) hist.picked.add(t);
+      if (hist.ask === 'picked') hist.ask = null;
+    } else {
+      hist.time = t;
+      if (hist.ask === 'one') hist.ask = null;
+    }
+    renderHistory();
+    return;
+  }
   const b = e.target.closest('[data-do]');
   if (!b) return;
-  if (b.dataset.do === 'diff') { hist.showDiff = !hist.showDiff; renderHistory(); }
-  if (b.dataset.do === 'folder') call('open_folder', { id: hist.id });
+  const act = b.dataset.do;
+  if (act === 'diff') { hist.showDiff = !hist.showDiff; renderHistory(); }
+  if (act === 'folder') call('open_folder', { id: hist.id });
+  if (act === 'pick-start') { hist.picked = new Set(); hist.ask = null; renderHistory(); }
+  if (act === 'pick-stop') { hist.picked = null; hist.ask = null; renderHistory(); }
+  if (act === 'pick-all') { hist.picked = new Set(hist.picked.size === hist.events.length ? [] : hist.events.map((x) => x.time)); hist.ask = null; renderHistory(); }
+  if (act === 'ask-one' || act === 'ask-picked' || act === 'ask-all') { hist.ask = act.slice(4); renderHistory(); }
+  if (act === 'delete-no') { hist.ask = null; renderHistory(); }
+  if (act === 'delete-yes') deleteAsked(b);
 });
+
+/** Deletes what the user just confirmed in History, then shows what is left. */
+async function deleteAsked(button) {
+  const { id, ask } = hist;
+  button.disabled = true;
+  // after one change is deleted, the one that was next to it is shown
+  const at = hist.events.findIndex((e) => e.time === hist.time);
+  const next = ask === 'one' ? (hist.events[at + 1] || hist.events[at - 1] || {}).time : hist.time;
+  try {
+    if (ask === 'all') await call('clear_history', { id });
+    else await call('delete_changes', { id, times: ask === 'one' ? [hist.time] : [...hist.picked] });
+    for (const path of [...pictures.keys()]) if (path.startsWith(id + '/')) pictures.delete(path);
+    if (ask !== 'one') hist.picked = null;
+  } catch { /* said in the toast; show what is really there */ }
+  hist.ask = null;
+  await loadHistory(id, next == null ? null : next);
+}
 $('#history').addEventListener('change', (e) => {
   if (e.target.id === 'h-watch') loadHistory(e.target.value, null);
 });

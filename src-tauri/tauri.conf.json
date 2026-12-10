@@ -37,6 +37,11 @@
     "publisher": "Nando Sangenetto",
     "copyright": "Copyright 2026 Nando Sangenetto",
     "homepage": "https://snibtech.github.io/region-watch/",
+    "category": "Utility",
+    "linux": {
+      "deb": { "depends": ["libpipewire-0.3-0"] },
+      "rpm": { "depends": ["pipewire-libs"] }
+    },
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"]
   }
 }

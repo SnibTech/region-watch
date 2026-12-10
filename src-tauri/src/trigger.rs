@@ -474,7 +474,17 @@ pub fn sweep(dir: &Path, cutoff: i64) {
     let Ok(text) = std::fs::read_to_string(dir.join(LOG)) else { return };
     let keep: String = text.lines().filter(|l| serde_json::from_str::<Done>(l).is_ok_and(|d| d.time >= cutoff)).map(|l| format!("{l}\n")).collect();
     if keep.len() != text.len() {
-        let _ = std::fs::write(dir.join(LOG), keep);
+        let _ = crate::store::rewrite(&dir.join(LOG), &keep.lines().collect::<Vec<_>>());
+    }
+}
+
+/// Drops what the log says the actions of these changes did, when the changes are deleted.
+pub fn forget(dir: &Path, changes: &std::collections::HashSet<i64>) {
+    let _one = LOG_LOCK.held();
+    let Ok(text) = std::fs::read_to_string(dir.join(LOG)) else { return };
+    let keep: Vec<&str> = text.lines().filter(|l| !serde_json::from_str::<Done>(l).is_ok_and(|d| !d.test && changes.contains(&d.change))).collect();
+    if keep.len() != text.lines().count() {
+        let _ = crate::store::rewrite(&dir.join(LOG), &keep);
     }
 }
 

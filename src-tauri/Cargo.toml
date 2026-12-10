@@ -3,6 +3,7 @@ name = "region-watch"
 version = "0.4.1"
 description = "Watches parts of the screen and tells you when they change"
 authors = ["Nando Sangenetto"]
+license = "MIT"
 edition = "2021"
 
 [build-dependencies]
@@ -37,6 +38,7 @@ libc = "0.2"
 ashpd = { version = "0.14", default-features = false, features = ["async-io", "screencast"] }
 pipewire = "0.10"
 pollster = "1"
+notify-rust = "4"
 futures-util = { version = "0.3", default-features = false }
 
 [target.'cfg(windows)'.dependencies]

@@ -31,6 +31,7 @@ use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, Webvi
 use tauri::{PhysicalPosition, PhysicalSize};
 use tauri_plugin_autostart::ManagerExt as _;
 use tauri_plugin_dialog::DialogExt as _;
+#[cfg(not(target_os = "linux"))]
 use tauri_plugin_notification::NotificationExt as _;
 use tauri_plugin_opener::OpenerExt as _;
 
@@ -69,6 +70,10 @@ struct Shared {
     notice: Mutex<Option<String>>,
     /// Set when the settings file was there but could not be opened: nothing is saved then.
     read_only: AtomicBool,
+    /// Set when the page for other devices changed something the window shows.
+    stale: AtomicBool,
+    /// When the page for other devices last deleted changes, to hold it to a few a minute.
+    page_deletes: Mutex<std::collections::VecDeque<Instant>>,
 }
 
 /// How the page for other devices is doing: its address on the tailnet, or why it is not up.
@@ -97,6 +102,31 @@ struct PauseItem(CheckMenuItem<Wry>);
 impl Shared {
     fn folder(&self) -> PathBuf {
         PathBuf::from(&self.config.held().settings.folder)
+    }
+    /// Takes changes out of a watch's history, all of them when `times` is none, and says
+    /// how many went. What the window and the page show as the watch's last change follows.
+    fn delete_changes(&self, id: &str, times: Option<&[i64]>) -> Result<usize, String> {
+        if !web::plain(id) {
+            return Err("There is no such watch.".into());
+        }
+        let dir = self.folder().join(id);
+        let gone = match times {
+            Some(times) => store::delete_events(&dir, times),
+            None => store::clear_events(&dir),
+        }
+        .map_err(|e| format!("Could not delete: {e}"))?;
+        if gone > 0 {
+            let newest = store::read_events(&dir, 1).first().map(|e| e.time);
+            if let Some(s) = self.status.held().get_mut(id) {
+                if s.last_change.is_some() {
+                    s.last_change = newest;
+                }
+                if newest.is_none() {
+                    s.unseen = false;
+                }
+            }
+        }
+        Ok(gone)
     }
     fn save(&self) -> Result<(), String> {
         if self.read_only.load(Ordering::Relaxed) {
@@ -162,6 +192,9 @@ fn engine(app: AppHandle, shared: App) {
         }
         for id in shared.resets.held().drain() {
             local.remove(&id);
+        }
+        if shared.stale.swap(false, Ordering::Relaxed) {
+            let _ = app.emit("state", ());
         }
         alerts.retain(|id, _| cfg.watches.iter().any(|w| &w.id == id));
         let paused = shared.paused_all.load(Ordering::Relaxed);
@@ -302,7 +335,7 @@ fn look(app: &AppHandle, shared: &App, cfg: &Config, folder: &std::path::Path, w
     }
     if notified {
         let (title, body) = (format!("{} changed", w.name), format!("{percent:.1}% of the area is different."));
-        let _ = app.notification().builder().title(&title).body(&body).show();
+        notify(app, &title, &body);
         if cfg.settings.remote {
             // The browsers on other devices too. Their push services can be slow: not on this thread.
             let (shared, url) = (shared.clone(), format!("./?watch={}&t={time}", w.id));
@@ -479,6 +512,22 @@ fn history(shared: State<App>, id: String) -> Vec<Event> {
         s.unseen = false;
     }
     store::read_events(&shared.folder().join(&id), 2000)
+}
+
+/// Deletes these changes of one watch for good: their lines, pictures and what their actions did.
+#[tauri::command]
+fn delete_changes(app: AppHandle, shared: State<App>, id: String, times: Vec<i64>) -> Result<usize, String> {
+    let gone = shared.delete_changes(&id, Some(&times))?;
+    let _ = app.emit("state", ());
+    Ok(gone)
+}
+
+/// Deletes every change of one watch for good. The watch itself stays as it is.
+#[tauri::command]
+fn clear_history(app: AppHandle, shared: State<App>, id: String) -> Result<usize, String> {
+    let gone = shared.delete_changes(&id, None)?;
+    let _ = app.emit("state", ());
+    Ok(gone)
 }
 
 /// What the watch's actions did, newest first.
@@ -730,6 +779,26 @@ fn show_main(app: &AppHandle) {
     }
 }
 
+/// Shows a desktop notification.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn notify(app: &AppHandle, title: &str, body: &str) {
+    let _ = app.notification().builder().title(title).body(body).show();
+}
+
+/// Shows a desktop notification. On Linux the desktop takes the name and picture beside a
+/// notification from the program that sends it: say them, and name the installed desktop
+/// file, or it reads "region-watch" with a blank picture.
+#[cfg(target_os = "linux")]
+pub(crate) fn notify(_app: &AppHandle, title: &str, body: &str) {
+    let _ = notify_rust::Notification::new()
+        .appname("Region Watch")
+        .summary(title)
+        .body(body)
+        .icon("region-watch")
+        .hint(notify_rust::Hint::DesktopEntry("Region Watch".into()))
+        .show();
+}
+
 /// Linux: what was on each screen when the picker opened, shown on its sheet. A see-through
 /// window is not something every Linux desktop draws, so the sheet carries the picture
 /// itself. On Wayland also where the pictured screen sits, for the region's place.
@@ -954,7 +1023,7 @@ fn main() {
             check_update,
             install_update,
             choose_folder,
-            open_folder, open_site, share_again, picker_backdrop,
+            open_folder, open_site, share_again, picker_backdrop, delete_changes, clear_history,
             request_screen_access,
             list_windows,
             window_preview,
@@ -983,6 +1052,8 @@ fn main() {
                 switching: Mutex::new(()),
                 notice: Mutex::new(notice),
                 read_only: AtomicBool::new(!can_save),
+                stale: AtomicBool::new(false),
+                page_deletes: Mutex::new(Default::default()),
                 config_file,
                 config: Mutex::new(config),
                 status: Mutex::new(HashMap::new()),

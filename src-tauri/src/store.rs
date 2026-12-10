@@ -1,7 +1,10 @@
 //! What is kept on disk: the settings file, and one folder per watch with its pictures and a log.
 
+use crate::Held as _;
+use std::collections::HashSet;
 use std::io::Write;
 use std::path::Path;
+use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
@@ -207,7 +210,12 @@ pub const MOST_EVENTS: usize = 5000;
 /// And at most this much in pictures.
 pub const MOST_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
+/// One at a time at a watch's log of changes: the watch loop adds to it while the clean-up,
+/// the window and the page for other devices take lines out of it.
+static LOG_LOCK: Mutex<()> = Mutex::new(());
+
 pub fn append_event(dir: &Path, event: &Event) -> Result<(), String> {
+    let _one = LOG_LOCK.held();
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(dir.join(LOG)).map_err(|e| e.to_string())?;
     let line = serde_json::to_string(event).map_err(|e| e.to_string())?;
     writeln!(f, "{line}").map_err(|e| e.to_string())
@@ -216,6 +224,73 @@ pub fn append_event(dir: &Path, event: &Event) -> Result<(), String> {
 fn all_events(dir: &Path) -> Vec<Event> {
     let Ok(text) = std::fs::read_to_string(dir.join(LOG)) else { return Vec::new() };
     text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
+}
+
+/// Writes a log anew from these lines: into a file beside it first, which then takes its
+/// place, so a crash or a full disk half way leaves the old log whole.
+pub fn rewrite(file: &Path, lines: &[&str]) -> Result<(), String> {
+    let e = |e: std::io::Error| e.to_string();
+    let mut tmp = file.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    std::fs::write(&tmp, text).map_err(e)?;
+    std::fs::rename(&tmp, file).map_err(e)
+}
+
+/// Only a picture this app named itself, right in the watch's folder, is ever deleted.
+fn own_picture(name: &str) -> bool {
+    name.ends_with(".png") && !name.contains(['/', '\\'])
+}
+
+/// Is there a change of this time in the log of the watch in `dir`?
+pub fn has_event(dir: &Path, time: i64) -> bool {
+    let _one = LOG_LOCK.held();
+    all_events(dir).iter().any(|e| e.time == time)
+}
+
+/// Takes the changes of these times out of the watch in `dir`: their lines in the log, their
+/// before and after pictures, and what the log says their actions did. Says how many went.
+/// The watch's small picture and what it compares the screen with are not touched.
+pub fn delete_events(dir: &Path, times: &[i64]) -> Result<usize, String> {
+    let gone: HashSet<i64> = times.iter().copied().collect();
+    let removed = {
+        let _one = LOG_LOCK.held();
+        let text = match std::fs::read_to_string(dir.join(LOG)) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(e) => return Err(e.to_string()),
+        };
+        let (mut keep, mut removed) = (Vec::new(), Vec::new());
+        for line in text.lines() {
+            match serde_json::from_str::<Event>(line) {
+                Ok(e) if gone.contains(&e.time) => removed.push(e),
+                _ => keep.push(line),
+            }
+        }
+        if removed.is_empty() {
+            return Ok(0);
+        }
+        rewrite(&dir.join(LOG), &keep)?;
+        removed
+    };
+    for e in &removed {
+        for name in [&e.before, &e.after] {
+            if own_picture(name) {
+                let _ = std::fs::remove_file(dir.join(name));
+            }
+        }
+    }
+    crate::trigger::forget(dir, &gone);
+    Ok(removed.len())
+}
+
+/// Takes every change out of the watch in `dir`. Says how many went.
+pub fn clear_events(dir: &Path) -> Result<usize, String> {
+    let times: Vec<i64> = {
+        let _one = LOG_LOCK.held();
+        all_events(dir).iter().map(|e| e.time).collect()
+    };
+    delete_events(dir, &times)
 }
 
 /// The last `limit` lines of a file, newest first, read from its end: the window and the
@@ -261,6 +336,8 @@ fn sweep_to(folder: &Path, keep_days: u32, most_events: usize, most_bytes: u64) 
     let cutoff = now_ms() - keep_days as i64 * 86_400_000;
     let Ok(dirs) = std::fs::read_dir(folder) else { return };
     for dir in dirs.flatten().map(|d| d.path()).filter(|p| p.join(LOG).is_file()) {
+        // nothing is added or taken out between reading the log and writing it back
+        let _one = LOG_LOCK.held();
         let events = all_events(&dir);
         let size = |e: &Event| [&e.before, &e.after].iter().filter_map(|n| std::fs::metadata(dir.join(n)).ok()).map(|m| m.len()).sum::<u64>();
         // from the newest back: kept while young enough, few enough and small enough together
@@ -280,13 +357,13 @@ fn sweep_to(folder: &Path, keep_days: u32, most_events: usize, most_bytes: u64) 
         }
         for e in old {
             for name in [&e.before, &e.after] {
-                if name.ends_with(".png") && !name.contains(['/', '\\']) {
+                if own_picture(name) {
                     let _ = std::fs::remove_file(dir.join(name));
                 }
             }
         }
-        let text: String = keep.iter().filter_map(|e| serde_json::to_string(e).ok()).map(|l| l + "\n").collect();
-        let _ = std::fs::write(dir.join(LOG), text);
+        let lines: Vec<String> = keep.iter().filter_map(|e| serde_json::to_string(e).ok()).collect();
+        let _ = rewrite(&dir.join(LOG), &lines.iter().map(String::as_str).collect::<Vec<_>>());
     }
 }
 
@@ -302,6 +379,101 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("region-watch-test-{name}-{}", now_ms()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// A watch folder with changes at these times, each with its two pictures, and a small picture.
+    fn watch_with(name: &str, times: &[i64]) -> std::path::PathBuf {
+        let dir = temp(name);
+        for t in times {
+            let e = event(*t);
+            append_event(&dir, &e).unwrap();
+            std::fs::write(dir.join(&e.before), b"before").unwrap();
+            std::fs::write(dir.join(&e.after), b"after").unwrap();
+        }
+        std::fs::write(dir.join("thumb.png"), b"thumb").unwrap();
+        dir
+    }
+
+    fn done(change: i64) -> crate::trigger::Done {
+        crate::trigger::Done { time: change + 5, change, word: "web".into(), label: "example.com".into(), ok: true, result: "200".into(), ms: 12, test: false }
+    }
+
+    #[test]
+    fn deleting_a_change_takes_its_line_its_pictures_and_its_actions_and_nothing_else() {
+        let dir = watch_with("delete", &[10, 20, 30]);
+        for t in [10, 20, 30] {
+            crate::trigger::append(&dir, &done(t));
+        }
+        assert_eq!(delete_events(&dir, &[30]), Ok(1), "the newest one");
+        assert_eq!(read_events(&dir, 9).iter().map(|e| e.time).collect::<Vec<_>>(), vec![20, 10]);
+        assert!(!dir.join("30_before.png").exists() && !dir.join("30_after.png").exists());
+        assert!(dir.join("20_before.png").exists() && dir.join("10_after.png").exists());
+        assert_eq!(std::fs::read(dir.join("thumb.png")).unwrap(), b"thumb", "the watch's small picture stays");
+        assert_eq!(crate::trigger::read(&dir, 9).iter().map(|d| d.change).collect::<Vec<_>>(), vec![20, 10]);
+        assert!(has_event(&dir, 20) && !has_event(&dir, 30));
+
+        assert_eq!(delete_events(&dir, &[30, 99]), Ok(0), "what is not there is not an error");
+        assert_eq!(delete_events(&dir, &[10, 20]), Ok(2), "several at once");
+        assert!(read_events(&dir, 9).is_empty());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().flatten().filter(|f| f.file_name() != "thumb.png" && f.file_name() != LOG && f.file_name() != "triggers.jsonl").count(), 0, "no picture and no half-written file is left");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn clearing_a_watch_takes_every_change() {
+        let dir = watch_with("clear", &[1, 2, 3, 4]);
+        assert_eq!(clear_events(&dir), Ok(4));
+        assert!(read_events(&dir, 9).is_empty());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().flatten().filter(|f| f.file_name().to_string_lossy().ends_with(".png")).count(), 1, "only the small picture");
+        assert_eq!(clear_events(&temp("clear-none")), Ok(0), "a watch without a log");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_line_that_names_a_picture_elsewhere_deletes_nothing_there() {
+        let root = temp("delete-outside");
+        let dir = root.join("w1");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(root.join("other.png"), b"keep").unwrap();
+        let mut e = event(7);
+        e.before = "../other.png".into();
+        e.after = "settings.json".into();
+        std::fs::write(dir.join("settings.json"), b"keep").unwrap();
+        append_event(&dir, &e).unwrap();
+        assert_eq!(delete_events(&dir, &[7]), Ok(1));
+        assert!(root.join("other.png").exists() && dir.join("settings.json").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn changes_recorded_while_others_are_deleted_are_all_kept_once() {
+        let old: Vec<i64> = (1..=200).collect();
+        let dir = watch_with("delete-race", &old);
+        let adding = {
+            let dir = dir.clone();
+            std::thread::spawn(move || {
+                for t in 1001..=1200 {
+                    append_event(&dir, &event(t)).unwrap();
+                }
+            })
+        };
+        let sweeping = {
+            let root = dir.parent().unwrap().to_path_buf();
+            std::thread::spawn(move || {
+                for _ in 0..20 {
+                    sweep_to(&root, 100_000, MOST_EVENTS, MOST_BYTES);
+                }
+            })
+        };
+        for t in &old {
+            assert_eq!(delete_events(&dir, &[*t]), Ok(1));
+        }
+        adding.join().unwrap();
+        sweeping.join().unwrap();
+        let mut left: Vec<i64> = read_events(&dir, 9999).iter().map(|e| e.time).collect();
+        left.reverse();
+        assert_eq!(left, (1001..=1200).collect::<Vec<i64>>(), "every new change once, in order, and none of the deleted ones");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

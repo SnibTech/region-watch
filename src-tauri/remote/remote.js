@@ -1,11 +1,14 @@
-// The page for the owner's other devices. It only looks: watches, recent changes, pictures.
+// The page for the owner's other devices. It looks: watches, recent changes, pictures. It
+// can change two things only: this browser's own notifications, and delete one change.
 // Every address is relative, so it works wherever Tailscale mounts it.
 const $ = (sel) => document.querySelector(sel);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const LABEL = { watching: 'Watching', paused: 'Paused', waiting: 'Waiting', problem: 'Problem' };
 const asked = new URLSearchParams(location.search);
 let open = asked.get('t') ? asked.get('watch') + '/' + asked.get('t') : null; // the change whose pictures are shown
+let asking = null; // the change the user is asked about deleting
 let last = '';
+const BIN = '<svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>';
 
 function when(ms) {
   const d = new Date(ms);
@@ -26,8 +29,11 @@ function draw(state) {
     const shots = key === open ? `<div class="shots">
         <figure><figcaption>Before</figcaption><img alt="Before the change" src="pic/${esc(e.watch)}/${esc(e.before)}"></figure>
         <figure><figcaption>After</figcaption><img alt="After the change" src="pic/${esc(e.watch)}/${esc(e.after)}"></figure></div>` : '';
-    return `<div class="change${key === open ? ' on' : ''}"><button type="button" class="row" data-key="${esc(key)}" aria-expanded="${key === open}">
-        <span class="time">${when(e.time)}</span><span class="name">${esc(e.name)}</span><span class="pct">${pct(e.percent)}</span></button>${shots}</div>`;
+    const sure = key === asking ? `<div class="ask"><span>Delete this change and its pictures? This cannot be undone.</span>
+        <button type="button" class="yes" data-delete="${esc(key)}">Delete</button><button type="button" data-cancel>Cancel</button></div>` : '';
+    return `<div class="change${key === open ? ' on' : ''}"><div class="line"><button type="button" class="row" data-key="${esc(key)}" aria-expanded="${key === open}">
+        <span class="time">${when(e.time)}</span><span class="name">${esc(e.name)}</span><span class="pct">${pct(e.percent)}</span></button>
+        <button type="button" class="bin" data-ask="${esc(key)}" aria-label="Delete the change of ${esc(e.name)} at ${when(e.time)}">${BIN}</button></div>${sure}${shots}</div>`;
   }).join('') : '<p class="muted">When something changes, the before and after show up here.</p>';
 }
 
@@ -36,7 +42,8 @@ async function refresh(force) {
     const r = await fetch('api/state', { cache: 'no-store' });
     if (!r.ok) throw new Error(r.status === 403 ? 'Only the owner of the computer can open this page.' : 'The computer answered ' + r.status + '.');
     const state = await r.json();
-    const sig = JSON.stringify([state.watches, state.recent.map((e) => e.time), open]);
+    if (asking && !state.recent.some((e) => e.watch + '/' + e.time === asking)) asking = null;
+    const sig = JSON.stringify([state.watches, state.recent.map((e) => e.time), open, asking]);
     if (force || sig !== last) { last = sig; draw(state); }
     note('');
   } catch (e) {
@@ -49,7 +56,26 @@ function note(text) {
   $('#note').hidden = !text;
 }
 
-$('#recent').addEventListener('click', (e) => {
+$('#recent').addEventListener('click', async (e) => {
+  const ask = e.target.closest('[data-ask]');
+  if (ask) { asking = asking === ask.dataset.ask ? null : ask.dataset.ask; refresh(true); return; }
+  if (e.target.closest('[data-cancel]')) { asking = null; refresh(true); return; }
+  const yes = e.target.closest('[data-delete]');
+  if (yes) {
+    const [watch, time] = yes.dataset.delete.split('/');
+    yes.disabled = true;
+    let said = '';
+    try {
+      const r = await post('delete', { watch, time: Number(time) });
+      // 404: it is gone already, from the computer or another device
+      if (!r.ok && r.status !== 404) said = r.status === 429 ? 'Too many deleted at once. Try again in a minute.' : 'The computer did not delete it (' + r.status + ').';
+    } catch { said = 'Cannot reach the computer, so nothing was deleted.'; }
+    asking = null;
+    if (open === yes.dataset.delete) open = null;
+    await refresh(true);
+    if (said) note(said);
+    return;
+  }
   const row = e.target.closest('[data-key]');
   if (!row) return;
   open = open === row.dataset.key ? null : row.dataset.key;

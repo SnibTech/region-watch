@@ -5,8 +5,9 @@
 //! HTTPS (see `tailnet.rs`) and says with each request who is asking; only the person
 //! signed in to Tailscale on this computer gets an answer. Tailscale is also the only one
 //! who knows the path the page lives under (see `secret`), so another program or another
-//! user account on this computer cannot ask in Tailscale's name. The page can look, and can
-//! turn its own notifications on and off. It cannot change or delete anything else.
+//! user account on this computer cannot ask in Tailscale's name. The page can look, turn
+//! its own notifications on and off, and delete single changes (see `delete_one`). It cannot
+//! change watches, settings or actions, and cannot delete anything else.
 
 use crate::Held as _;
 use std::io::Read as _;
@@ -154,9 +155,72 @@ pub fn inside<'a>(path: &'a str, secret: &str) -> Option<&'a str> {
     (!secret.is_empty() && (rest.is_empty() || rest.starts_with('/'))).then_some(rest)
 }
 
+/// A name that is one plain file or folder name: letters, digits, "_" and ".", and no "..".
+pub fn plain(s: &str) -> bool {
+    !s.is_empty() && !s.contains("..") && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+}
+
+/// The page may delete this many changes a minute. A person pressing a button stays far below.
+const DELETES_A_MINUTE: usize = 20;
+/// Where it is written down what the page deleted, beside the settings file.
+const DELETED_LOG: &str = "page-deletions.jsonl";
+/// The log of the page's deletions keeps this many lines.
+const DELETED_KEPT: usize = 1000;
+static DELETED_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Deletes one change because the page asked: the only thing the page can change besides its
+/// own notifications. The watch must be one that exists, and the change one in its log; of
+/// the request nothing but these two ids is used. Each deletion is written down with its time.
+fn delete_one(shared: &Shared, body: &str) -> (u16, &'static str) {
+    let Ok(asked) = serde_json::from_str::<serde_json::Value>(body) else { return (400, "Bad request") };
+    let (Some(watch), Some(time)) = (asked["watch"].as_str(), asked["time"].as_i64()) else { return (400, "Bad request") };
+    if !plain(watch) {
+        return (400, "Bad request");
+    }
+    let Some(name) = shared.config.held().watches.iter().find(|w| w.id == watch).map(|w| w.name.clone()) else { return (404, "No such change") };
+    if !store::has_event(&shared.folder().join(watch), time) {
+        return (404, "No such change");
+    }
+    {
+        let mut recent = shared.page_deletes.held();
+        let now = std::time::Instant::now();
+        while recent.front().is_some_and(|t| now.duration_since(*t) > std::time::Duration::from_secs(60)) {
+            recent.pop_front();
+        }
+        if recent.len() >= DELETES_A_MINUTE {
+            return (429, "Too many at once, try again in a minute");
+        }
+        recent.push_back(now);
+    }
+    match shared.delete_changes(watch, Some(&[time])) {
+        Ok(1) => {
+            note_deleted(shared.config_file.parent().unwrap_or(Path::new(".")), watch, &name, time);
+            shared.stale.store(true, Ordering::Relaxed);
+            (200, "ok")
+        }
+        Ok(_) => (404, "No such change"),
+        Err(_) => (500, "Could not delete"),
+    }
+}
+
+/// Writes down that the page deleted a change, and when.
+fn note_deleted(dir: &Path, watch: &str, name: &str, change: i64) {
+    use std::io::Write as _;
+    let _one = DELETED_LOCK.held();
+    let file = dir.join(DELETED_LOG);
+    let line = json!({ "time": store::now_ms(), "watch": watch, "name": name, "change": change, "by": "page" }).to_string();
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&file) {
+        let _ = writeln!(f, "{line}");
+    }
+    if std::fs::metadata(&file).is_ok_and(|m| m.len() > 512 * 1024) {
+        let mut newest = store::last_lines(&file, DELETED_KEPT);
+        newest.reverse();
+        let _ = store::rewrite(&file, &newest.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+}
+
 /// A picture's place in the folder for "<watch id>/<file>.png", or none if it is anything else.
 pub fn picture_path(folder: &std::path::Path, dir: &str, file: &str) -> Option<PathBuf> {
-    let plain = |s: &str| !s.is_empty() && !s.contains("..") && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.');
     (plain(dir) && plain(file) && file.ends_with(".png")).then(|| folder.join(dir).join(file))
 }
 
@@ -260,6 +324,18 @@ fn answer(mut request: Request, shared: &Shared, path: &str) {
             };
             if done { text(request, 200, "ok") } else { text(request, 400, "Bad request") }
         }
+        (Method::Post, ["api", "delete"]) => {
+            // As above: only this page's own script can send the header.
+            if header(&request, "X-Region-Watch") != Some("1") {
+                return text(request, 403, "Not allowed");
+            }
+            let mut body = String::new();
+            if request.as_reader().take(1024).read_to_string(&mut body).is_err() {
+                return text(request, 400, "Bad request");
+            }
+            let (code, said) = delete_one(shared, &body);
+            text(request, code, said)
+        }
         _ => text(request, 404, "Not found"),
     }
 }
@@ -334,6 +410,8 @@ mod tests {
             switching: Default::default(),
             notice: Default::default(),
             read_only: AtomicBool::new(false),
+            stale: AtomicBool::new(false),
+            page_deletes: Default::default(),
         });
         let web = Web::start_on(shared, Some("someone@example.com".into()), "5ec2e7".into(), 0).unwrap();
         let port = web.server.server_addr().to_ip().unwrap().port();
@@ -393,6 +471,65 @@ mod tests {
         assert_eq!(post("", "{}"), 403);
         assert_eq!(post("X-Region-Watch: 1\r\n", "{}"), 400);
         assert_eq!(post("X-Region-Watch: 1\r\n", r#"{"endpoint":"http://127.0.0.1/x","keys":{"p256dh":"a","auth":"b"}}"#), 400);
+
+        // ---- deleting one change: the only thing the page can change besides its notifications
+        let w1 = pictures.join("w1");
+        for t in [100i64, 200, 300] {
+            let e = Event { time: t, watch: "w1".into(), name: "Build status".into(), percent: 4.5, before: format!("{t}_before.png"), after: format!("{t}_after.png"), bbox: None, w: 10, h: 10, notified: true, quiet: false, skipped: None };
+            store::append_event(&w1, &e).unwrap();
+            std::fs::write(w1.join(&e.before), b"b").unwrap();
+            std::fs::write(w1.join(&e.after), b"a").unwrap();
+            crate::trigger::append(&w1, &crate::trigger::Done { time: t + 1, change: t, word: "web".into(), label: "x".into(), ok: true, result: "200".into(), ms: 1, test: false });
+        }
+        std::fs::create_dir_all(pictures.join("gone")).unwrap();
+        store::append_event(&pictures.join("gone"), &Event { time: 100, watch: "gone".into(), name: "Old".into(), percent: 1.0, before: "100_before.png".into(), after: "100_after.png".into(), bbox: None, w: 1, h: 1, notified: false, quiet: false, skipped: None }).unwrap();
+        let delete = |path: &str, login: &str, extra: &str, body: &str| ask(port, &format!("POST {path} HTTP/1.1\r\nHost: pc.example.ts.net:8443\r\nConnection: close\r\n{login}Content-Type: application/json\r\nContent-Length: {}\r\n{extra}\r\n{body}", body.len())).0;
+        const MINE: &str = "X-Region-Watch: 1\r\n";
+        let one = r#"{"watch":"w1","time":200}"#;
+        assert_eq!(delete("/api/delete", OWNER, MINE, one), 404, "without the secret path");
+        assert_eq!(delete("/5ec2e7/api/delete", "", MINE, one), 403, "without a login");
+        assert_eq!(delete("/5ec2e7/api/delete", "Tailscale-User-Login: other@example.com\r\n", MINE, one), 403, "someone else on the tailnet");
+        assert_eq!(delete("/5ec2e7/api/delete", OWNER, "", one), 403, "without the page's own header: another site's form");
+        assert_eq!(ask(port, &format!("GET /5ec2e7/api/delete?watch=w1&time=200 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{OWNER}{MINE}\r\n")).0, 404, "a link cannot delete");
+        for bad in [r#"{}"#, r#"not json"#, r#"{"watch":"w1"}"#, r#"{"watch":"w1","time":"200"}"#, r#"{"watch":"../w1","time":200}"#, r#"{"watch":"w1/..","time":200}"#, r#"{"watch":"..","time":200}"#, r#"{"watch":"w1\x","time":200}"#, r#"{"watch":"","time":200}"#] {
+            assert_eq!(delete("/5ec2e7/api/delete", OWNER, MINE, bad), 400, "{bad}");
+        }
+        assert_eq!(delete("/5ec2e7/api/delete", OWNER, MINE, r#"{"watch":"w1","time":250}"#), 404, "a change that is not in the log");
+        assert_eq!(delete("/5ec2e7/api/delete", OWNER, MINE, r#"{"watch":"w9","time":200}"#), 404, "a watch that does not exist");
+        assert_eq!(delete("/5ec2e7/api/delete", OWNER, MINE, r#"{"watch":"gone","time":100}"#), 404, "a folder that is no watch of the settings");
+        assert_eq!(delete("/5ec2e7/api/delete", OWNER, MINE, r#"{"watch":"pictures","time":200}"#), 404);
+        assert_eq!(store::read_events(&w1, 9).len(), 3, "nothing went so far");
+        assert!(!dir.join(DELETED_LOG).exists());
+
+        assert_eq!(delete("/5ec2e7/api/delete", OWNER, MINE, one), 200);
+        assert_eq!(store::read_events(&w1, 9).iter().map(|e| e.time).collect::<Vec<_>>(), vec![300, 100], "exactly that line");
+        assert!(!w1.join("200_before.png").exists() && !w1.join("200_after.png").exists(), "its two pictures");
+        assert_eq!(crate::trigger::read(&w1, 9).iter().map(|d| d.change).collect::<Vec<_>>(), vec![300, 100], "and what its actions did");
+        let mut left: Vec<String> = std::fs::read_dir(&w1).unwrap().flatten().map(|f| f.file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left, ["100_after.png", "100_before.png", "300_after.png", "300_before.png", "log.jsonl", "thumb.png", "triggers.jsonl"]);
+        assert!(dir.join("secret.txt").exists() && pictures.join("gone").join("log.jsonl").exists());
+        assert_eq!(delete("/5ec2e7/api/delete", OWNER, MINE, one), 404, "it is gone, a second time finds nothing");
+        let noted = std::fs::read_to_string(dir.join(DELETED_LOG)).unwrap();
+        let noted: Vec<serde_json::Value> = noted.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(noted.len(), 1, "each deletion from the page is written down once");
+        assert_eq!((noted[0]["watch"].as_str(), noted[0]["change"].as_i64(), noted[0]["name"].as_str()), (Some("w1"), Some(200), Some("Build status")));
+        assert!(noted[0]["time"].as_i64().unwrap() > 1_700_000_000_000);
+        let state: serde_json::Value = serde_json::from_str(&get("/api/state", "").1).unwrap();
+        assert_eq!(state["recent"].as_array().unwrap().iter().map(|e| e["time"].as_i64().unwrap()).collect::<Vec<_>>(), vec![300, 100], "the page's list follows");
+        // nothing else of the page became writable, and the page deletes one at a time only
+        for path in ["/api/clear", "/api/delete/w1", "/api/delete_changes", "/api/clear_history", "/api/watch", "/api/settings"] {
+            assert_eq!(delete(&format!("/5ec2e7{path}"), OWNER, MINE, r#"{"watch":"w1","times":[100,300]}"#), 404, "{path}");
+        }
+        assert_eq!(delete("/5ec2e7/api/delete", OWNER, MINE, r#"{"watch":"w1","times":[100,300]}"#), 400, "no several at once");
+        // held to a few a minute
+        for t in 1000..1040i64 {
+            store::append_event(&w1, &Event { time: t, watch: "w1".into(), name: "Build status".into(), percent: 1.0, before: format!("{t}_before.png"), after: format!("{t}_after.png"), bbox: None, w: 1, h: 1, notified: false, quiet: false, skipped: None }).unwrap();
+        }
+        let answers: Vec<u16> = (1000..1040i64).map(|t| delete("/5ec2e7/api/delete", OWNER, MINE, &format!(r#"{{"watch":"w1","time":{t}}}"#))).collect();
+        assert_eq!(answers.iter().filter(|c| **c == 200).count(), DELETES_A_MINUTE - 1, "one was used above");
+        assert!(answers.iter().all(|c| *c == 200 || *c == 429), "{answers:?}");
+        assert_eq!(store::read_events(&w1, 99).len(), 2 + 40 - (DELETES_A_MINUTE - 1));
 
         let began = std::time::Instant::now();
         drop(web);

@@ -4074,6 +4074,7 @@ dependencies = [
  "http",
  "image",
  "libc",
+ "notify-rust",
  "pipewire",
  "pollster",
  "qrcode",

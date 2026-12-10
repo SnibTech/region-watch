@@ -38,7 +38,7 @@ Limits that cannot be switched off:
 - A watch runs its actions one after the other, in the order on the screen, and one batch at a time; a change that fires while the last batch is still running is noted as skipped. A web address that does not answer can therefore hold the next action back for up to about a minute.
 - A program runs with your rights on this computer. The screen says so where you set it up.
 - A web address may hold a secret. It is kept in the settings file on this computer and typed in a hidden field; History, the log and the page for other devices only ever show `https://host/…`.
-- Only this window can create or change actions. The page for other devices is read-only and is told nothing but the words "Web address" and "Command".
+- Only this window can create or change actions. The page for other devices cannot see or touch them: it is told nothing but the words "Web address" and "Command".
 
 History shows under each change what its actions did (answered 200, gave up after 3 tries, ended with code 1 and the last 2,000 characters the program printed, stopped after 60 seconds). The log is `triggers.jsonl` in the watch's folder and is cleaned up with the changes.
 
@@ -48,7 +48,8 @@ When [Tailscale](https://tailscale.com) is installed and connected on the comput
 
 - **Where:** `https://<this computer>.<your tailnet>.ts.net:8443/`. Settings shows the address with a Copy button, and a Test button that sends a notification to every browser that turned them on.
 - **Who:** only devices signed in to Tailscale as the same person as this computer. Other people on the tailnet, and devices with a tag instead of a person, get "Only the owner of this computer can open Region Watch". It is never on the open internet: the app only ever uses `tailscale serve`, not Funnel.
-- **What the page can do:** look, and switch its own notifications on and off. It cannot change or delete watches, settings or pictures.
+- **What the page can do:** look, switch its own notifications on and off, and delete single changes. It cannot change watches, settings or actions, and it cannot clear a history or delete anything else.
+- **Deleting from the page:** one route, `POST api/delete` with a watch id and the time of one change, behind the same checks as everything else (the secret path, your Tailscale login) plus a header only the page's own script can send, so no other site can trigger it. The watch must exist and the change must be in its log; at most 20 a minute; each one is written down with its time in `page-deletions.jsonl` beside the settings file. Deleting takes the change's line, its two pictures and what its actions did, on the computer too.
 - **Notifications:** the browser asks for permission when you press "Turn on notifications". On iPhone and iPad, first use Share → "Add to Home Screen" and open Region Watch from there; Safari only allows notifications for a page that was added that way. A notification is sent when the computer shows one (so the watch's "Show a desktop notification" and its quiet time apply), and a tap opens that change.
 - **Without Tailscale** the switch is greyed out with the reason (not installed, not connected, or HTTPS certificates turned off for the tailnet) and nothing else about the app changes: no port is opened and nothing is sent.
 
