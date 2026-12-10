@@ -1242,7 +1242,40 @@ fn inside(r: &Rect, x: i32, y: i32) -> bool {
 }
 
 static OUTLINES: AtomicU64 = AtomicU64::new(0);
-const OUTLINE_SHOWN: Duration = Duration::from_secs(3);
+/// The longest an outline stays on the screen when nobody takes it away. While it is up the
+/// watches of a part of the screen do not look, so it must not stay for good.
+const OUTLINE_KEPT: Duration = Duration::from_secs(60);
+/// The outline that is on the screen now: its number, 0 for none.
+static OUTLINE_UP: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(target_os = "linux")]
+thread_local! {
+    /// The pop-up windows of the outline on an X11 screen. Only touched on the main thread.
+    static BARS: std::cell::RefCell<Vec<gtk::Window>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Takes the outline off the screen, if one is there. `tell` lets the window know, so that
+/// its button reads "Show on screen" again; not wanted when the window itself asked.
+fn outline_down(app: &AppHandle, tell: bool) {
+    close_outlines(app, None);
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::prelude::*;
+        let _ = app.run_on_main_thread(|| BARS.with(|bars| bars.borrow_mut().drain(..).for_each(|w| w.close())));
+    }
+    if OUTLINE_UP.swap(0, Ordering::SeqCst) != 0 {
+        cover(app, AFTER_SHEET); // until it is off the screen
+        if tell {
+            let _ = app.emit_to("main", "outline", false);
+        }
+    }
+}
+
+/// "Hide on screen".
+#[tauri::command]
+fn hide_region(app: AppHandle) {
+    outline_down(&app, false);
+}
 
 fn close_outlines(app: &AppHandle, only: Option<&str>) {
     for (label, w) in app.webview_windows() {
@@ -1281,7 +1314,8 @@ fn outline_bars(app: &AppHandle, bars: [Rect; 4], name_at: Rect, name: String, s
             w.show_all();
             made.push(w);
         }
-        gtk::glib::timeout_add_local_once(OUTLINE_SHOWN, move || made.iter().for_each(|w| w.close()));
+        BARS.with(|bars| bars.borrow_mut().drain(..).for_each(|w| w.close()));
+        BARS.with(|bars| *bars.borrow_mut() = made);
     })
     .map_err(|e| e.to_string())
 }
@@ -1334,8 +1368,9 @@ fn outline_window(app: &AppHandle, label: String, place: Rect, unit: f64, what: 
     Ok(())
 }
 
-/// "Show on screen": outlines where the watch looks, on the real screen, for a few seconds,
-/// with its name. Takes no focus and needs no click. For a window watch the outline lies
+/// "Show on screen": outlines where the watch looks, on the real screen, with its name,
+/// until "Hide on screen" (`hide_region`), until the watch's screen is left, or for
+/// `OUTLINE_KEPT` at most. Takes no focus and needs no click. For a window watch the outline lies
 /// over the window where it is now. On Wayland, where a program cannot place its windows,
 /// the answer is a fresh picture of the screen and where the region is on it, and the
 /// app's own window shows that instead.
@@ -1380,11 +1415,12 @@ async fn show_region(app: AppHandle, watch: Watch) -> Result<Option<serde_json::
     // pushed down as a whole, off its area. There the name goes below instead.
     let free_above = on_a_screen(rect.x, rect.y - edge - line) && rect.y - edge - line >= under_menu_bar(&app, rect.x, rect.y);
     let above = free_above || !on_a_screen(rect.x, rect.y + rect.h as i32 + edge + line - 1);
-    close_outlines(&app, None);
-    let run = format!("outline-{}-", OUTLINES.fetch_add(1, Ordering::Relaxed));
+    outline_down(&app, false);
+    let number = OUTLINES.fetch_add(1, Ordering::Relaxed) + 1;
+    let run = format!("outline-{number}-");
     let name: String = watch.name.trim().chars().take(60).collect();
     let outer = Rect { x: rect.x - edge, y: rect.y - edge, w: rect.w + 2 * edge as u32, h: rect.h + 2 * edge as u32 };
-    cover(&app, OUTLINE_SHOWN + Duration::from_secs(10)); // making its window can take a while
+    cover(&app, Duration::from_secs(10)); // making its window can take a while
     #[cfg(target_os = "linux")]
     let built = {
         let name_at = Rect { x: outer.x, y: if above { outer.y - line } else { outer.y + outer.h as i32 }, w: 0, h: line as u32 };
@@ -1407,11 +1443,15 @@ async fn show_region(app: AppHandle, watch: Watch) -> Result<Option<serde_json::
         return Err(e);
     }
     // it is up now: covered for as long as it shows, and a moment after it is taken down
-    cover(&app, OUTLINE_SHOWN + AFTER_SHEET);
+    OUTLINE_UP.store(number, Ordering::SeqCst);
+    cover(&app, OUTLINE_KEPT + AFTER_SHEET);
     let later = app.clone();
     tauri::async_runtime::spawn(async move {
-        tokio_sleep(OUTLINE_SHOWN).await;
-        close_outlines(&later, Some(&run));
+        tokio_sleep(OUTLINE_KEPT).await;
+        // still this one, not a later one: it goes by itself, and the button follows
+        if OUTLINE_UP.load(Ordering::SeqCst) == number {
+            outline_down(&later, true);
+        }
     });
     Ok(None)
 }
@@ -1548,7 +1588,7 @@ async fn start_picker(app: AppHandle, current: Option<[i64; 4]>) -> Result<(), S
         return Err(access::DENIED.into());
     }
     close_pickers(&app);
-    close_outlines(&app, None);
+    outline_down(&app, true);
     *CURRENT.held() = current.filter(|c| c[2] >= 8 && c[3] >= 8).map(|c| Rect { x: c[0] as i32, y: c[1] as i32, w: c[2] as u32, h: c[3] as u32 });
     // Wayland does not let a program place its windows: one sheet, which the desktop makes
     // full screen, showing the shared screen (the first one when several are shared).
@@ -1701,6 +1741,7 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             get_state,
+            hide_region,
             action_warnings,
             dismiss_notice,
             dismiss_updated,

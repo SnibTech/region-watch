@@ -23,7 +23,7 @@ Some windows cannot be captured on Windows and come out black: video with copy p
 
 In **Edit watch**:
 
-- **Show on screen** (or a click on the small picture) outlines the area on the real screen for three seconds, with the watch's name. The outline takes no focus, lets clicks through and goes away by itself. For a window watch it lies over the window where it is now; when the window is closed or minimized the app says so instead.
+- **Show on screen** (or a click on the small picture) outlines the area on the real screen, with the watch's name. While the outline shows, the same button reads **Hide on screen** and a press takes it away. It also goes when the watch is saved, cancelled or left, when the area is picked again, and by itself after one minute, because the watches of a part of the screen do not look while it is up. The outline takes no focus and lets clicks through. For a window watch it lies over the window where it is now; when the window is closed or minimized the app says so instead.
 - **Change the area** opens the picker with the current box drawn. Drag the box to move it, pull an edge or a corner to resize it, nudge it with the arrow keys (Shift for ten at a time), or drag elsewhere for a new box. Enter or "Use this area" takes it; Esc cancels and nothing changes.
 - **Left, Top, Width, Height** can also be typed. They are in the units of the system: pixels on Windows and Linux, points on a Mac.
 - A window watch shows the window as it is now, with its box: the box can be moved and pulled by its edges and corners there too.

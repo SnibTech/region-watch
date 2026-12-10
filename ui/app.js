@@ -21,6 +21,7 @@ const back = (act, label) => `<button type="button" class="icon" data-do="${act}
 
 let state = null;
 let view = 'watches';
+let whereUp = false; // the outline of the watch being edited is on the screen
 let draft = null; // the watch being made or edited
 const BIN = SVG(18, '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>');
 // picked: the changes ticked for deleting, or null when not selecting. ask: what the user is
@@ -84,6 +85,7 @@ function loadPictures(root, cache) {
 }
 
 function show(next) {
+  if (next !== 'edit') hideWhere(); // the outline belongs to the watch's own screen
   if (next !== 'edit') deleteAsk = false;
   leaveAsk = false;
   view = next;
@@ -350,12 +352,12 @@ function renderEdit() {
   const unit = state.platform === 'macos' ? 'pt' : 'px';
   const [does, only] = triggerSummary(d);
   el.innerHTML = `<div class="head">${back('cancel', 'Back to watches')}<h1>${d.id ? 'Edit watch' : 'New watch'}</h1></div>
-    ${d.window ? `<div class="region"><button type="button" class="thumb" data-do="where" title="Show on screen"${d.full ? ' hidden' : ''}><img alt="The watched window" id="preview"></button>
-      <span class="small muted clip" title="${esc(d.window.app)} · ${esc(d.window.title)}">${esc(d.window.app)} · ${esc(d.window.title)}</span><button type="button" class="link push" data-do="where">Show on screen</button><button type="button" class="link" data-do="pick">Pick again</button></div>
+    ${d.window ? `<div class="region"><button type="button" class="thumb" data-do="where" aria-pressed="${whereUp}" title="${whereUp ? 'Hide on screen' : 'Show on screen'}"${d.full ? ' hidden' : ''}><img alt="The watched window" id="preview"></button>
+      <span class="small muted clip" title="${esc(d.window.app)} · ${esc(d.window.title)}">${esc(d.window.app)} · ${esc(d.window.title)}</span><button type="button" class="link push" data-do="where" aria-pressed="${whereUp}">${whereUp ? 'Hide on screen' : 'Show on screen'}</button><button type="button" class="link" data-do="pick">Pick again</button></div>
       ${d.full ? `<div class="crop" id="crop"><img alt="The window" id="full" draggable="false"><span class="mark-box" id="crop-box" hidden>${['n', 's', 'w', 'e', 'nw', 'ne', 'sw', 'se'].map((h) => `<i data-h="${h}"></i>`).join('')}</span></div>
       <p class="small muted hint">${d.window.area ? 'Watching the box: drag it to move it, its edges to resize it, or drag elsewhere for a new one. <button type="button" class="link" data-do="whole">Watch the whole window</button>' : 'Watching the whole window. Drag on the picture to watch only a part of it.'}</p>` : (d.fullWhy ? `<p class="small muted hint">${esc(d.fullWhy)}</p>` : '')}`
-    : `<div class="region"><button type="button" class="thumb" data-do="where" title="Show on screen"><img alt="The watched part of the screen" id="preview"></button>
-      <button type="button" class="link push" data-do="where">Show on screen</button><button type="button" class="link" data-do="change">Change the area</button></div>
+    : `<div class="region"><button type="button" class="thumb" data-do="where" aria-pressed="${whereUp}" title="${whereUp ? 'Hide on screen' : 'Show on screen'}"><img alt="The watched part of the screen" id="preview"></button>
+      <button type="button" class="link push" data-do="where" aria-pressed="${whereUp}">${whereUp ? 'Hide on screen' : 'Show on screen'}</button><button type="button" class="link" data-do="change">Change the area</button></div>
       <div class="four">${[['x', 'Left'], ['y', 'Top'], ['w', 'Width'], ['h', 'Height']].map(([k, label]) => `<div class="field"><label for="f-${k}">${label} (${unit})</label><input id="f-${k}" type="number" step="1"${k === 'w' || k === 'h' ? ' min="8"' : ''} value="${d[k]}"></div>`).join('')}</div>
       ${d.moved ? '<p class="small muted hint">The picture is from before these numbers changed. "Show on screen" shows where the area is now.</p>' : ''}`}
     <div class="field"><label for="f-name">Name</label><input id="f-name" type="text" maxlength="60" value="${esc(d.name)}"></div>
@@ -441,18 +443,40 @@ window.addEventListener('mouseup', (e) => {
   renderEdit();
 });
 
-// Where the watch looks, shown on the real screen for a few seconds. Where the app cannot
-// draw on the screen (Wayland), a fresh picture of the screen with the area marked on it.
+// Where the watch looks, outlined on the real screen until the same button is pressed again
+// ("Hide on screen"), the watch's screen is left, or a minute has gone by. Where the app
+// cannot draw on the screen (Wayland), a fresh picture of the screen with the area marked.
+function whereButtons() {
+  for (const b of $$('#edit [data-do="where"]')) {
+    b.setAttribute('aria-pressed', String(whereUp));
+    const says = whereUp ? 'Hide on screen' : 'Show on screen';
+    if (b.classList.contains('thumb')) b.title = says;
+    else b.textContent = says;
+  }
+}
+function hideWhere() {
+  if (!whereUp) return;
+  whereUp = false;
+  $('#where').hidden = true;
+  call('hide_region').catch(() => {});
+  whereButtons();
+}
+// taken away from the app's side: after its minute, or when the picker opens
+listen('outline', () => { whereUp = false; whereButtons(); });
 async function showWhere() {
+  if (whereUp) { hideWhere(); return; }
   const { preview, full, fullWhy, moved, ...watch } = draft;
-  const inside = await call('show_region', { watch }).catch(() => undefined);
+  const inside = await call('show_region', { watch }).catch(() => 'failed');
+  if (inside === 'failed' || view !== 'edit') { if (inside !== 'failed') call('hide_region').catch(() => {}); return; }
+  whereUp = true;
+  whereButtons();
   if (!inside) return;
   const [x, y, w, h] = inside.box.map((v) => 100 * v + '%');
   const el = $('#where');
   el.innerHTML = `<div class="crop"><img alt="The screen, with the watched area marked" src="${inside.picture}"><span class="mark-box" style="left:${x};top:${y};width:${w};height:${h}"></span></div><p class="small muted">This desktop does not let an app draw on the screen, so here is the screen as it is now. Click to close.</p>`;
   el.hidden = false;
 }
-$('#where').addEventListener('click', () => { $('#where').hidden = true; });
+$('#where').addEventListener('click', hideWhere);
 
 function readForm() {
   if (view !== 'edit' || !$('#f-name')) return;
@@ -1255,7 +1279,7 @@ window.addEventListener('keydown', (e) => {
   if (e.isComposing || e.ctrlKey || e.altKey || e.metaKey) return;
   const press = (sel) => { const b = $(sel); if (b && !b.disabled) { e.preventDefault(); b.click(); } };
   if (e.key === 'Escape' && e.target.tagName !== 'SELECT') {
-    if (!$('#where').hidden) { $('#where').hidden = true; return; }
+    if (!$('#where').hidden) { hideWhere(); return; }
     if (view === 'watches') press('#watches [data-do="drop-no"]');
     if (view === 'pick') press('#pick [data-do="cancel"]');
     if (view === 'edit') {
