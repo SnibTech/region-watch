@@ -235,6 +235,15 @@ mod tests {
         let _ = std::fs::remove_file(mark.with_extension("bat"));
     }
 
+    /// `sort` reads all of its input before it prints: with no input to wait for, it ends at once.
+    #[test]
+    fn a_program_gets_no_input_and_does_not_wait_for_any() {
+        let began = Instant::now();
+        let ended = run(Command::new("sort"), Duration::from_secs(20), KEPT).unwrap();
+        assert!(ended.status.is_some_and(|s| s.success()), "it ended by itself");
+        assert!(began.elapsed() < Duration::from_secs(5) && ended.out.is_empty());
+    }
+
     #[test]
     fn only_the_end_of_a_long_output_is_kept() {
         let long: Vec<u8> = vec![b'a'; KEPT * 3 + 5].into_iter().chain(*b"the end").collect();

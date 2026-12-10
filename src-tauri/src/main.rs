@@ -123,6 +123,11 @@ impl cli::Host for ForCli {
         *self.1.notice.held() = Some(why);
         let _ = self.0.emit("state", ());
     }
+    fn seeing(&self, id: &str) -> Option<(String, bool)> {
+        let status = self.1.status.held();
+        let s = status.get(id)?;
+        Some((s.error.clone()?, s.waiting))
+    }
 }
 
 /// Opens or closes the command line's channel. Asked for again when it is already so, nothing happens.

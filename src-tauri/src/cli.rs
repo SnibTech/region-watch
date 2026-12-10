@@ -95,6 +95,9 @@ pub trait Host: Send + Sync + 'static {
     fn change(&self, step: &mut dyn FnMut(&mut Config) -> Result<Option<String>, String>) -> Result<(), String>;
     /// The channel is in trouble while its switch is on: say so in the window.
     fn trouble(&self, why: String);
+    /// What the window says under a watch that cannot see its area now, and whether that is
+    /// only a wait (its window is away, this app's own window lies on it) or a problem.
+    fn seeing(&self, id: &str) -> Option<(String, bool)>;
 }
 
 /// Tries `make` until it works or `stop` is set, with `pause` in between, and tells why it
@@ -135,11 +138,14 @@ pub struct State {
     pub request: Duration,
     /// How often a `wait` looks for the change.
     pub tick: Duration,
+    /// How long `add` gives the watching loop to take its first look at the new watch, so
+    /// that the answer can already say when the watch cannot see its area.
+    pub settle: Duration,
 }
 
 impl Default for State {
     fn default() -> Self {
-        State { stop: AtomicBool::new(false), waits: AtomicUsize::new(0), open: AtomicUsize::new(0), request: Duration::from_secs(3), tick: Duration::from_millis(250) }
+        State { stop: AtomicBool::new(false), waits: AtomicUsize::new(0), open: AtomicUsize::new(0), request: Duration::from_secs(3), tick: Duration::from_millis(250), settle: Duration::from_millis(600) }
     }
 }
 
@@ -173,8 +179,26 @@ fn change(folder: &Path, e: &Event) -> Value {
     v
 }
 
+/// How the watch is doing, in the window's own words: "watching", "paused", "waiting" (it
+/// cannot see its area for now, and why) or "problem" (and what). A watch that is not
+/// watching records no change, which a caller has to be able to tell from a still picture.
+fn doing(host: &dyn Host, w: &Watch) -> (&'static str, Option<String>) {
+    if !w.enabled {
+        return ("paused", Some("The watch is paused.".into()));
+    }
+    if host.paused_all() {
+        return ("paused", Some("All watches are paused.".into()));
+    }
+    match host.seeing(&w.id) {
+        Some((why, true)) => ("waiting", Some(why)),
+        Some((why, false)) => ("problem", Some(why)),
+        None => ("watching", None),
+    }
+}
+
 /// A watch as the command line shows it: how many actions it has, never what they are.
-fn shown(folder: &Path, w: &Watch) -> Value {
+fn shown(host: &dyn Host, folder: &Path, w: &Watch) -> Value {
+    let (state, note) = doing(host, w);
     let mut v = json!({
         "id": w.id,
         "name": w.name,
@@ -186,6 +210,8 @@ fn shown(folder: &Path, w: &Watch) -> Value {
         "quiet_s": w.quiet_s,
         "notify": w.notify,
         "enabled": w.enabled,
+        "state": state,
+        "note": note,
         "actions": w.trigger.actions.len(),
         "last_change": store::read_events(&folder.join(&w.id), 1).first().map(|e| e.time),
     });
@@ -238,7 +264,7 @@ pub fn answer(host: &dyn Host, state: &State, request: Request, conn: &mut dyn C
     let folder = std::path::PathBuf::from(&cfg.settings.folder);
     Some(match request {
         Request::Status {} => json!({ "ok": true, "version": host.version(), "on": true, "watches": cfg.watches.len(), "paused_all": host.paused_all(), "system": std::env::consts::OS }),
-        Request::List {} => json!({ "ok": true, "watches": cfg.watches.iter().map(|w| shown(&folder, w)).collect::<Vec<_>>() }),
+        Request::List {} => json!({ "ok": true, "watches": cfg.watches.iter().map(|w| shown(host, &folder, w)).collect::<Vec<_>>() }),
         Request::Windows {} => match host.windows() {
             Ok(open) => json!({ "ok": true, "windows": open.iter().map(|o| json!({ "id": o.id, "app": o.app, "title": o.title })).collect::<Vec<_>>() }),
             Err(why) => fail("refused", why),
@@ -301,8 +327,14 @@ pub fn answer(host: &dyn Host, state: &State, request: Request, conn: &mut dyn C
                 made = Some(watch.clone());
                 Ok(Some(watch.id.clone()))
             });
+            if let (Ok(()), Some(w)) = (&done, &made) {
+                let until = Instant::now() + state.settle;
+                while w.enabled && !host.paused_all() && host.seeing(&w.id).is_none() && Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
             match (done, made) {
-                (Ok(()), Some(w)) => json!({ "ok": true, "watch": shown(&folder, &w) }),
+                (Ok(()), Some(w)) => json!({ "ok": true, "watch": shown(host, &folder, &w) }),
                 (Err(why), _) => fail("refused", why),
                 _ => fail("refused", "The watch was not made."),
             }
@@ -350,8 +382,10 @@ pub fn answer(host: &dyn Host, state: &State, request: Request, conn: &mut dyn C
                     return Some(fail("paused", "The watch is paused."));
                 }
                 if Instant::now() >= until {
-                    // `since` is what to ask with next time, so that nothing in between is lost
-                    return Some(json!({ "ok": true, "change": null, "timeout": true, "since": from }));
+                    // `since` is what to ask with next time, so that nothing in between is lost;
+                    // and how the watch is doing, since "no change" and "cannot see" look alike
+                    let (state, note) = doing(host, w);
+                    return Some(json!({ "ok": true, "change": null, "timeout": true, "since": from, "state": state, "note": note }));
                 }
                 std::thread::sleep(state.tick);
             }
@@ -372,7 +406,7 @@ fn enable(host: &dyn Host, cfg: &Config, folder: &Path, key: &str, on: bool) -> 
         Ok(None)
     });
     match (done, after) {
-        (Ok(()), Some(w)) => json!({ "ok": true, "watch": shown(folder, &w) }),
+        (Ok(()), Some(w)) => json!({ "ok": true, "watch": shown(host, folder, &w) }),
         (Err(why), _) => fail("refused", why),
         _ => fail("refused", "Nothing was changed."),
     }
@@ -513,17 +547,9 @@ mod os {
     /// The folder only this user can enter, and the socket in it. The same for the app and
     /// for the command, which is how they find each other.
     pub fn place() -> Result<(PathBuf, PathBuf), String> {
-        let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
-        let dir = if let Some(data) = var("REGION_WATCH_DATA") {
-            data.join("cli")
-        } else if cfg!(target_os = "macos") {
-            var("HOME").ok_or("HOME is not set.")?.join("Library/Application Support").join(super::IDENT).join("cli")
-        } else if let Some(run) = var("XDG_RUNTIME_DIR") {
-            run.join("region-watch")
-        } else {
-            PathBuf::from(format!("/tmp/region-watch-{}", uid()))
-        };
-        Ok((dir.clone(), dir.join("cli.sock")))
+        let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(|v| v.to_string_lossy().into_owned());
+        let (dir, file) = super::socket_place(std::env::consts::OS, var("REGION_WATCH_DATA").as_deref(), var("HOME").as_deref(), var("XDG_RUNTIME_DIR").as_deref(), uid())?;
+        Ok((PathBuf::from(dir), PathBuf::from(file)))
     }
 
     /// True when the folder is a real folder of this user's that nobody else can enter.
@@ -841,8 +867,36 @@ use out::out;
 use os::out;
 
 /// The app's identifier, which names its folder on a Mac. A test holds it to tauri.conf.json.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const IDENT: &str = "games.snib.regionwatch";
+
+/// The longest a socket's path can be, in bytes: the system's room for it, less the end mark.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn longest_socket(system: &str) -> usize {
+    if system == "linux" { 107 } else { 103 }
+}
+
+/// The folder of the socket and the socket, as text. Decided from these values alone, so the
+/// app and the command, which both come here, always agree: the usual place, or, when the
+/// path there would be too long for a socket (a long user name, a deep data folder), a short
+/// one under /tmp, with a number of the data folder in its name when there is a data folder.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn socket_place(system: &str, data: Option<&str>, home: Option<&str>, runtime: Option<&str>, uid: u32) -> Result<(String, String), String> {
+    let short = || match data {
+        Some(data) => format!("/tmp/region-watch-{uid}-{:016x}", data.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3))),
+        None => format!("/tmp/region-watch-{uid}"),
+    };
+    let usual = if let Some(data) = data {
+        format!("{}/cli", data.trim_end_matches('/'))
+    } else if system == "macos" {
+        format!("{}/Library/Application Support/{IDENT}/cli", home.ok_or("HOME is not set.")?.trim_end_matches('/'))
+    } else if let Some(run) = runtime {
+        format!("{}/region-watch", run.trim_end_matches('/'))
+    } else {
+        short()
+    };
+    let dir = if format!("{usual}/cli.sock").len() > longest_socket(system) { short() } else { usual };
+    Ok((dir.clone(), format!("{dir}/cli.sock")))
+}
 
 // ---------- the command ----------
 
@@ -861,6 +915,11 @@ Every answer is one line of JSON.
   wait WATCH [--timeout SECONDS]  waits for the watch's next change and prints it
        [--since TIME]             the first change after that time (a change's time)
   mcp                             an MCP server on standard input and output, for AI agents
+
+A watch's state is watching, paused, waiting or problem, with the reason in its note: a
+watch that cannot see its area (Region Watch's own window lies on it, its window is away)
+records no change. A region is in the desktop's units, as the picker gives them: pixels on
+Windows and Linux, points on a Mac. A window watch's w and h are its picture's pixels.
 
 Exit codes: 0 done (wait: a change), 2 wait timed out, 3 Region Watch is not running or
 the switch is off, 1 anything else.
@@ -1004,6 +1063,7 @@ mod tests {
         paused: AtomicBool,
         windows: Result<Vec<(u32, &'static str, &'static str)>, String>,
         saves: AtomicUsize,
+        seeing: Mutex<Option<(String, bool)>>,
     }
 
     impl Host for Fake {
@@ -1026,6 +1086,65 @@ mod tests {
         }
         fn trouble(&self, why: String) {
             panic!("{why}");
+        }
+        fn seeing(&self, _id: &str) -> Option<(String, bool)> {
+            self.seeing.lock().unwrap().clone()
+        }
+    }
+
+    #[test]
+    fn a_watch_says_how_it_is_doing_and_why_also_when_a_wait_times_out() {
+        let (host, dir) = host("state");
+        let state = quick();
+        let of = |answer: &Value| (answer["state"].as_str().map(String::from), answer["note"].as_str().map(String::from));
+        let list = |host: &Fake| of(&send(host, &state, r#"{"cmd":"list"}"#)["watches"][0]);
+        assert_eq!(list(&host), (Some("watching".into()), None));
+        let covered = "Covered by the Region Watch window. Watching goes on when it is out of the way.";
+        *host.seeing.lock().unwrap() = Some((covered.into(), true));
+        assert_eq!(list(&host), (Some("waiting".into()), Some(covered.into())));
+        let waited = send(&host, &state, r#"{"cmd":"wait","watch":"w1","timeout_s":0}"#);
+        assert_eq!((waited["timeout"].as_bool(), of(&waited)), (Some(true), (Some("waiting".into()), Some(covered.into()))), "no change, and why there could be none");
+        let made = send(&host, &state, r#"{"cmd":"add","name":"Whole screen","region":[0,0,1920,1080]}"#);
+        assert_eq!(of(&made["watch"]), (Some("waiting".into()), Some(covered.into())), "the answer to add says it too");
+        *host.seeing.lock().unwrap() = Some(("The screen could not be read.".into(), false));
+        assert_eq!(list(&host), (Some("problem".into()), Some("The screen could not be read.".into())));
+        host.paused.store(true, Ordering::SeqCst);
+        assert_eq!(list(&host), (Some("paused".into()), Some("All watches are paused.".into())));
+        host.paused.store(false, Ordering::SeqCst);
+        assert_eq!(of(&send(&host, &state, r#"{"cmd":"pause","watch":"w1"}"#)["watch"]), (Some("paused".into()), Some("The watch is paused.".into())));
+        *host.seeing.lock().unwrap() = None;
+        let fine = send(&host, &state, r#"{"cmd":"wait","watch":"Whole screen","timeout_s":0}"#);
+        assert_eq!(of(&fine), (Some("watching".into()), None));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_socket_path_that_would_be_too_long_gives_the_short_place_on_both_sides() {
+        fn place(system: &str, data: Option<&str>, home: Option<&str>, run: Option<&str>) -> (String, String) {
+            socket_place(system, data, home, run, 501).unwrap()
+        }
+        assert_eq!(place("linux", None, Some("/home/me"), Some("/run/user/501")), ("/run/user/501/region-watch".into(), "/run/user/501/region-watch/cli.sock".into()));
+        assert_eq!(place("linux", None, Some("/home/me"), None).0, "/tmp/region-watch-501");
+        assert_eq!(place("macos", None, Some("/Users/me"), None).1, "/Users/me/Library/Application Support/games.snib.regionwatch/cli/cli.sock");
+        assert_eq!(place("linux", Some("/home/me/rwdata/"), None, Some("/run/user/501")).1, "/home/me/rwdata/cli/cli.sock");
+        assert!(socket_place("macos", None, None, None, 501).is_err());
+
+        // a long user name on a Mac: the usual path does not fit a socket
+        let long_home = format!("/Users/{}", "n".repeat(40));
+        assert!(format!("{long_home}/Library/Application Support/games.snib.regionwatch/cli/cli.sock").len() > 103);
+        assert_eq!(place("macos", None, Some(&long_home), None), ("/tmp/region-watch-501".into(), "/tmp/region-watch-501/cli.sock".into()));
+        // a deep data folder: short too, and each data folder its own
+        let deep = format!("/Users/me/{}", "d".repeat(95));
+        let (dir, file) = place("macos", Some(&deep), Some("/Users/me"), None);
+        assert!(dir.starts_with("/tmp/region-watch-501-") && dir.len() == "/tmp/region-watch-501-".len() + 16 && file == format!("{dir}/cli.sock"), "{dir}");
+        assert_ne!(dir, place("macos", Some(&format!("{deep}x")), None, None).0);
+        assert_eq!(dir, place("macos", Some(&deep), None, None).0, "the same from the same values, whoever asks");
+
+        // exactly at the edge: 103 bytes fit on a Mac, 104 do not; Linux has four more
+        let edge = |n: usize| format!("/{}", "e".repeat(n - "/".len() - "/cli/cli.sock".len()));
+        for (system, most) in [("macos", 103), ("linux", 107)] {
+            assert_eq!(place(system, Some(&edge(most)), None, None).1.len(), most, "{system}");
+            assert!(place(system, Some(&edge(most + 1)), None, None).0.starts_with("/tmp/region-watch-501-"), "{system}");
         }
     }
 
@@ -1096,7 +1215,7 @@ mod tests {
             window: None,
             trigger: Trigger { actions: vec![Action::command("secret-program", &["--token", "hunter2"])], ..Trigger::default() },
         });
-        (Arc::new(Fake { config: Mutex::new(config), paused: AtomicBool::new(false), windows: Ok(vec![(7, "Editor", "notes.txt"), (9, "Terminal", "build")]), saves: AtomicUsize::new(0) }), dir)
+        (Arc::new(Fake { config: Mutex::new(config), paused: AtomicBool::new(false), windows: Ok(vec![(7, "Editor", "notes.txt"), (9, "Terminal", "build")]), saves: AtomicUsize::new(0), seeing: Mutex::new(None) }), dir)
     }
 
     /// A client in memory: what it sends, what it got, and whether it is still there.
@@ -1131,7 +1250,7 @@ mod tests {
     }
 
     fn quick() -> State {
-        State { request: Duration::from_millis(150), tick: Duration::from_millis(10), ..State::default() }
+        State { request: Duration::from_millis(150), tick: Duration::from_millis(10), settle: Duration::ZERO, ..State::default() }
     }
 
     /// Sends one line as a client would and gives the answer.
@@ -1159,7 +1278,7 @@ mod tests {
         assert_eq!(status, json!({ "ok": true, "version": "9.9.9", "on": true, "watches": 1, "paused_all": false, "system": std::env::consts::OS }));
         record(&dir, &event(5000)).unwrap();
         let list = send(&host, &state, r#"{"cmd":"list"}"#);
-        assert_eq!(list["watches"], json!([{ "id": "w1", "name": "Door", "kind": "region", "x": 10, "y": 20, "w": 100, "h": 50, "interval_ms": 2000, "threshold": 1.5, "quiet_s": 30, "notify": true, "enabled": true, "actions": 1, "last_change": 5000 }]));
+        assert_eq!(list["watches"], json!([{ "id": "w1", "name": "Door", "kind": "region", "x": 10, "y": 20, "w": 100, "h": 50, "interval_ms": 2000, "threshold": 1.5, "quiet_s": 30, "notify": true, "enabled": true, "state": "watching", "note": null, "actions": 1, "last_change": 5000 }]));
         for answer in [list, send(&host, &state, r#"{"cmd":"pause","watch":"Door"}"#), send(&host, &state, r#"{"cmd":"history","watch":"w1"}"#)] {
             let text = answer.to_string();
             assert!(!text.contains("hunter2") && !text.contains("secret-program"), "{text}");
@@ -1283,7 +1402,7 @@ mod tests {
     fn windows_gives_id_app_and_title_and_says_why_when_there_are_none_to_give() {
         let (host, dir) = host("windows");
         assert_eq!(send(&host, &quick(), r#"{"cmd":"windows"}"#), json!({ "ok": true, "windows": [{ "id": 7, "app": "Editor", "title": "notes.txt" }, { "id": 9, "app": "Terminal", "title": "build" }] }));
-        let none = Fake { config: Mutex::new(host.config()), paused: AtomicBool::new(false), windows: Err("Not in a Wayland session.".into()), saves: AtomicUsize::new(0) };
+        let none = Fake { config: Mutex::new(host.config()), paused: AtomicBool::new(false), windows: Err("Not in a Wayland session.".into()), saves: AtomicUsize::new(0), seeing: Mutex::new(None) };
         assert_eq!(send(&none, &quick(), r#"{"cmd":"windows"}"#), json!({ "ok": false, "code": "refused", "error": "Not in a Wayland session." }));
         assert_eq!(send(&none, &quick(), r#"{"cmd":"add","name":"x","window":7}"#)["code"], "refused");
         std::fs::remove_dir_all(dir).unwrap();
@@ -1356,7 +1475,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
         assert!(!wait.is_finished(), "the old change is not the next one");
         assert_eq!(state.waits.load(Ordering::SeqCst), 1);
-        let at = store::now_ms() + 5;
+        let at = store::now_ms(); // after the wait began, and not after the next one begins
         record(&dir, &event(at)).unwrap();
         let got = told(wait);
         assert_eq!((got["ok"].as_bool(), got["change"]["time"].as_i64()), (Some(true), Some(at)), "{got}");
@@ -1372,7 +1491,7 @@ mod tests {
         // with `since`, the first change after that time, though it is already there
         assert_eq!(send(&host, &state, &format!(r#"{{"cmd":"wait","watch":"w1","timeout_s":20,"since":{}}}"#, first - 1))["change"]["time"], first);
         assert_eq!(send(&host, &state, &format!(r#"{{"cmd":"wait","watch":"w1","timeout_s":20,"since":{first}}}"#))["change"]["time"], at);
-        assert_eq!(send(&host, &state, &format!(r#"{{"cmd":"wait","watch":"w1","timeout_s":0,"since":{at}}}"#)), json!({ "ok": true, "change": null, "timeout": true, "since": at }), "nothing after the newest");
+        assert_eq!(send(&host, &state, &format!(r#"{{"cmd":"wait","watch":"w1","timeout_s":0,"since":{at}}}"#)), json!({ "ok": true, "change": null, "timeout": true, "since": at, "state": "watching", "note": null }), "nothing after the newest");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
