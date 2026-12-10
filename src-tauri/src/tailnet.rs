@@ -8,7 +8,7 @@
 //! Everything goes through the `tailscale` command, the same on Windows and macOS.
 //! Without Tailscale every call here says so and the app carries on as before.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -30,6 +30,8 @@ pub enum State {
     Missing,
     /// Installed, but not signed in or switched off.
     Stopped,
+    /// Installed, but its command could not be asked. Holds what went wrong.
+    Failed(String),
     /// Connected, but the tailnet has HTTPS certificates turned off.
     NoHttps,
     Ready(Tailnet),
@@ -37,28 +39,39 @@ pub enum State {
 
 impl State {
     /// A short word for the window, and what to tell the user.
-    pub fn describe(&self) -> (&'static str, &'static str) {
+    pub fn describe(&self) -> (&'static str, String) {
         match self {
-            State::Missing => ("missing", "Tailscale is not installed on this computer."),
-            State::Stopped => ("stopped", "Tailscale is installed but not connected. Sign in to Tailscale first."),
-            State::NoHttps => ("no-https", "HTTPS certificates are turned off for this tailnet. Turn them on in the Tailscale admin console under DNS."),
-            State::Ready(_) => ("ready", ""),
+            State::Missing => ("missing", "The Tailscale command was not found on this computer. Is Tailscale installed?".into()),
+            State::Stopped => ("stopped", "Tailscale is installed but not connected. Sign in to Tailscale first.".into()),
+            State::Failed(why) => ("failed", format!("Tailscale is installed, but its command did not answer: {why}")),
+            State::NoHttps => ("no-https", "Tailscale is connected, but HTTPS certificates are turned off for this tailnet. Turn them on in the Tailscale admin console under DNS.".into()),
+            State::Ready(_) => ("ready", String::new()),
         }
     }
 }
 
-fn cli() -> Option<PathBuf> {
-    let name = if cfg!(windows) { "tailscale.exe" } else { "tailscale" };
-    let on_path = std::env::var_os("PATH").into_iter().flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>()).map(|dir| dir.join(name));
-    let usual: &[&str] = if cfg!(windows) {
+/// Where the `tailscale` command usually is. An app started from the Dock, Finder or the
+/// Start menu gets a short PATH that often lacks it, so PATH alone is not enough.
+fn usual() -> &'static [&'static str] {
+    if cfg!(windows) {
         &[r"C:\Program Files\Tailscale\tailscale.exe", r"C:\Program Files (x86)\Tailscale\tailscale.exe"]
     } else if cfg!(target_os = "macos") {
-        // The app from the App Store or the website carries the command inside itself.
-        &["/Applications/Tailscale.app/Contents/MacOS/Tailscale", "/opt/homebrew/bin/tailscale", "/usr/local/bin/tailscale"]
+        // Homebrew and the website's installer first; the app carries the command inside itself too.
+        &["/usr/local/bin/tailscale", "/opt/homebrew/bin/tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale"]
     } else {
         &["/usr/bin/tailscale", "/usr/local/bin/tailscale"]
-    };
-    on_path.chain(usual.iter().map(PathBuf::from)).find(|p| p.is_file())
+    }
+}
+
+/// The first place that has the command: the folders of PATH, then the usual places.
+fn find(path: Option<&std::ffi::OsStr>, usual: &[&str], is_file: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    let name = if cfg!(windows) { "tailscale.exe" } else { "tailscale" };
+    let on_path = path.into_iter().flat_map(|p| std::env::split_paths(p).collect::<Vec<_>>()).map(|dir| dir.join(name));
+    on_path.chain(usual.iter().map(PathBuf::from)).find(|p| is_file(p))
+}
+
+fn cli() -> Option<PathBuf> {
+    find(std::env::var_os("PATH").as_deref(), usual(), Path::is_file)
 }
 
 /// Runs `tailscale` with these arguments and gives back what it printed. It is stopped
@@ -67,6 +80,11 @@ fn run(args: &[&str], limit: Duration) -> Result<String, String> {
     let exe = cli().ok_or("Tailscale is not installed on this computer.")?;
     let mut cmd = Command::new(exe);
     cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    // The Tailscale app from the website is its own command line, but only when it believes a
+    // shell started it: without SHLVL it tries to open its window instead, prints "The Tailscale
+    // GUI failed to start" and still ends with success. An app started from Finder has no SHLVL.
+    #[cfg(target_os = "macos")]
+    cmd.env("SHLVL", "1");
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt as _;
@@ -108,7 +126,11 @@ fn run(args: &[&str], limit: Duration) -> Result<String, String> {
 
 /// Reads the answer of `tailscale status --json`.
 pub fn parse_status(json: &str) -> State {
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else { return State::Stopped };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else {
+        // not an answer at all: say what came back instead of calling it "not connected"
+        let said: String = json.trim().lines().next().unwrap_or("it printed nothing").chars().take(200).collect();
+        return State::Failed(said);
+    };
     if v["BackendState"].as_str() != Some("Running") {
         return State::Stopped;
     }
@@ -127,7 +149,7 @@ pub fn status() -> State {
     }
     match run(&["status", "--json"], Duration::from_secs(8)) {
         Ok(json) => parse_status(&json),
-        Err(_) => State::Stopped,
+        Err(why) => State::Failed(why.lines().next().unwrap_or_default().chars().take(200).collect()),
     }
 }
 
@@ -169,6 +191,35 @@ mod tests {
     const RUNNING: &str = r#"{"BackendState":"Running","Self":{"DNSName":"pc.example.ts.net.","UserID":42},"User":{"42":{"LoginName":"someone@example.com"}},"CertDomains":["pc.example.ts.net"]}"#;
 
     #[test]
+    fn the_command_is_found_outside_path_too() {
+        let usual = ["/usual/one/tailscale", "/usual/two/tailscale"];
+        let name = if cfg!(windows) { "tailscale.exe" } else { "tailscale" };
+        let dirs = std::env::join_paths(["/first", "/second"]).unwrap();
+        let in_second = Path::new("/second").join(name);
+        // PATH wins when it has the command
+        assert_eq!(find(Some(&dirs), &usual, |p| p == in_second || p == Path::new(usual[1])), Some(in_second.clone()));
+        // a short PATH, as an app started from Finder gets: the usual places are tried, in order
+        assert_eq!(find(Some(&dirs), &usual, |p| p == Path::new(usual[1])), Some(PathBuf::from(usual[1])));
+        assert_eq!(find(None, &usual, |p| p.starts_with("/usual")), Some(PathBuf::from(usual[0])));
+        assert_eq!(find(Some(&dirs), &usual, |_| false), None);
+    }
+
+    #[test]
+    fn an_answer_that_is_no_status_is_not_called_disconnected() {
+        let gui = "The Tailscale GUI failed to start: The operation could not be completed. (Tailscale.CLIError error 3.)\n";
+        assert!(matches!(parse_status(gui), State::Failed(said) if said.starts_with("The Tailscale GUI failed to start")));
+        assert_eq!(parse_status(""), State::Failed("it printed nothing".into()));
+    }
+
+    #[test]
+    fn each_reason_reads_differently() {
+        let all = [State::Missing, State::Stopped, State::Failed("no answer".into()), State::NoHttps];
+        let texts: std::collections::HashSet<String> = all.iter().map(|s| s.describe().1).collect();
+        assert_eq!(texts.len(), all.len());
+        assert!(State::Failed("no answer".into()).describe().1.contains("no answer"));
+    }
+
+    #[test]
     fn status_gives_the_name_and_who_is_signed_in() {
         assert_eq!(parse_status(RUNNING), State::Ready(Tailnet { host: "pc.example.ts.net".into(), login: Some("someone@example.com".into()) }));
     }
@@ -176,7 +227,7 @@ mod tests {
     #[test]
     fn status_tells_stopped_and_no_https_apart() {
         assert_eq!(parse_status(r#"{"BackendState":"NeedsLogin"}"#), State::Stopped);
-        assert_eq!(parse_status("not json"), State::Stopped);
+        assert_eq!(parse_status("not json"), State::Failed("not json".into()));
         assert_eq!(parse_status(&RUNNING.replace(r#"["pc.example.ts.net"]"#, "null")), State::NoHttps);
     }
 

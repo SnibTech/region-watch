@@ -95,7 +95,7 @@ function statusOf(item) {
 // macOS only: without the Screen Recording permission a capture shows just the wallpaper.
 function accessBanner() {
   if (state.screenAccess !== false) return '';
-  return '<div class="banner bad"><span>Region Watch is not allowed to see the screen. Turn it on under Privacy &amp; Security → Screen Recording, then quit and open Region Watch again.</span><button type="button" class="link push" data-do="access">Open settings</button></div>';
+  return '<div class="banner bad"><span>Region Watch is not allowed to see the screen. Turn it on under Privacy &amp; Security → Screen Recording, then quit and open Region Watch again. If it already looks on there, remove Region Watch from that list with the minus button, add it again, then quit and open Region Watch.</span><button type="button" class="link push" data-do="access">Open settings</button></div>';
 }
 
 // A newer version was found. Nothing is installed until the button is pressed.

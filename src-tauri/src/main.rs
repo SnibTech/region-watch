@@ -372,7 +372,7 @@ fn set_remote(shared: &App, on: bool) -> Result<(), String> {
     let up = || -> Result<String, String> {
         let net = match tailnet::status() {
             tailnet::State::Ready(net) => net,
-            other => return Err(other.describe().1.to_string()),
+            other => return Err(other.describe().1),
         };
         {
             let mut web = shared.web.lock().unwrap();
