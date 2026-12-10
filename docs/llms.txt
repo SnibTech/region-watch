@@ -1,0 +1,34 @@
+# Region Watch
+
+> Region Watch is a free, open-source desktop app for Windows, macOS and Linux that watches a part of the screen or a single window and tells you when it changes. It compares pictures; it does not read text or numbers. Made by Nando Sangenetto, MIT license.
+
+What it does:
+
+- You drag a box over an area of the screen, or pick a window. The app compares that area with how it looked before, on an interval you choose.
+- When it changes, the app can show a desktop notification, notify your phone, send a web request you build yourself (method, parameters, headers, JSON, form or text body; ready-made starts for Discord, Slack, Telegram, ntfy and Home Assistant), or run a command (one argument per row, started directly, never through a shell).
+- Conditions cut the noise: ignore faint changes, require a change to last, fire only on a colour, keep to working hours, and set a quiet time after an alert.
+- It keeps one picture from before and one from after each change, shown side by side in History. Changes can be deleted.
+- An optional page on your own Tailscale network shows watches and recent changes on your phone. That page can delete a single change and nothing else.
+- No account, no cloud service. Pictures and settings stay on your computer. The app updates itself only when you press "Update now".
+
+What it does not do: it does not read text (no "tell me when the price is below 50"), it does not record video, and on Wayland it cannot watch a single window.
+
+Systems: Windows 10 and 11 (64-bit); macOS 12.3 or newer on Apple Silicon (signed and notarized); Linux 64-bit as a .deb and an AppImage (Ubuntu 24.04 with GNOME or KDE Plasma, Fedora 45 with GNOME).
+
+## Docs
+
+- [README](https://raw.githubusercontent.com/SnibTech/region-watch/main/README.md): what the app does, how to use it, web requests and commands with their values, Linux install commands
+- [Technical reference](https://raw.githubusercontent.com/SnibTech/region-watch/main/TECHNICAL.md): how comparing, triggers, the phone page, updates and each system's screen capture are built
+- [Contributing](https://raw.githubusercontent.com/SnibTech/region-watch/main/CONTRIBUTING.md): how to build it and what must stay true
+
+## Download
+
+- [Latest release](https://github.com/SnibTech/region-watch/releases/latest): installers for Windows, macOS and Linux
+- [All versions and release notes](https://github.com/SnibTech/region-watch/releases)
+- [Latest release as JSON](https://api.github.com/repos/SnibTech/region-watch/releases/latest): file names, sizes and download addresses
+
+## Project
+
+- [Website](https://snibtech.github.io/region-watch/)
+- [Source code](https://github.com/SnibTech/region-watch)
+- [Issues](https://github.com/SnibTech/region-watch/issues): report a problem

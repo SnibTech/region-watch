@@ -35,8 +35,7 @@
 |---|---|---|
 | **Windows** | [`Region.Watch_…_x64-setup.exe`](https://github.com/SnibTech/region-watch/releases/latest) | Windows 10 or 11, 64-bit |
 | **macOS** | [`Region.Watch_…_aarch64.dmg`](https://github.com/SnibTech/region-watch/releases/latest) | Apple Silicon, macOS 12.3 or newer. Signed with a Developer ID and notarized by Apple. |
-| **Linux** (preview) | [`Region.Watch_…_amd64.deb`](https://github.com/SnibTech/region-watch/releases/latest) or [`…_amd64.AppImage`](https://github.com/SnibTech/region-watch/releases/latest) | 64-bit. Ubuntu 24.04 (GNOME, KDE Plasma) and Fedora 45 (GNOME). |
-| **Linux** | not yet | Being built. [See below](#linux). |
+| **Linux** | [`Region.Watch_…_amd64.deb`](https://github.com/SnibTech/region-watch/releases/latest) or [`…_amd64.AppImage`](https://github.com/SnibTech/region-watch/releases/latest) | 64-bit. Ubuntu 24.04 (GNOME, KDE Plasma) and Fedora 45 (GNOME). [Install commands](#install-on-linux). |
 
 Free, no account. After the first install the app updates itself: it tells you when a newer version is out and installs it only when you press **Update now**.
 
@@ -159,7 +158,32 @@ The page shows your watches and recent changes with their before and after pictu
 
 <img src="docs/shots/linux-wayland.png" width="640" alt="Region Watch on Ubuntu 24.04: a watch on the clock, three recorded changes and a desktop notification.">
 
-Linux is a preview: a `.deb` and an AppImage, for Ubuntu 24.04 with GNOME or KDE Plasma, and Fedora 45 with GNOME (use the AppImage there).
+Linux comes as a `.deb` and an AppImage, for Ubuntu 24.04 with GNOME or KDE Plasma, and Fedora 45 with GNOME (use the AppImage there).
+
+### Install on Linux
+
+**Ubuntu and Debian**, with the `.deb`. The first line finds the newest release's file:
+
+```sh
+url=$(curl -s https://api.github.com/repos/SnibTech/region-watch/releases/latest | grep -o 'https://[^"]*_amd64\.deb"' | tr -d '"')
+curl -L -o region-watch.deb "$url"
+sudo apt install ./region-watch.deb
+```
+
+Then open **Region Watch** from the applications menu. To remove it: `sudo apt remove region-watch`.
+
+**Fedora and other distributions**, with the AppImage. Nothing is installed; the file is the app:
+
+```sh
+url=$(curl -s https://api.github.com/repos/SnibTech/region-watch/releases/latest | grep -o 'https://[^"]*_amd64\.AppImage"' | tr -d '"')
+curl -L -o RegionWatch.AppImage "$url"
+chmod +x RegionWatch.AppImage
+./RegionWatch.AppImage
+```
+
+Keep the file where you want the app to live: it updates itself in place. To remove it, delete the file.
+
+### How it behaves on Linux
 
 - Watching a part of the screen works on Wayland, through the desktop's own screen sharing (you are asked once, and the desktop shows its sharing indicator while a watch runs), and on X11.
 - Watching a single window needs an X11 session; Wayland does not let an app follow another app's window.
