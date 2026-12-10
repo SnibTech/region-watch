@@ -1066,6 +1066,12 @@ function renderSettings() {
     <div class="checks">
       <label class="check"><input type="checkbox" data-key="cli"${s.cli ? ' checked' : ''}> Let command line tools and agents on this computer use Region Watch</label>
       <p class="small muted hint under">Any program running as you can then make watches, pause them and read the pictures of changes. It cannot make Region Watch send or run anything, and cannot edit or delete a watch, an action or a setting.</p>
+      ${s.cli && state.setup ? `<div class="setup under">
+        <p class="small muted hint">To connect an agent to this copy, run its line once in a terminal. The agent's own program then starts Region Watch's server when it needs it; Region Watch has to be running.</p>
+        ${state.setup.agents.map((a, n) => `<div class="agent"><div class="agent-top"><b>${esc(a.name)}</b><button type="button" class="btn small" data-do="copy-setup" data-n="${n}">Copy</button></div><code>${esc(a.line)}</code></div>`).join('')}
+        <div class="agent"><div class="agent-top"><b>Another agent</b><span class="small muted">in its settings file</span><button type="button" class="btn small" data-do="copy-setup" data-n="json">Copy</button></div><code class="block">${esc(state.setup.json)}</code></div>
+        ${state.setup.note ? `<p class="small muted hint">${esc(state.setup.note)}</p>` : ''}
+      </div>` : ''}
     </div>
     <h2>Pictures</h2>
     <div class="field"><label for="s-keep">Keep changes for</label><select id="s-keep" data-key="keepDays">${options(KEEP, s.keepDays)}</select></div>
@@ -1101,6 +1107,13 @@ function showRemote(info) {
   if (on) invoke('remote_qr').then((qr) => { if (qr && $('#remote-qr')) { $('#remote-qr img').src = qr; $('#remote-qr').hidden = false; } }).catch(() => {});
 }
 
+// Copies and says on the button whether it worked.
+async function copied(b, text) {
+  const done = await navigator.clipboard.writeText(text).then(() => true, () => false);
+  b.textContent = done ? 'Copied' : 'Could not copy';
+  setTimeout(() => { if (b.isConnected) b.textContent = 'Copy'; }, 2000);
+}
+
 $('#settings').addEventListener('change', async (e) => {
   const key = e.target.dataset.key;
   if (!key) return;
@@ -1115,9 +1128,10 @@ $('#settings').addEventListener('click', async (e) => {
   if (b.dataset.do === 'site') call('open_site');
   if (b.dataset.do === 'change') { await call('choose_folder'); await refresh(); }
   if (b.dataset.do === 'copy') {
-    await navigator.clipboard.writeText($('#remote-url bdi').textContent).catch(() => fail('Could not copy the address.'));
-    b.textContent = 'Copied';
-    setTimeout(() => { if (b.isConnected) b.textContent = 'Copy'; }, 2000);
+    await copied(b, $('#remote-url bdi').textContent);
+  }
+  if (b.dataset.do === 'copy-setup') {
+    await copied(b, b.dataset.n === 'json' ? state.setup.json : state.setup.agents[Number(b.dataset.n)].line);
   }
   if (b.dataset.do === 'update') await installUpdate(b);
   if (b.dataset.do === 'check') {

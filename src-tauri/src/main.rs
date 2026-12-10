@@ -5,6 +5,7 @@ mod cli;
 mod compare;
 mod fill;
 mod mcp;
+mod setup;
 mod presets;
 mod net;
 #[cfg(target_os = "linux")]
@@ -641,6 +642,11 @@ fn get_state(app: AppHandle, shared: State<App>) -> serde_json::Value {
         "recent": recent,
         "pausedAll": shared.paused_all.load(Ordering::Relaxed),
         "platform": std::env::consts::OS,
+        "setup": setup::shown(
+            std::env::consts::OS,
+            &std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+            std::env::var("APPIMAGE").ok().as_deref(),
+        ),
         "tray": tray_shown(),
         "screenAccess": access::allowed(),
         "sharing": sharing(),

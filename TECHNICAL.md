@@ -196,15 +196,28 @@ A window watch has `"kind":"window","window":{"app":"…","title":"…"}` in pla
 - **Protocol.** JSON-RPC 2.0, one message per line, at most 8 KB per incoming line; nothing but protocol messages is written to standard output. Both ways of starting are answered: the `initialize` handshake of the revisions 2024-11-05 to 2025-11-25 (with `ping`), and the requests of 2026-07-28, which carry their revision themselves and begin with `server/discover`. Only tools are offered. A tool call runs on a thread of its own, so a wait in progress does not keep the server from answering other requests, or from ending at once when its input closes; the answer to a call the client cancelled is not sent. The server starts also when Region Watch is not running, so that the tools can be listed; each call then says so.
 - **Tried with** a short script that speaks the protocol (both ways of starting), on Windows against a stand-in for the app and on Ubuntu against the app itself. Not yet under a real agent's client.
 
-Setting it up in Claude Code (the path as under "How it is called"):
+**Setting it up.** With the switch ticked, Settings shows the lines for this very copy under it, each with a Copy button: the program's own path, in quotes where a shell needs them (for an AppImage the file itself, with a note that moving or renaming it means setting up again; for the .deb plain `region-watch`). Run one line once in a terminal; the agent's own program then starts the server when it needs it, and Region Watch has to be running. With the Windows path as the example:
 
 ```
-claude mcp add region-watch -- "C:\Users\<you>\AppData\Local\Region Watch\region-watch.exe" mcp
-claude mcp add region-watch -- "/Applications/Region Watch.app/Contents/MacOS/region-watch" mcp
-claude mcp add region-watch -- region-watch mcp
+claude mcp add --scope user region-watch -- "C:\Users\<you>\AppData\Local\Region Watch\region-watch.exe" mcp
+codex mcp add region-watch -- "C:\Users\<you>\AppData\Local\Region Watch\region-watch.exe" mcp
+gemini mcp add -s user region-watch "C:\Users\<you>\AppData\Local\Region Watch\region-watch.exe" mcp
 ```
 
-In any other client, in its MCP settings: `{ "mcpServers": { "region-watch": { "command": "region-watch", "args": ["mcp"] } } }`, with the whole path as the command on Windows and macOS.
+- **Claude Code** ([its MCP page](https://code.claude.com/docs/en/mcp)): `--scope user` makes it available in every folder; without it the server is added for the current project only.
+- **Codex** ([its MCP page](https://developers.openai.com/codex/mcp)): writes `[mcp_servers.region-watch]` into `~/.codex/config.toml`, which the Codex command line, its IDE extension and the ChatGPT desktop app share.
+- **Gemini CLI** ([its MCP page](https://geminicli.com/docs/tools/mcp-server)): `-s user` writes to `~/.gemini/settings.json`; without it, to the current project's settings.
+- **Any other client**, in its MCP settings (the Claude desktop app: Settings in its menu bar → Developer → Edit Config, then quit it fully and open it again), with backslashes doubled as JSON wants:
+
+```
+{
+  "mcpServers": {
+    "region-watch": { "command": "C:\\Users\\<you>\\AppData\\Local\\Region Watch\\region-watch.exe", "args": ["mcp"] }
+  }
+}
+```
+
+On macOS the path is `/Applications/Region Watch.app/Contents/MacOS/region-watch`. A Copy button says "Copied" or "Could not copy".
 
 ## Updates
 
@@ -238,6 +251,7 @@ The private key is not in this repository. `tools/latest.mjs` reads it from `~/.
 - `src-tauri/src/update.rs`: looks for a newer version on GitHub and installs it when asked. `tools/latest.mjs` signs a release's files.
 - `src-tauri/src/access.rs`: the macOS Screen Recording permission (always allowed on Windows).
 - `src-tauri/src/cli.rs`: the command line (`region-watch list`, `add`, `wait`…): the command, the channel to the running app, and the closed list of what can be asked.
+- `src-tauri/src/setup.rs`: the lines Settings shows for connecting an agent to this copy.
 - `src-tauri/src/mcp.rs`: `region-watch mcp`, the MCP server: the tools, each as one request of the command line, and the pictures of a change.
 - `src-tauri/src/store.rs`: the settings file, the per-watch change log and the clean-up of old changes.
 - `src-tauri/src/main.rs`: the watching loop, the tray, the region picker, the window list and the commands the window calls.
