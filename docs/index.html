@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Region Watch: know the moment a part of your screen changes</title>
-<meta name="description" content="A small desktop app for Windows and macOS that watches a part of the screen or a window and tells you when it changes. Notifications, web addresses, programs, and your phone over Tailscale.">
+<meta name="description" content="A small desktop app for Windows and macOS that watches a part of the screen or a window and tells you when it changes. Notifications, web requests, commands, and your phone over Tailscale.">
 <meta name="theme-color" content="#14161A">
 <meta name="author" content="Nando Sangenetto">
 <meta property="og:title" content="Region Watch">
@@ -164,7 +164,7 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
     <div>
       <p class="eyebrow">Windows · macOS · Linux on the way</p>
       <h1>Know the moment a part of your screen changes.</h1>
-      <p class="lede">Drag a box over anything on screen, or pick a window. Region Watch keeps an eye on it and tells you when it changes: on the desktop, on your phone, or by calling a web address or running a program.</p>
+      <p class="lede">Drag a box over anything on screen, or pick a window. Region Watch keeps an eye on it and tells you when it changes: on the desktop, on your phone, or by sending a web request or running a command.</p>
       <div class="get">
         <a class="btn primary" data-get="win" href="https://github.com/SnibTech/region-watch/releases/latest">Download for Windows<small data-meta="win">Windows 10 and 11, 64-bit</small></a>
         <a class="btn" data-get="mac" href="https://github.com/SnibTech/region-watch/releases/latest">Download for Mac<small data-meta="mac">Apple Silicon, macOS 12.3 or newer</small></a>
@@ -229,7 +229,7 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
     <ol class="steps">
       <li><b>01 · WATCH</b><h3>Drag a box, or pick a window</h3><p>A part of the screen, a whole window, or a box inside a window. A window watch follows the window when it moves and still sees it behind other windows.</p></li>
       <li><b>02 · WHEN</b><h3>Say what counts as a change</h3><p>How much of the area must change, how long it has to stay changed, a colour it turns to or away from, and the hours and days it applies.</p></li>
-      <li><b>03 · THEN</b><h3>Choose what happens</h3><p>A desktop notification, a notification on your phone, a call to a web address, a program on your computer, or any mix of them.</p></li>
+      <li><b>03 · THEN</b><h3>Choose what happens</h3><p>A desktop notification, a notification on your phone, a web request you build yourself, a command on your computer, or any mix of them.</p></li>
     </ol>
   </div>
 </section>
@@ -242,8 +242,10 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
       <div><h3>Before and after, not a recording</h3><p>It keeps one picture from before and one from after each change. History shows them side by side, with how much changed and what each action did.</p></div>
       <div><h3>Watches that follow a window</h3><p>The box is kept as a share of the window, so it holds its place through moves and resizes. Minimized or closed, the watch waits and carries on when the window is back.</p></div>
       <div><h3>Conditions that cut the noise</h3><p>Ignore faint flicker, require the change to last, fire only on a colour, keep to working hours, and set a quiet time between alerts.</p></div>
-      <div><h3>Webhooks: call any web address or API</h3><p>A JSON POST with the watch, the time and the amount, with the two pictures attached if you want. That reaches chat apps, home automation and your own servers. Failed calls are retried.</p></div>
-      <div><h3>Run a command or script</h3><p>Started directly with your arguments, with the details of the change in its environment. No shell reads the line, and it is stopped after a minute with everything it started.</p></div>
+      <div><h3>Send a web request to any API</h3><p>Build it as you would in an API client: method, parameters, headers and a JSON, form or text body, with values from the change dropped in. Ready-made starts for Discord, Slack, Telegram, ntfy and Home Assistant.</p></div>
+      <div><h3>Run a command or script</h3><p>Built the same way: the command, one argument per row, a folder, environment values and a time limit. No shell reads any of it, so a value from the change never turns into extra arguments.</p></div>
+      <div><h3>Move a watch, don't remake it</h3><p>Click a watch to see its outline on the screen. Drag or resize the area, or type exact numbers. Its history and its actions stay.</p></div>
+      <div><h3>Delete what you don't need</h3><p>One change, a selection, or a watch's whole history, together with the pictures. From the desktop, or one at a time from your phone.</p></div>
       <div><h3>On your phone, without an app</h3><p>With Tailscale, a private page shows your watches and recent changes and sends notifications to the browser. It is only reachable from your own devices, never from the open internet.</p></div>
       <div><h3>Your pictures stay with you</h3><p>No account and no cloud. Pictures are kept in a folder on your computer and cleaned up after the days you choose. Nothing is sent anywhere unless you set up an action that sends it.</p></div>
       <div><h3>Signed updates, on your word</h3><p>It looks for a newer version on GitHub and tells you. Nothing installs until you press Update now, and only files with the right signature are accepted.</p></div>
@@ -270,7 +272,7 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
       <article class="case">
         <h3>A dashboard tile that turns red</h3>
         <p>Keep a status wall on a spare screen and let the whole team hear about it only when something actually goes wrong.</p>
-        <dl class="recipe"><dt>WATCH</dt><dd>one tile on the dashboard</dd><dt>WHEN</dt><dd>it turns to red, covering 30% of the area</dd><dt>THEN</dt><dd>call the team chat's web address, pictures attached</dd></dl>
+        <dl class="recipe"><dt>WATCH</dt><dd>one tile on the dashboard</dd><dt>WHEN</dt><dd>it turns to red, covering 30% of the area</dd><dt>THEN</dt><dd>send a web request to the team chat, pictures attached</dd></dl>
       </article>
       <article class="case">
         <h3>A page you keep refreshing</h3>
@@ -279,13 +281,13 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
       </article>
       <article class="case">
         <h3>Overnight runs that need a next step</h3>
-        <p>When the first tool is done, start the second one. Region Watch can run a program the moment the screen says "finished".</p>
+        <p>When the first tool is done, start the second one. Region Watch can run a command the moment the screen says "finished".</p>
         <dl class="recipe"><dt>WATCH</dt><dd>the status line of the first tool</dd><dt>WHEN</dt><dd>it turns to green, 22:00 to 06:00</dd><dt>THEN</dt><dd>run your script, then notify</dd></dl>
       </article>
       <article class="case">
         <h3>Waiting rooms and match queues</h3>
         <p>A meeting lobby, a support queue, a game looking for a match. Do something else in another window until it's your turn.</p>
-        <dl class="recipe"><dt>WATCH</dt><dd>the waiting message, behind other windows</dd><dt>WHEN</dt><dd>more than 20% of the area changes</dd><dt>THEN</dt><dd>notify, and play a sound with a program</dd></dl>
+        <dl class="recipe"><dt>WATCH</dt><dd>the waiting message, behind other windows</dd><dt>WHEN</dt><dd>more than 20% of the area changes</dd><dt>THEN</dt><dd>notify, and play a sound with a command</dd></dl>
       </article>
     </div>
   </div>
@@ -295,23 +297,20 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
   <div class="wrap">
     <p class="kicker">Automate</p>
     <h2>Let a change on screen call an API or run a command.</h2>
-    <p class="intro">Every watch can do more than notify. Give it a web address and it sends a webhook; give it a program and it runs it. Each action has a Test button, and History shows what every call answered.</p>
+    <p class="intro">Every watch can do more than notify. Build a web request the way you would in an API client, or a command one argument per row, and drop in values from the change. Each has a Test button that shows what was sent and what came back, and History shows what every one did.</p>
     <div class="auto">
       <div class="code">
-        <p class="label">WEBHOOK · POST to your web address</p>
-<pre><code>{
-  "app": "Region Watch",
-  "test": false,
-  "watch": { "id": "w1796860800000", "name": "Build status" },
-  "time": "2026-12-10T02:14:07Z",
-  "timeMs": 1796868847000,
-  "percent": 64.2,
-  "picture": { "width": 240, "height": 104 }
+        <p class="label">WEB REQUEST · a Discord message, from "Start from…"</p>
+<pre><code>POST  https://discord.com/api/webhooks/…
+
+{
+  "content": "{{watch.name}} changed:
+     {{percent}}% of the area, {{time.local}}"
 }</code></pre>
-        <p class="after">Tick "Send the before and after pictures along" and the two PNG files come with it. No answer, a 5xx or a 429 is tried again twice.</p>
+        <p class="after">GET, POST, PUT, PATCH or DELETE, with your own parameters, headers and a JSON, form or text body; the two pictures can go along. The address and anything ticked Secret show as dots and never reach History.</p>
       </div>
       <div class="code">
-        <p class="label">COMMAND · your program, with the change in its environment</p>
+        <p class="label">COMMAND · the change in its arguments and its environment</p>
 <pre><code>REGION_WATCH_NAME=Build status
 REGION_WATCH_ID=w1796860800000
 REGION_WATCH_TIME=1796868847000
@@ -319,10 +318,10 @@ REGION_WATCH_PERCENT=64.2
 REGION_WATCH_BEFORE=…/before.png
 REGION_WATCH_AFTER=…/after.png
 REGION_WATCH_TEST=0</code></pre>
-        <p class="after">Started directly, never through a shell, and stopped after 60 seconds with everything it started. It runs with your rights on your computer.</p>
+        <p class="after">One row is one argument, passed on exactly as written. Started directly, never through a shell, and stopped after the time you set with everything it started. It runs with your rights on your computer.</p>
       </div>
     </div>
-    <p class="fine">Works with anything that accepts a POST: chat apps, home automation, automation services, your own server. A watch with an action fires at most every 5 seconds and 30 times an hour. <a href="https://github.com/SnibTech/region-watch/blob/main/TECHNICAL.md#triggers-when-a-change-counts-and-what-it-does">The full reference</a>.</p>
+    <p class="fine">Starts are included for Discord, Slack, Telegram, ntfy and Home Assistant, and for playing a sound, running a script, opening a file or copying the picture to a folder. Values: <code>{{watch.name}}</code>, <code>{{percent}}</code>, <code>{{time}}</code>, <code>{{time.local}}</code> and more. Web requests and commands run at most once every 5 seconds and 30 times an hour. <a href="https://github.com/SnibTech/region-watch/blob/main/TECHNICAL.md#triggers-when-a-change-counts-and-what-it-does">The full reference</a>.</p>
   </div>
 </section>
 
@@ -336,7 +335,7 @@ REGION_WATCH_TEST=0</code></pre>
         <li>Your watches and recent changes, with the before and after pictures.</li>
         <li>Notifications in the browser, also with the page closed. On iPhone and iPad, add the page to the Home Screen first.</li>
         <li>Only devices signed in to Tailscale as you can open it. It is never on the open internet.</li>
-        <li>The page can only look. It cannot change watches, settings or actions.</li>
+        <li>It can delete a single change, and nothing more: it cannot change watches, settings or actions.</li>
       </ul>
     </div>
     <div class="handset" aria-hidden="true">

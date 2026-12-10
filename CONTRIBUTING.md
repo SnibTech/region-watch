@@ -55,8 +55,9 @@ Set `REGION_WATCH_DATA` to an empty folder so a test run keeps its settings and 
 
 These are the promises the app makes. A change that breaks one will not be merged.
 
-- The page for other devices can only look. Nothing reachable from the network can create, change or run an action.
-- A program action is started directly, never through a shell, and nothing from the screen or the network goes on its command line.
+- The page for other devices can look, switch its own notifications and delete a single change, and nothing else. Nothing reachable from the network can create, change or run an action, or change a watch or a setting.
+- A web request never follows a redirect, and its address and anything ticked Secret never reach History, the log or the page.
+- A command is started directly, never through a shell, and nothing from the screen or the network goes on its command line.
 - The page is only served through Tailscale to the owner's own login, never on the open internet.
 - Pictures leave the computer only through an action the user set up.
 - Nothing installs by itself, and only signed update files are accepted.

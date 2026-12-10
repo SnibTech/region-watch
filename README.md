@@ -7,7 +7,7 @@
 <p align="center">
   <b>Know the moment a part of your screen changes.</b><br>
   Drag a box over anything on screen, or pick a window. Region Watch keeps an eye on it and tells you when it changes:<br>
-  on the desktop, on your phone, or by calling a web address or running a program.
+  on the desktop, on your phone, or by sending a web request or running a command.
 </p>
 
 <p align="center">
@@ -49,7 +49,7 @@ Region Watch is small on purpose. It is not a screen recorder and has no cloud: 
 
 1. **Watch.** Drag a box on the screen, or pick a window. A window watch follows the window when it moves and still sees it behind other windows.
 2. **When.** Say what counts: how much of the area must change, how long it has to stay changed, a colour it turns to or away from, and the hours and days it applies.
-3. **Then.** A desktop notification, a notification on your phone, a call to a web address, a program on your computer, or any mix.
+3. **Then.** A desktop notification, a notification on your phone, a web request you build yourself, a command on your computer, or any mix.
 
 Then it sits in the tray (the menu bar on a Mac) and watches.
 
@@ -58,8 +58,10 @@ Then it sits in the tray (the menu bar on a Mac) and watches.
 - **Before and after, not a recording.** History shows the two pictures side by side, how much changed, and what each action did.
 - **Watches that follow a window.** The box is kept as a share of the window, so it holds its place through moves and resizes. Minimized or closed, the watch waits and carries on when the window is back.
 - **Conditions that cut the noise.** Ignore faint flicker, require the change to last, fire only on a colour, keep to working hours, set a quiet time between alerts.
-- **Webhooks: call any web address or API.** A JSON POST with the watch, the time and the amount, with both pictures attached if you want. That reaches chat apps, home automation and your own servers. Failed calls are retried.
-- **Run a command or script.** Started directly with your arguments, with the details of the change in its environment. No shell reads the line, and it is stopped after a minute together with everything it started.
+- **Send a web request to any address or API.** Build it the way you would in an API client: method, parameters, headers and a JSON, form or text body, with values from the change dropped in as `{{watch.name}}` or `{{percent}}`. Ready-made starts for Discord, Slack, Telegram, ntfy and Home Assistant, with both pictures attached if you want.
+- **Run a command or script.** Built the same way: the command, one argument per row, a folder, environment values, a time limit. No shell reads any of it, so a value from the change can never turn into extra arguments.
+- **Move a watch, don't remake it.** Click a watch to see its outline on the screen, drag or resize the area, or type exact numbers. Its history and actions stay.
+- **Delete what you don't need.** One change, a selection, or a watch's whole history, with the pictures.
 - **On your phone, without an app.** With [Tailscale](https://tailscale.com), a private page shows your watches and recent changes and sends notifications to the browser. Only your own devices can open it; it is never on the open internet.
 - **Your pictures stay with you.** Nothing is sent anywhere unless you set up an action that sends it. Old changes are cleaned up after the days you choose.
 - **Signed updates, on your word.** Only files with the right signature are accepted, and nothing installs by itself.
@@ -77,16 +79,53 @@ Then it sits in the tray (the menu bar on a Mac) and watches.
 
 ## Automate: webhooks and commands
 
-Every watch can do more than notify: give it a web address and it sends a webhook, give it a program and it runs it. Each action has a **Test** button, and History shows what every call answered.
+Every watch can do more than notify. On its **When it changes** page, add up to five web requests and commands. Each has a **Test** button that shows what was sent and what came back, and History shows what every one did.
 
-A web address receives this (or a multipart form with the two PNG files when you ask for the pictures):
+### Send a web request
+
+Pick a method (GET, POST, PUT, PATCH, DELETE), type the address, and add parameters, headers and a body: JSON, a form, a form with the two pictures, or plain text. Anything ticked **Secret**, and the address itself, is shown as dots and never appears in History or on the phone page.
+
+**Start from…** fills the card in for a service you already use:
+
+| Start | What you paste in |
+|---|---|
+| Discord: a message, or a message with both pictures | the channel's webhook address |
+| Slack: a message | the incoming webhook address |
+| Telegram: a message, or both pictures | your bot's token and the chat id |
+| ntfy: a notification | your topic |
+| Home Assistant: a webhook trigger | your webhook address |
+| Plain JSON | any address of your own |
+
+Values from the change go anywhere in the address, a parameter, a header or the body. Each is written safely for the place it lands in.
+
+| Written as | Becomes |
+|---|---|
+| `{{watch.name}}`, `{{watch.id}}` | the watch's name and id |
+| `{{time}}`, `{{time.local}}`, `{{timeMs}}` | the time: `2026-01-31T14:05:09Z`, in your own time zone, or in milliseconds |
+| `{{percent}}` | how much changed, in percent |
+| `{{picture.width}}`, `{{picture.height}}` | the size of the pictures |
+| `{{test}}` | `true` when you pressed Test |
+
+So a Discord message is just:
+
+```json
+{ "content": "{{watch.name}} changed: {{percent}}% of the area, {{time.local}}" }
+```
+
+With "The change as JSON", the address receives this (or a multipart form with the two PNG files when you ask for the pictures):
 
 ```json
 { "app": "Region Watch", "test": false, "watch": { "id": "w1796860800000", "name": "Build status" },
   "time": "2026-12-10T02:14:07Z", "timeMs": 1796868847000, "percent": 64.2, "picture": { "width": 240, "height": 104 } }
 ```
 
-A program gets the same facts in its environment:
+An answer that says the page has moved is not followed, so put the final address in.
+
+### Run a command
+
+Choose the command, then give its arguments one per row; each row arrives as exactly one argument, whatever it contains. In arguments, `{{before}}` and `{{after}}` are the two picture files. Starts are included for playing a sound, running a PowerShell, shell or Python script, opening a file or app, and copying the after picture to a folder.
+
+The command also gets the facts in its environment:
 
 ```
 REGION_WATCH_NAME=Build status
@@ -98,13 +137,13 @@ REGION_WATCH_AFTER=…/after.png
 REGION_WATCH_TEST=0
 ```
 
-It is started directly, never through a shell, and stopped after 60 seconds with everything it started. A watch with an action fires at most every 5 seconds and 30 times an hour. The full list, the limits and the retry rules are in [TECHNICAL.md](TECHNICAL.md#triggers-when-a-change-counts-and-what-it-does).
+It is started directly, never through a shell, and stopped after the time you set (60 seconds unless you change it, 10 minutes at most) with everything it started. Web requests and commands run at most once every 5 seconds and 30 times an hour; every change is still recorded. The full list, the limits and the retry rules are in [TECHNICAL.md](TECHNICAL.md#triggers-when-a-change-counts-and-what-it-does).
 
 ## On your phone
 
 Tick **Settings → Show on my other devices over Tailscale**, scan the QR code that appears with your phone, and press **Turn on notifications** on the page. On an iPhone or iPad, add the page to the Home Screen first.
 
-The page can only look. It cannot change watches, settings or actions, and only devices signed in to Tailscale as you can open it. [How that is built](TECHNICAL.md#on-your-other-devices-over-tailscale).
+The page shows your watches and recent changes with their before and after pictures, and it can delete a single change. It cannot create, edit, pause or delete a watch, change settings, or touch actions, and only devices signed in to Tailscale as you can open it. [How that is built](TECHNICAL.md#on-your-other-devices-over-tailscale).
 
 ## Linux
 
@@ -123,7 +162,7 @@ Packaging, the updater and other distributions come next.
 - On Windows, copy-protected video and a few games come out black and cannot be watched.
 - On a Mac it needs the Screen Recording permission, which macOS asks for the first time you make a watch.
 - The Mac download is for Apple Silicon. There is no Intel Mac build yet.
-- A program you set as an action runs with your rights on your computer.
+- A command you set as an action runs with your rights on your computer.
 
 ## Build it yourself
 
