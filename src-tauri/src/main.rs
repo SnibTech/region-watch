@@ -4,6 +4,7 @@ mod access;
 mod cli;
 mod compare;
 mod fill;
+mod mcp;
 mod presets;
 mod net;
 #[cfg(target_os = "linux")]

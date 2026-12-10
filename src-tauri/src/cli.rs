@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// The first argument that makes the program answer on the command line instead of opening.
-pub const COMMANDS: &[&str] = &["status", "list", "windows", "add", "pause", "resume", "history", "wait", "help"];
+pub const COMMANDS: &[&str] = &["status", "list", "windows", "add", "pause", "resume", "history", "wait", "mcp", "help"];
 
 /// The longest request, in bytes.
 pub const MAX_LINE: usize = 8192;
@@ -68,6 +68,9 @@ pub enum Request {
         watch: String,
         #[serde(default)]
         timeout_s: Option<u64>,
+        /// Give the first change recorded after this time, not only one from now on.
+        #[serde(default)]
+        since: Option<i64>,
     },
 }
 
@@ -289,7 +292,7 @@ pub fn answer(host: &dyn Host, state: &State, request: Request, conn: &mut dyn C
             }
             Err(no) => no,
         },
-        Request::Wait { watch, timeout_s } => {
+        Request::Wait { watch, timeout_s, since } => {
             let id = match find(&cfg, &watch) {
                 Ok(w) => w.id.clone(),
                 Err(no) => return Some(no),
@@ -297,7 +300,7 @@ pub fn answer(host: &dyn Host, state: &State, request: Request, conn: &mut dyn C
             let Some(_slot) = take(&state.waits, MAX_WAITS) else {
                 return Some(fail("refused", format!("{MAX_WAITS} waits are already open.")));
             };
-            let from = store::now_ms();
+            let from = since.unwrap_or_else(store::now_ms);
             let until = Instant::now() + Duration::from_secs(timeout_s.unwrap_or(MAX_WAIT_S).min(MAX_WAIT_S));
             loop {
                 conn.ready()?;
@@ -309,8 +312,8 @@ pub fn answer(host: &dyn Host, state: &State, request: Request, conn: &mut dyn C
                     return Some(fail("no_such_watch", "The watch was deleted."));
                 };
                 let folder = std::path::PathBuf::from(&cfg.settings.folder);
-                // a change counts when it was recorded after the wait began
-                let mut events = store::read_events(&folder.join(&id), 20);
+                // a change counts when it was recorded after the wait began, or after `since`
+                let mut events = store::read_events(&folder.join(&id), MAX_HISTORY);
                 events.sort_by_key(|e| e.time);
                 if let Some(e) = events.iter().find(|e| e.time > from) {
                     return Some(json!({ "ok": true, "change": change(&folder, e) }));
@@ -322,7 +325,8 @@ pub fn answer(host: &dyn Host, state: &State, request: Request, conn: &mut dyn C
                     return Some(fail("paused", "The watch is paused."));
                 }
                 if Instant::now() >= until {
-                    return Some(json!({ "ok": true, "change": null, "timeout": true }));
+                    // `since` is what to ask with next time, so that nothing in between is lost
+                    return Some(json!({ "ok": true, "change": null, "timeout": true, "since": from }));
                 }
                 std::thread::sleep(state.tick);
             }
@@ -808,6 +812,8 @@ Every answer is one line of JSON.
   pause WATCH    resume WATCH     WATCH is an id, or a name only one watch has
   history WATCH [--limit 20]      its changes, newest first, with the picture files
   wait WATCH [--timeout SECONDS]  waits for the watch's next change and prints it
+       [--since TIME]             the first change after that time (a change's time)
+  mcp                             an MCP server on standard input and output, for AI agents
 
 Exit codes: 0 done (wait: a change), 2 wait timed out, 3 Region Watch is not running or
 the switch is off, 1 anything else.
@@ -850,6 +856,7 @@ pub fn request(args: &[String]) -> Result<Value, String> {
             ("add", "--paused") => v["paused"] = json!(true),
             ("history", "--limit") => v["limit"] = json!(value("a number")?.parse::<usize>().map_err(|_| "--limit is a number.")?),
             ("wait", "--timeout") => v["timeout_s"] = json!(span(&value("a time")?).ok_or("--timeout is a time in seconds.")?.div_ceil(1000)),
+            ("wait", "--since") => v["since"] = json!(value("a time")?.parse::<i64>().map_err(|_| "--since is a time in milliseconds, as a change's \"time\".")?),
             ("pause" | "resume" | "history" | "wait", key) if watch.is_none() && !key.starts_with("--") => watch = Some(key.to_string()),
             (_, other) => return Err(format!("\"{other}\" is not understood here. Try: region-watch help")),
         }
@@ -863,7 +870,7 @@ pub fn request(args: &[String]) -> Result<Value, String> {
 }
 
 /// Sends the request to the running app and gives its answer.
-fn ask(request: &Value) -> Value {
+pub fn ask(request: &Value) -> Value {
     let away = |why: String| fail("not_running", format!("Region Watch is not running, or \"Let command line tools and agents on this computer use Region Watch\" is not ticked in its Settings. ({why})"));
     let mut conn = match os::connect() {
         Ok(conn) => conn,
@@ -903,6 +910,10 @@ pub fn exit_code(answer: &Value) -> i32 {
 /// exit code. None means it was started as the app.
 pub fn run() -> Option<i32> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "mcp") {
+        // serves until its input closes; ending the process ends the waits still open
+        return Some(crate::mcp::serve(ask, std::io::stdin().lock(), std::io::stdout()));
+    }
     run_with(&args, &mut *out())
 }
 
@@ -1244,7 +1255,8 @@ mod tests {
     fn wait_gives_the_next_change_and_not_one_from_before() {
         let (host, dir) = host("wait");
         let state = Arc::new(quick());
-        record(&dir, &event(store::now_ms() - 60_000)).unwrap();
+        let first = store::now_ms() - 60_000;
+        record(&dir, &event(first)).unwrap();
         let (wait, _) = waiting(&host, &state, r#"{"cmd":"wait","watch":"Door","timeout_s":20}"#);
         std::thread::sleep(Duration::from_millis(100));
         assert!(!wait.is_finished(), "the old change is not the next one");
@@ -1258,8 +1270,14 @@ mod tests {
         assert_eq!(state.waits.load(Ordering::SeqCst), 0, "its place is free again");
 
         let timed_out = send(&host, &state, r#"{"cmd":"wait","watch":"w1","timeout_s":0}"#);
-        assert_eq!(timed_out, json!({ "ok": true, "change": null, "timeout": true }));
+        assert_eq!((timed_out["ok"].as_bool(), &timed_out["change"], timed_out["timeout"].as_bool()), (Some(true), &Value::Null, Some(true)));
+        assert!(timed_out["since"].as_i64().unwrap() >= at, "what to ask with next time");
         assert_eq!(exit_code(&timed_out), 2);
+
+        // with `since`, the first change after that time, though it is already there
+        assert_eq!(send(&host, &state, &format!(r#"{{"cmd":"wait","watch":"w1","timeout_s":20,"since":{}}}"#, first - 1))["change"]["time"], first);
+        assert_eq!(send(&host, &state, &format!(r#"{{"cmd":"wait","watch":"w1","timeout_s":20,"since":{first}}}"#))["change"]["time"], at);
+        assert_eq!(send(&host, &state, &format!(r#"{{"cmd":"wait","watch":"w1","timeout_s":0,"since":{at}}}"#)), json!({ "ok": true, "change": null, "timeout": true, "since": at }), "nothing after the newest");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1370,6 +1388,7 @@ mod tests {
         assert_eq!(request(&args("history w1 --limit 5")).unwrap(), json!({ "cmd": "history", "watch": "w1", "limit": 5 }));
         assert_eq!(request(&args("wait Door --timeout 90")).unwrap(), json!({ "cmd": "wait", "watch": "Door", "timeout_s": 90 }));
         assert_eq!(request(&args("wait Door --timeout 2m")).unwrap()["timeout_s"], 120);
+        assert_eq!(request(&args("wait Door --since 1796911801592")).unwrap(), json!({ "cmd": "wait", "watch": "Door", "since": 1796911801592i64 }));
         assert_eq!(request(&args("pause w1")).unwrap(), json!({ "cmd": "pause", "watch": "w1" }));
         // each of them is a request the app reads
         for line in ["status", "list", "windows", "add --name a --region 1,2,30,40", "pause w1", "resume w1", "history w1", "wait w1 --timeout 1"] {

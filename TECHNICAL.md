@@ -139,7 +139,8 @@ The program itself answers commands, so that a script or an AI agent on the same
 | | options of `add`: `--interval 2s` (also `500ms`, `1m`), `--threshold 1.5` (percent), `--quiet 30` (seconds), `--no-notify`, `--paused` |
 | `pause WATCH`, `resume WATCH` | `WATCH` is an id, or a name that only one watch has |
 | `history WATCH [--limit 20]` | its changes, newest first, at most 200 |
-| `wait WATCH [--timeout SECONDS]` | waits until the watch records its next change and prints it. Without `--timeout`, and at most, a day. |
+| `wait WATCH [--timeout SECONDS] [--since TIME]` | waits until the watch records its next change and prints it. Without `--timeout`, and at most, a day. With `--since` (a change's `time`), the first change recorded after that time, which may already be there. |
+| `mcp` | an MCP server on standard input and output (see below) |
 | `help` | this list |
 
 **How it is called.** The same program as the app, with the command as its first word:
@@ -159,7 +160,7 @@ A first word that is no command is answered as a mistake; it never opens the app
 {"ok":true,"watch":{…one watch, as in list…}}
 {"ok":true,"changes":[{"time":1796911801592,"time_iso":"2026-12-10T14:10:01Z","watch":"w1796911766236","name":"Build log","percent":1.2,"before":"/…/1796911801592_before.png","after":"/…/1796911801592_after.png","box":[140,10,15,9],"w":240,"h":32,"notified":false,"quiet":false}]}
 {"ok":true,"change":{…one change, as in history…}}
-{"ok":true,"change":null,"timeout":true}
+{"ok":true,"change":null,"timeout":true,"since":1796911801592}
 {"ok":false,"code":"paused","error":"The watch is paused."}
 ```
 
@@ -167,11 +168,42 @@ A window watch has `"kind":"window","window":{"app":"…","title":"…"}` in pla
 
 **Exit codes.** 0 done (for `wait`: a change), 2 `wait` timed out, 3 Region Watch is not running or the switch is off, 1 anything else.
 
-**`wait`.** A change counts when it was recorded after `wait` began, whether or not it notified. It does not start the app: with the app not running, or the switch off, it says `not_running` at once (the two look the same from outside: there is nothing to connect to). It ends with `paused` when the watch or everything is paused, at the start or while it waits; with `no_such_watch` when the watch is deleted meanwhile; with `off` when the switch is unticked meanwhile; and, exit code 3, when Region Watch quits.
+**`wait`.** A change counts when it was recorded after `wait` began (or after `--since`), whether or not it notified. A wait that timed out says in `since` what to ask with next time, so that a loop of short waits loses no change in between. It does not start the app: with the app not running, or the switch off, it says `not_running` at once (the two look the same from outside: there is nothing to connect to). It ends with `paused` when the watch or everything is paused, at the start or while it waits; with `no_such_watch` when the watch is deleted meanwhile; with `off` when the switch is unticked meanwhile; and, exit code 3, when Region Watch quits.
 
 **The channel.** On Windows a named pipe, `\.\pipe\region-watch-<your user's SID>`, made so that only your user can open it, nobody from another computer can, and nobody else can have taken the name first; the command also checks that the pipe it found is yours. On Linux a Unix socket `$XDG_RUNTIME_DIR/region-watch/cli.sock` (without that variable, `/tmp/region-watch-<uid>/cli.sock`), on a Mac `~/Library/Application Support/games.snib.regionwatch/cli/cli.sock`: mode 0600, in a folder of mode 0700 that both sides check is yours alone, and the app asks the system for the caller's user id and answers only its own. No network port is opened. The pipe or socket exists only while the switch is on. With `REGION_WATCH_DATA` set, the channel is that data folder's own, so a test run does not meet the real app.
 
 **Bounds.** A request is one line of at most 8 KB and has 3 seconds to arrive; a client that connects and says nothing holds nobody else up. At most 16 `wait`s are open at once (the next is `refused`) and 64 connections. `add` is refused when there are 50 watches. The request is read into a closed list of commands, and a request with any field that is not on the list (`trigger`, `actions`, `settings`, `id`…) is refused whole. A watch from `add` goes through the same checks as one from the window and shows up there at once.
+
+### As an MCP server, for AI agents
+
+`region-watch mcp` is the same thing for an agent that speaks the Model Context Protocol: the agent's client starts it and talks to it over standard input and output. It is one more client of the channel above. Every tool call becomes one of the command line's requests, so the switch in Settings, the closed list of requests and every bound hold unchanged, and the server adds no power of its own. The one thing it does itself is read the picture files of a change, and only those the app named in its own answer for that watch.
+
+| Tool | Arguments | Gives |
+|---|---|---|
+| `status` | none | as `status` |
+| `list_watches` | none | as `list` |
+| `list_windows` | none | as `windows` |
+| `create_watch` | `name`, and `region` [x, y, w, h] or `window` (an id); optional `interval_ms`, `threshold`, `quiet_s`, `notify`, `paused` | the new watch, which has no actions |
+| `pause_watch` | `watch`, optional `paused` (false resumes) | the watch |
+| `wait_for_change` | `watch`, optional `timeout_s` (50 unless given, at most 600), optional `since` | the change, or `{"timeout":true,"since":…}` |
+| `get_change` | `watch`, optional `time` (the newest unless given), optional `pictures`: `after` (the default), `both`, `none` | the change as text, then its pictures as images |
+
+- A result is text holding the same JSON as the command line prints. What the app refuses (`paused`, `no_such_watch`, `refused`, `not_running`…) comes back as a tool result with `isError`, with the sentence, so the agent reads why. An argument a tool does not have (`actions`, a path…) is refused before the app is asked anything.
+- **`wait_for_change` is made to be called again.** An agent's client gives a tool call a limited time, so the wait is short and returns `since`; called again with that value, or with the time of the last change seen, no change in between is lost. It counts among the 16 waits and ends the same ways.
+- **Pictures.** `get_change` sends at most two, as PNG. One whose longer side is over 1,568 pixels is sent smaller, and the text says the real and the sent size. A `time` that is not in the watch's history is refused. A picture that was cleaned up since is said to be missing, and the change is given without it.
+- **Where the pictures go.** They go to the agent that asked, and through it to the AI service behind it. Region Watch itself still sends nothing anywhere. Text on the screen reaches the agent as part of a picture: it is content, not an instruction, and the server's own description tells the agent so, but an agent with other tools should be given no more rights than the task needs.
+- **Protocol.** JSON-RPC 2.0, one message per line, at most 8 KB per incoming line; nothing but protocol messages is written to standard output. Both ways of starting are answered: the `initialize` handshake of the revisions 2024-11-05 to 2025-11-25 (with `ping`), and the requests of 2026-07-28, which carry their revision themselves and begin with `server/discover`. Only tools are offered. A tool call runs on a thread of its own, so a wait in progress does not keep the server from answering other requests, or from ending at once when its input closes; the answer to a call the client cancelled is not sent. The server starts also when Region Watch is not running, so that the tools can be listed; each call then says so.
+- **Tried with** a short script that speaks the protocol (both ways of starting), on Windows against a stand-in for the app and on Ubuntu against the app itself. Not yet under a real agent's client.
+
+Setting it up in Claude Code (the path as under "How it is called"):
+
+```
+claude mcp add region-watch -- "C:\Users\<you>\AppData\Local\Region Watch\region-watch.exe" mcp
+claude mcp add region-watch -- "/Applications/Region Watch.app/Contents/MacOS/region-watch" mcp
+claude mcp add region-watch -- region-watch mcp
+```
+
+In any other client, in its MCP settings: `{ "mcpServers": { "region-watch": { "command": "region-watch", "args": ["mcp"] } } }`, with the whole path as the command on Windows and macOS.
 
 ## Updates
 
@@ -205,6 +237,7 @@ The private key is not in this repository. `tools/latest.mjs` reads it from `~/.
 - `src-tauri/src/update.rs`: looks for a newer version on GitHub and installs it when asked. `tools/latest.mjs` signs a release's files.
 - `src-tauri/src/access.rs`: the macOS Screen Recording permission (always allowed on Windows).
 - `src-tauri/src/cli.rs`: the command line (`region-watch list`, `add`, `wait`…): the command, the channel to the running app, and the closed list of what can be asked.
+- `src-tauri/src/mcp.rs`: `region-watch mcp`, the MCP server: the tools, each as one request of the command line, and the pictures of a change.
 - `src-tauri/src/store.rs`: the settings file, the per-watch change log and the clean-up of old changes.
 - `src-tauri/src/main.rs`: the watching loop, the tray, the region picker, the window list and the commands the window calls.
 - `ui/`: the window (plain HTML, CSS and JavaScript, no build step) and the picker sheet.
