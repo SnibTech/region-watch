@@ -35,7 +35,7 @@
 |---|---|---|
 | **Windows** | [`Region.Watch_…_x64-setup.exe`](https://github.com/SnibTech/region-watch/releases/latest) | Windows 10 or 11, 64-bit |
 | **macOS** | [`Region.Watch_…_aarch64.dmg`](https://github.com/SnibTech/region-watch/releases/latest) | Apple Silicon, macOS 12.3 or newer. Signed with a Developer ID and notarized by Apple. |
-| **Linux** (preview) | [`Region.Watch_…_amd64.deb`](https://github.com/SnibTech/region-watch/releases/latest) or [`…_amd64.AppImage`](https://github.com/SnibTech/region-watch/releases/latest) | 64-bit. Tested on Ubuntu 24.04 with GNOME only. |
+| **Linux** (preview) | [`Region.Watch_…_amd64.deb`](https://github.com/SnibTech/region-watch/releases/latest) or [`…_amd64.AppImage`](https://github.com/SnibTech/region-watch/releases/latest) | 64-bit. Tested on Ubuntu 24.04 (GNOME, KDE Plasma 5.27) and Fedora 45 (GNOME). |
 | **Linux** | not yet | Being built. [See below](#linux). |
 
 Free, no account. After the first install the app updates itself: it tells you when a newer version is out and installs it only when you press **Update now**.
@@ -150,11 +150,12 @@ The page shows your watches and recent changes with their before and after pictu
 
 <img src="docs/shots/linux-wayland.png" width="640" alt="Region Watch on Ubuntu 24.04: a watch on the clock, three recorded changes and a desktop notification.">
 
-Linux is a preview: a `.deb` and an AppImage, tested on Ubuntu 24.04 with GNOME and nowhere else yet.
+Linux is a preview: a `.deb` and an AppImage, tested in virtual machines on Ubuntu 24.04 with GNOME and with KDE Plasma 5.27, and on Fedora 45 with GNOME.
 
 - Watching a part of the screen works on Wayland, through the desktop's own screen sharing (you are asked once, and the desktop shows its sharing indicator while a watch runs), and on X11.
 - Watching a single window needs an X11 session; Wayland does not let an app follow another app's window.
 - On Wayland the app cannot know where its own window is, so its window lying over a watched area counts as a change.
+- Where the desktop shows no tray icons (GNOME on Fedora, unless you add an extension), closing the window minimises it instead of hiding it. To quit, untick "Keep watching when the window is closed" in Settings and close the window.
 - The AppImage updates itself; the `.deb` asks for your password to update.
 
 Other distributions and desktops come next. If something breaks on yours, [say so](https://github.com/SnibTech/region-watch/issues).
