@@ -90,6 +90,7 @@ input[type=range] { width: 100%; height: 28px; margin: 0; accent-color: var(--am
 
 .region { display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 10px; border-radius: 8px; background: var(--panel); }
 .region .link { white-space: nowrap; flex: none; }
+.region .mono { white-space: nowrap; }
 .region .thumb { width: 84px; height: 52px; }
 .region .thumb img { object-fit: contain; }
 .clip { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -181,3 +182,50 @@ input[type=number] { min-height: 40px; padding: 8px 12px; border-radius: 8px; bo
 .kv .hide { display: flex; align-items: center; gap: 4px; font-size: 12px; color: var(--soft); }
 .kv > .link { min-width: 28px; font-size: 18px; line-height: 1; }
 pre.shown { margin: 0; padding: 8px 10px; max-height: 220px; overflow: auto; border-radius: 8px; background: var(--well); border: 1px solid var(--line); font: 12px/1.4 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+
+/* the picker when an area is being changed: a box to move and to pull by its edges */
+#box.held { cursor: move; }
+#box i { position: absolute; display: none; }
+#box.held i { display: block; }
+#box i[data-h=n], #box i[data-h=s] { left: 8px; right: 8px; height: 10px; cursor: ns-resize; }
+#box i[data-h=w], #box i[data-h=e] { top: 8px; bottom: 8px; width: 10px; cursor: ew-resize; }
+#box i[data-h=n] { top: -6px; } #box i[data-h=s] { bottom: -6px; }
+#box i[data-h=w] { left: -6px; } #box i[data-h=e] { right: -6px; }
+#box i[data-h=nw], #box i[data-h=ne], #box i[data-h=sw], #box i[data-h=se] { width: 12px; height: 12px; background: var(--amber); border: 1px solid rgba(0, 0, 0, 0.7); border-radius: 2px; }
+#box i[data-h=nw] { left: -7px; top: -7px; cursor: nwse-resize; } #box i[data-h=se] { right: -7px; bottom: -7px; cursor: nwse-resize; }
+#box i[data-h=ne] { right: -7px; top: -7px; cursor: nesw-resize; } #box i[data-h=sw] { left: -7px; bottom: -7px; cursor: nesw-resize; }
+#use { position: fixed; height: 25px; padding: 0 10px; border: 0; border-radius: 6px; background: var(--amber); color: var(--amber-ink); font: 600 12px/25px inherit; cursor: pointer; white-space: nowrap; }
+
+/* the outline of a watched area on the real screen */
+html:has(body.outline) { background: transparent; }
+body.outline { background: transparent; margin: 0; overflow: hidden; }
+.outline #frame { position: fixed; inset: 0; border: 3px solid var(--amber); }
+.outline.above #frame { top: 26px; }
+.outline.below #frame { bottom: 26px; }
+.outline #name { position: fixed; left: 0; max-width: 100%; height: 26px; padding: 0 10px; box-sizing: border-box; background: var(--amber); color: var(--amber-ink); font-weight: 600; font-size: 12px; line-height: 26px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.outline.above #name, .outline.only #name { top: 0; }
+.outline.below #name { bottom: 0; }
+body.outline.bar, body.outline.only { background: var(--amber); }
+.outline.bar #frame, .outline.bar #name, .outline.only #frame { display: none; }
+.outline.only #name { width: 100%; }
+
+/* Edit watch: where the area is, in numbers and on the screen */
+.four { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.four input[type=number] { width: 100%; padding: 8px; }
+button.thumb { padding: 0; border: 0; cursor: pointer; }
+.region .link + .link { margin-left: 4px; }
+.crop .mark-box { pointer-events: auto; cursor: move; }
+.mark-box i { position: absolute; }
+.mark-box i[data-h=n], .mark-box i[data-h=s] { left: 6px; right: 6px; height: 8px; cursor: ns-resize; }
+.mark-box i[data-h=w], .mark-box i[data-h=e] { top: 6px; bottom: 6px; width: 8px; cursor: ew-resize; }
+.mark-box i[data-h=n] { top: -5px; } .mark-box i[data-h=s] { bottom: -5px; }
+.mark-box i[data-h=w] { left: -5px; } .mark-box i[data-h=e] { right: -5px; }
+.mark-box i[data-h=nw], .mark-box i[data-h=ne], .mark-box i[data-h=sw], .mark-box i[data-h=se] { width: 9px; height: 9px; background: var(--amber); border: 1px solid rgba(0, 0, 0, 0.7); border-radius: 2px; }
+.mark-box i[data-h=nw] { left: -5px; top: -5px; cursor: nwse-resize; } .mark-box i[data-h=se] { right: -5px; bottom: -5px; cursor: nwse-resize; }
+.mark-box i[data-h=ne] { right: -5px; top: -5px; cursor: nesw-resize; } .mark-box i[data-h=sw] { left: -5px; bottom: -5px; cursor: nesw-resize; }
+#where { position: fixed; inset: 0; z-index: 20; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 16px; background: rgba(0, 0, 0, 0.8); cursor: pointer; text-align: center; }
+#where[hidden] { display: none; }
+#where .crop { cursor: pointer; }
+#where .crop img { max-height: 70vh; }
+#where .mark-box { pointer-events: none; }
+#where .mark-box i { display: none; }

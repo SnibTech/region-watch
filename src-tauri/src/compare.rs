@@ -133,6 +133,25 @@ pub fn match_window(open: &[(u32, String, String)], app: &str, title: &str) -> O
     }
 }
 
+/// The window a watch for `app` and `title` means, as it is now: where it is on the desktop
+/// (in the units of `Rect`) and its picture. `Waiting` when it is not open or minimized.
+pub fn window_now(app: &str, title: &str) -> Result<(Rect, RgbaImage), Miss> {
+    #[cfg(target_os = "linux")]
+    if crate::wayland::active() {
+        return Err(Miss::Failed(crate::wayland::WINDOWS.into()));
+    }
+    let all = xcap::Window::all().map_err(|e| Miss::Failed(e.to_string()))?;
+    let own = std::process::id();
+    let open: Vec<_> = all.iter().filter(|w| w.pid().ok() != Some(own)).filter_map(|w| Some((w.id().ok()?, w.app_name().ok()?, w.title().unwrap_or_default()))).collect();
+    let win = match_window(&open, app, title).and_then(|id| all.iter().find(|w| w.id().ok() == Some(id))).ok_or_else(|| Miss::Waiting(format!("The {app} window is not open right now.")))?;
+    if win.is_minimized().unwrap_or(false) {
+        return Err(Miss::Waiting("The window is minimized right now.".into()));
+    }
+    let place = (|| Some(Rect { x: win.x().ok()?, y: win.y().ok()?, w: win.width().ok()?, h: win.height().ok()? }))().ok_or_else(|| Miss::Failed("The window did not say where it is.".into()))?;
+    let img = win.capture_image().map_err(|e| Miss::Failed(e.to_string()))?;
+    Ok((place, img))
+}
+
 /// Captures the window a watch follows, wherever it is now and whatever covers it.
 /// `last` is the id it had the last time: while that window lives it is the one, even
 /// if its title has changed since.

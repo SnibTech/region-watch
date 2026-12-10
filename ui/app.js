@@ -180,6 +180,13 @@ $('#watches').addEventListener('click', (e) => {
     draft.trigger = { ...noTrigger(), ...draft.trigger };
     draft.trigger.actions = draft.trigger.actions.map(whole);
     started = {};
+    if (draft.window) {
+      const mine = draft;
+      invoke('window_look', { app: mine.window.app, title: mine.window.title })
+        .then((p) => { mine.full = { url: p.preview, w: p.w, h: p.h }; })
+        .catch((why) => { mine.fullWhy = String(why) + ' Its picture, to move the box on, shows here when it is open.'; })
+        .finally(() => { if (draft === mine && view === 'edit') { readForm(); renderEdit(); } });
+    }
     show('edit');
   }
   if (b.dataset.do === 'history') openHistory(id, b.dataset.time ? Number(b.dataset.time) : null);
@@ -231,7 +238,7 @@ $('#pick').addEventListener('click', async (e) => {
   const b = e.target.closest('[data-do]');
   if (!b) return;
   if (b.dataset.do === 'cancel') show(draft && draft.w ? 'edit' : 'watches');
-  if (b.dataset.do === 'region') call('start_picker').catch(() => {});
+  if (b.dataset.do === 'region') call('start_picker', { current: null }).catch(() => {});
   if (b.dataset.do === 'windows') {
     wins = 'loading';
     renderPick();
@@ -246,12 +253,14 @@ function renderEdit() {
   const d = draft;
   const el = $('#edit');
   el.innerHTML = `<div class="head"><button type="button" class="link" data-do="cancel" aria-label="Back to watches">←</button><h1>${d.id ? 'Edit watch' : 'New watch'}</h1></div>
-    ${d.window ? `<div class="region"><div class="thumb"${d.full ? ' hidden' : ''}><img alt="The watched window" id="preview"></div>
-      <span class="small muted clip">${esc(d.window.app)} · ${esc(d.window.title)}</span><button type="button" class="link push" data-do="pick">Pick again</button></div>
-      ${d.full ? `<div class="crop" id="crop"><img alt="The window" id="full" draggable="false"><span class="mark-box" id="crop-box" hidden></span></div>
-      <p class="small muted hint">${d.window.area ? 'Watching the box. <button type="button" class="link" data-do="whole">Watch the whole window</button>' : 'Watching the whole window. Drag on the picture to watch only a part of it.'}</p>` : ''}`
-    : `<div class="region"><div class="thumb"><img alt="The watched part of the screen" id="preview"></div>
-      <span class="mono small muted">${d.w} × ${d.h} ${state.platform === 'macos' ? 'pt' : 'px'}</span><button type="button" class="link push" data-do="pick">Pick again</button></div>`}
+    ${d.window ? `<div class="region"><button type="button" class="thumb" data-do="where" title="Show on screen"${d.full ? ' hidden' : ''}><img alt="The watched window" id="preview"></button>
+      <span class="small muted clip">${esc(d.window.app)} · ${esc(d.window.title)}</span><button type="button" class="link push" data-do="where">Show on screen</button><button type="button" class="link" data-do="pick">Pick again</button></div>
+      ${d.full ? `<div class="crop" id="crop"><img alt="The window" id="full" draggable="false"><span class="mark-box" id="crop-box" hidden>${['n', 's', 'w', 'e', 'nw', 'ne', 'sw', 'se'].map((h) => `<i data-h="${h}"></i>`).join('')}</span></div>
+      <p class="small muted hint">${d.window.area ? 'Watching the box: drag it to move it, its edges to resize it, or drag elsewhere for a new one. <button type="button" class="link" data-do="whole">Watch the whole window</button>' : 'Watching the whole window. Drag on the picture to watch only a part of it.'}</p>` : (d.fullWhy ? `<p class="small muted hint">${esc(d.fullWhy)}</p>` : '')}`
+    : `<div class="region"><button type="button" class="thumb" data-do="where" title="Show on screen"><img alt="The watched part of the screen" id="preview"></button>
+      <span class="small muted">In ${state.platform === 'macos' ? 'points' : 'pixels'}</span><button type="button" class="link push" data-do="where">Show on screen</button><button type="button" class="link" data-do="change">Change the area</button></div>
+      <div class="four">${[['x', 'Left'], ['y', 'Top'], ['w', 'Width'], ['h', 'Height']].map(([k, label]) => `<div class="field"><label for="f-${k}">${label}</label><input id="f-${k}" type="number" step="1"${k === 'w' || k === 'h' ? ' min="8"' : ''} value="${d[k]}"></div>`).join('')}</div>
+      ${d.moved ? '<p class="small muted hint">The picture is from before these numbers changed. "Show on screen" shows where the area is now.</p>' : ''}`}
     <div class="field"><label for="f-name">Name</label><input id="f-name" type="text" maxlength="60" value="${esc(d.name)}"></div>
     <div class="two">
       <div class="field"><label for="f-int">Check every</label><select id="f-int">${options(INTERVALS, d.intervalMs)}</select></div>
@@ -261,7 +270,7 @@ function renderEdit() {
       <input id="f-thr" type="range" min="1" max="200" value="${Math.round(d.threshold * 10)}"></div>
     <div class="checks">
       <label class="check"><input id="f-faint" type="checkbox"${d.ignoreFaint ? ' checked' : ''}> Ignore faint differences (blinking cursor, noise)</label>
-      <label class="check"><input id="f-notify" type="checkbox"${d.notify ? ' checked' : ''}> Show a desktop notification</label>
+      <label class="check"><input id="f-notify" type="checkbox"${d.notify ? ' checked' : ''}> Show a notification</label>
     </div>
     <div class="region"><span class="small clip"><b>When it changes</b> · ${esc(triggerSummary(d))}</span><button type="button" class="link push" data-do="trigger">Set up</button></div>
     <div class="bottom">
@@ -287,32 +296,61 @@ function drawCrop(area) {
 }
 
 function cropArea(e) {
-  const { r, x, y } = cropFrom;
+  const { r, x, y, kind, from } = cropFrom;
   const cx = Math.min(Math.max(e.clientX, r.left), r.right);
   const cy = Math.min(Math.max(e.clientY, r.top), r.bottom);
-  return [(Math.min(x, cx) - r.left) / r.width, (Math.min(y, cy) - r.top) / r.height, Math.abs(cx - x) / r.width, Math.abs(cy - y) / r.height];
+  if (kind === 'new') return [(Math.min(x, cx) - r.left) / r.width, (Math.min(y, cy) - r.top) / r.height, Math.abs(cx - x) / r.width, Math.abs(cy - y) / r.height];
+  const dx = (e.clientX - x) / r.width;
+  const dy = (e.clientY - y) / r.height;
+  const within = (v, low, high) => Math.min(Math.max(v, low), high);
+  if (kind === 'move') return [within(from[0] + dx, 0, 1 - from[2]), within(from[1] + dy, 0, 1 - from[3]), from[2], from[3]];
+  let [left, top] = from;
+  let right = from[0] + from[2];
+  let bottom = from[1] + from[3];
+  const lx = 8 / r.width;
+  const ly = 8 / r.height;
+  if (kind.includes('w')) left = within(from[0] + dx, 0, right - lx);
+  if (kind.includes('e')) right = within(right + dx, left + lx, 1);
+  if (kind.includes('n')) top = within(from[1] + dy, 0, bottom - ly);
+  if (kind.includes('s')) bottom = within(bottom + dy, top + ly, 1);
+  return [left, top, right - left, bottom - top];
 }
 
 $('#edit').addEventListener('mousedown', (e) => {
   const stage = e.target.closest('#crop');
   if (!stage || e.button !== 0) return;
   e.preventDefault();
-  cropFrom = { r: stage.getBoundingClientRect(), x: e.clientX, y: e.clientY };
+  const area = draft.window && draft.window.area;
+  const kind = area && e.target.dataset.h ? e.target.dataset.h : area && e.target.id === 'crop-box' ? 'move' : 'new';
+  cropFrom = { r: stage.getBoundingClientRect(), x: e.clientX, y: e.clientY, kind, from: area };
 });
 window.addEventListener('mousemove', (e) => { if (cropFrom) drawCrop(cropArea(e)); });
 window.addEventListener('mouseup', (e) => {
   if (!cropFrom) return;
   const area = cropArea(e);
-  const { r } = cropFrom;
+  const { r, kind } = cropFrom;
   cropFrom = null;
   if (view !== 'edit' || !draft || !draft.window || !draft.full) return;
-  if (area[2] * r.width < 8 || area[3] * r.height < 8) { drawCrop(draft.window.area); return; } // a click, not a drag
+  if (kind === 'new' && (area[2] * r.width < 8 || area[3] * r.height < 8)) { drawCrop(draft.window.area); return; } // a click, not a drag
   readForm();
   draft.window.area = area;
   draft.w = Math.max(8, Math.round(draft.full.w * area[2]));
   draft.h = Math.max(8, Math.round(draft.full.h * area[3]));
   renderEdit();
 });
+
+// Where the watch looks, shown on the real screen for a few seconds. Where the app cannot
+// draw on the screen (Wayland), a fresh picture of the screen with the area marked on it.
+async function showWhere() {
+  const { preview, full, fullWhy, moved, ...watch } = draft;
+  const inside = await call('show_region', { watch }).catch(() => undefined);
+  if (!inside) return;
+  const [x, y, w, h] = inside.box.map((v) => 100 * v + '%');
+  const el = $('#where');
+  el.innerHTML = `<div class="crop"><img alt="The screen, with the watched area marked" src="${inside.picture}"><span class="mark-box" style="left:${x};top:${y};width:${w};height:${h}"></span></div><p class="small muted">This desktop does not let an app draw on the screen, so here is the screen as it is now. Click to close.</p>`;
+  el.hidden = false;
+}
+$('#where').addEventListener('click', () => { $('#where').hidden = true; });
 
 function readForm() {
   if (view !== 'edit' || !$('#f-name')) return;
@@ -322,10 +360,19 @@ function readForm() {
   draft.threshold = Number($('#f-thr').value) / 10;
   draft.ignoreFaint = $('#f-faint').checked;
   draft.notify = $('#f-notify').checked;
+  if (!draft.window && $('#f-x')) {
+    const was = [draft.x, draft.y, draft.w, draft.h].join();
+    const n = (id, least) => { const v = Math.round(Number($(id).value)); return Number.isFinite(v) ? Math.max(v, least) : least; };
+    Object.assign(draft, { x: n('#f-x', -100000), y: n('#f-y', -100000), w: n('#f-w', 8), h: n('#f-h', 8) });
+    if (was !== [draft.x, draft.y, draft.w, draft.h].join()) draft.moved = true;
+  }
 }
 
 $('#edit').addEventListener('input', (e) => {
   if (e.target.id === 'f-thr') $('#thr').textContent = Number(e.target.value) / 10 + '%';
+});
+$('#edit').addEventListener('change', (e) => {
+  if (['f-x', 'f-y', 'f-w', 'f-h'].includes(e.target.id)) { readForm(); renderEdit(); }
 });
 
 let deleteArmed = 0;
@@ -334,6 +381,8 @@ $('#edit').addEventListener('click', async (e) => {
   if (!b) return;
   readForm();
   if (b.dataset.do === 'pick') { wins = null; show('pick'); }
+  if (b.dataset.do === 'change') call('start_picker', { current: [draft.x, draft.y, draft.w, draft.h] }).catch(() => {});
+  if (b.dataset.do === 'where') showWhere();
   if (b.dataset.do === 'whole') {
     draft.window.area = null;
     draft.w = draft.full.w;
@@ -343,7 +392,7 @@ $('#edit').addEventListener('click', async (e) => {
   if (b.dataset.do === 'trigger') { tested = {}; show('trigger'); } // results belong to one visit of the screen
   if (b.dataset.do === 'cancel') show('watches');
   if (b.dataset.do === 'save') {
-    const { preview, full, ...watch } = draft;
+    const { preview, full, fullWhy, moved, ...watch } = draft;
     await call('save_watch', { watch });
     await refresh();
     show('watches');
@@ -620,7 +669,7 @@ $('#trigger').addEventListener('click', async (e) => {
     b.disabled = true;
     line.className = 'result';
     line.textContent = 'Running…';
-    const { preview, full, ...watch } = draft;
+    const { preview, full, fullWhy, moved, ...watch } = draft;
     tested[i] = await invoke('test_action', { watch, index: i }).catch((err) => ({ ok: false, result: String(err) }));
     if (view === 'trigger' && b.isConnected) { readTrigger(); renderTrigger(); }
   }
@@ -628,11 +677,11 @@ $('#trigger').addEventListener('click', async (e) => {
 
 listen('picked', ({ payload }) => {
   if (!draft) return;
-  if (!payload) { // cancelled: back to the choice
-    show('pick');
+  if (!payload) { // cancelled: back to where the picker was opened from
+    show(view === 'edit' ? 'edit' : 'pick');
     return;
   }
-  Object.assign(draft, { x: payload.x, y: payload.y, w: payload.w, h: payload.h, preview: payload.preview, window: null, full: null });
+  Object.assign(draft, { x: payload.x, y: payload.y, w: payload.w, h: payload.h, preview: payload.preview, window: null, full: null, moved: false });
   show('edit');
 });
 

@@ -17,7 +17,7 @@ mod web;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -57,6 +57,10 @@ struct Shared {
     status: Mutex<HashMap<String, Status>>,
     /// Watches whose baseline must be taken again (edited, or their region moved).
     resets: Mutex<HashSet<String>>,
+    /// Until when something of this app lies over the screen (a picker sheet, the outline
+    /// of a region): no look at a part of the screen is taken meanwhile, so none of it is
+    /// ever in a picture or counted as a change.
+    covered: Mutex<Option<Instant>>,
     paused_all: AtomicBool,
     /// Notifications in browsers on other devices.
     push: push::Push,
@@ -220,7 +224,11 @@ fn engine(app: AppHandle, shared: App) {
             }
             continue;
         }
+        let covered = shared.covered.held().is_some_and(|until| Instant::now() < until);
         for w in cfg.watches.iter().filter(|w| w.enabled) {
+            if covered && w.window.is_none() {
+                continue;
+            }
             let st = local.entry(w.id.clone()).or_default();
             let alert = alerts.entry(w.id.clone()).or_default();
             // One watch going wrong (a window or a monitor that vanished mid-look) must not
@@ -781,11 +789,269 @@ fn window_preview(id: u32) -> Result<serde_json::Value, String> {
 // ---------- picking a region ----------
 
 fn close_pickers(app: &AppHandle) {
+    let mut any = false;
     for (label, w) in app.webview_windows() {
         if label.starts_with("picker-") {
             let _ = w.destroy();
+            any = true;
         }
     }
+    if any {
+        cover(app, Duration::from_millis(600)); // until the sheets are off the screen
+    }
+}
+
+/// Something of this app lies over the screen from now for this long.
+fn cover(app: &AppHandle, how_long: Duration) {
+    *app.state::<App>().covered.held() = Some(Instant::now() + how_long);
+}
+
+/// The region the picker opens with, when an area is being changed.
+static CURRENT: Mutex<Option<Rect>> = Mutex::new(None);
+
+/// Where a picker sheet starts, in the units of a region, and how many of its pixels make
+/// one of those units.
+fn sheet_frame(window: &WebviewWindow) -> Result<(f64, f64, f64), String> {
+    let origin = window.outer_position().map_err(|e| e.to_string())?;
+    #[cfg(target_os = "macos")]
+    {
+        // a region is kept in points (see `Rect`), and so is the sheet's place
+        let scale = window.scale_factor().map_err(|e| e.to_string())?;
+        let origin = origin.to_logical::<f64>(scale);
+        return Ok((origin.x, origin.y, scale));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        // Wayland: a region is kept in the desktop's units, and the sheet fills the screen
+        // it is on, so its place is that screen's.
+        if wayland::active() {
+            let scale = window.scale_factor().map_err(|e| e.to_string())?;
+            let screen = PICKED_ON.held().unwrap_or(Rect { x: 0, y: 0, w: 0, h: 0 });
+            return Ok((screen.x as f64, screen.y as f64, scale));
+        }
+        let i = window.label().strip_prefix("picker-").and_then(|i| i.parse::<usize>().ok());
+        if let Some(sheet) = i.and_then(|i| SHEETS.held().get(i).copied()) {
+            return Ok((sheet.x as f64, sheet.y as f64, 1.0));
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    Ok((origin.x as f64, origin.y as f64, 1.0))
+}
+
+/// The region being changed, in the pixels of this sheet: the picker draws it to be moved
+/// and resized. None on a sheet the region is not on, and when a new area is picked.
+#[tauri::command]
+fn picker_current(window: WebviewWindow) -> Option<serde_json::Value> {
+    let r = (*CURRENT.held())?;
+    let (ox, oy, scale) = sheet_frame(&window).ok()?;
+    let size = window.inner_size().ok()?;
+    let (x, y, w, h) = ((r.x as f64 - ox) * scale, (r.y as f64 - oy) * scale, r.w as f64 * scale, r.h as f64 * scale);
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    (cx >= 0.0 && cy >= 0.0 && cx < size.width as f64 && cy < size.height as f64).then(|| json!({ "x": x.round(), "y": y.round(), "w": w.round(), "h": h.round() }))
+}
+
+/// Is an area being changed (not a new one picked)? Then the sheets take nothing before Enter.
+#[tauri::command]
+fn picker_changing() -> bool {
+    CURRENT.held().is_some()
+}
+
+// ---------- showing where a region is ----------
+
+/// Every screen, in the units of a region, with its scale.
+fn screens(app: &AppHandle) -> Vec<(Rect, f64)> {
+    app.available_monitors()
+        .unwrap_or_default()
+        .iter()
+        .map(|m| {
+            let scale = m.scale_factor();
+            if cfg!(target_os = "macos") {
+                let (p, s) = (m.position().to_logical::<f64>(scale), m.size().to_logical::<f64>(scale));
+                (Rect { x: p.x.round() as i32, y: p.y.round() as i32, w: s.width.round() as u32, h: s.height.round() as u32 }, scale)
+            } else {
+                (Rect { x: m.position().x, y: m.position().y, w: m.size().width, h: m.size().height }, scale)
+            }
+        })
+        .collect()
+}
+
+fn inside(r: &Rect, x: i32, y: i32) -> bool {
+    x >= r.x && y >= r.y && x < r.x + r.w as i32 && y < r.y + r.h as i32
+}
+
+static OUTLINES: AtomicU64 = AtomicU64::new(0);
+const OUTLINE_SHOWN: Duration = Duration::from_secs(3);
+
+fn close_outlines(app: &AppHandle, only: Option<&str>) {
+    for (label, w) in app.webview_windows() {
+        if label.starts_with(only.unwrap_or("outline-")) {
+            let _ = w.destroy();
+        }
+    }
+}
+
+/// The outline on an X11 screen: four thin bars and the name, as plain pop-up windows. A
+/// see-through window is not drawn on every Linux desktop, and a window with a web page in
+/// it cannot be made thin; a pop-up is also never moved or focused by the desktop.
+#[cfg(target_os = "linux")]
+fn outline_bars(app: &AppHandle, bars: [Rect; 4], name_at: Rect, name: String, scale: f64) -> Result<(), String> {
+    use gtk::prelude::*;
+    app.run_on_main_thread(move || {
+        let css = gtk::CssProvider::new();
+        let _ = css.load_from_data(b"window { background-color: #F2A93B; } label { color: #1A1406; font-weight: 600; font-size: 12px; margin: 0 10px; }");
+        let at = |v: i32| (v as f64 / scale).round() as i32;
+        let mut made = Vec::new();
+        for (i, r) in bars.iter().chain(std::iter::once(&name_at)).enumerate() {
+            let w = gtk::Window::new(gtk::WindowType::Popup);
+            w.style_context().add_provider(&css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+            w.set_accept_focus(false);
+            w.set_keep_above(true);
+            if i == bars.len() {
+                let short: String = name.chars().take(48).collect();
+                let label = gtk::Label::new(Some(&short));
+                label.style_context().add_provider(&css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+                w.add(&label);
+                w.set_default_size(1, at(r.h as i32).max(1));
+            } else {
+                w.set_default_size(at(r.w as i32).max(1), at(r.h as i32).max(1));
+            }
+            w.move_(at(r.x), at(r.y));
+            w.show_all();
+            made.push(w);
+        }
+        gtk::glib::timeout_add_local_once(OUTLINE_SHOWN, move || made.iter().for_each(|w| w.close()));
+    })
+    .map_err(|e| e.to_string())
+}
+
+#[cfg(not(target_os = "linux"))]
+/// One window of an outline: never takes the focus, lets every click through, on top.
+fn outline_window(app: &AppHandle, label: String, place: Rect, unit: f64, what: serde_json::Value, see_through: bool) -> Result<(), String> {
+    // the builder takes its numbers in the screen's own units; `place` is in a region's
+    let w = WebviewWindowBuilder::new(app, label, WebviewUrl::App("outline.html".into()))
+        .position(place.x as f64 / unit, place.y as f64 / unit)
+        .inner_size(place.w as f64 / unit, place.h as f64 / unit)
+        .min_inner_size(1.0, 1.0)
+        .title("Region Watch")
+        .initialization_script(format!("window.OUTLINE = {what};"))
+        .decorations(false)
+        .transparent(see_through)
+        .shadow(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .focused(false)
+        .focusable(false)
+        .visible(false)
+        .build()
+        .map_err(|e| e.to_string())?;
+    #[cfg(target_os = "macos")]
+    {
+        let _ = w.set_position(tauri::LogicalPosition::new(place.x as f64, place.y as f64));
+        let _ = w.set_size(tauri::LogicalSize::new(place.w as f64, place.h as f64));
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = w.set_position(PhysicalPosition::new(place.x, place.y));
+        let _ = w.set_size(PhysicalSize::new(place.w, place.h));
+    }
+    let _ = w.set_ignore_cursor_events(true);
+    // Windows: an ordinary "show" brings a window to the front; this one must leave the
+    // window the user is in exactly as it is.
+    #[cfg(windows)]
+    match w.hwnd() {
+        Ok(handle) => unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(handle.0 as _, windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNOACTIVATE);
+        },
+        Err(_) => {
+            let _ = w.show();
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = w.show();
+    Ok(())
+}
+
+/// "Show on screen": outlines where the watch looks, on the real screen, for a few seconds,
+/// with its name. Takes no focus and needs no click. For a window watch the outline lies
+/// over the window where it is now. On Wayland, where a program cannot place its windows,
+/// the answer is a fresh picture of the screen and where the region is on it, and the
+/// app's own window shows that instead.
+#[tauri::command]
+async fn show_region(app: AppHandle, watch: Watch) -> Result<Option<serde_json::Value>, String> {
+    let rect = match &watch.window {
+        Some(t) => {
+            let (place, _) = compare::window_now(&t.app, &t.title).map_err(|miss| match miss {
+                compare::Miss::Waiting(why) | compare::Miss::Failed(why) => why,
+            })?;
+            match t.area {
+                Some(a) => Rect { x: place.x + (a[0] * place.w as f32).round() as i32, y: place.y + (a[1] * place.h as f32).round() as i32, w: ((a[2] * place.w as f32).round() as u32).max(1), h: ((a[3] * place.h as f32).round() as u32).max(1) },
+                None => place,
+            }
+        }
+        None => Rect { x: watch.x, y: watch.y, w: watch.w, h: watch.h },
+    };
+    if rect.w == 0 || rect.h == 0 {
+        return Err("Pick a part of the screen first.".into());
+    }
+    #[cfg(target_os = "linux")]
+    if wayland::active() {
+        let Some(screen) = wayland::screens().into_iter().find(|s| inside(s, rect.x + rect.w as i32 / 2, rect.y + rect.h as i32 / 2)) else {
+            return Err("The screen is not shared right now, so there is no picture to show the area on. Start the watch, then try again.".into());
+        };
+        let img = compare::capture(screen)?;
+        let (w, h) = (screen.w as f64, screen.h as f64);
+        return Ok(Some(json!({ "picture": data_url(&shrink(&img, 1000)), "box": [(rect.x - screen.x) as f64 / w, (rect.y - screen.y) as f64 / h, rect.w as f64 / w, rect.h as f64 / h] })));
+    }
+    let screens = screens(&app);
+    let Some((_, scale)) = screens.iter().find(|(s, _)| inside(s, rect.x + rect.w as i32 / 2, rect.y + rect.h as i32 / 2)).or(screens.first()).copied() else {
+        return Err("No screen was found.".into());
+    };
+    // sizes on the page are the same on every screen: a border of 3 and a line of 26 for the name
+    let unit = if cfg!(target_os = "macos") { 1.0 } else { scale };
+    let (edge, line) = ((3.0 * unit).round() as i32, (26.0 * unit).round() as i32);
+    let on_a_screen = |x: i32, y: i32| screens.iter().any(|(s, _)| inside(s, x, y));
+    let above = on_a_screen(rect.x, rect.y - edge - line) || !on_a_screen(rect.x, rect.y + rect.h as i32 + edge + line - 1);
+    close_outlines(&app, None);
+    let run = format!("outline-{}-", OUTLINES.fetch_add(1, Ordering::Relaxed));
+    let name: String = watch.name.trim().chars().take(60).collect();
+    let outer = Rect { x: rect.x - edge, y: rect.y - edge, w: rect.w + 2 * edge as u32, h: rect.h + 2 * edge as u32 };
+    cover(&app, OUTLINE_SHOWN + Duration::from_millis(600));
+    #[cfg(target_os = "linux")]
+    let built = {
+        let name_at = Rect { x: outer.x, y: if above { outer.y - line } else { outer.y + outer.h as i32 }, w: 0, h: line as u32 };
+        let bars = [
+            Rect { h: edge as u32, ..outer },
+            Rect { y: outer.y + outer.h as i32 - edge, h: edge as u32, ..outer },
+            Rect { w: edge as u32, ..outer },
+            Rect { x: outer.x + outer.w as i32 - edge, w: edge as u32, ..outer },
+        ];
+        outline_bars(&app, bars, name_at, name, scale)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let built = {
+        let whole = Rect { y: if above { outer.y - line } else { outer.y }, h: outer.h + line as u32, ..outer };
+        outline_window(&app, format!("{run}0"), whole, unit, json!({ "name": name, "above": above }), true)
+    };
+    if let Err(e) = built {
+        close_outlines(&app, Some(&run));
+        return Err(e);
+    }
+    let later = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio_sleep(OUTLINE_SHOWN).await;
+        close_outlines(&later, Some(&run));
+    });
+    Ok(None)
+}
+
+/// The window a watch follows as it is now, for the box on its picture in Edit watch.
+#[tauri::command(async)]
+fn window_look(app: String, title: String) -> Result<serde_json::Value, String> {
+    let (_, img) = compare::window_now(&app, &title).map_err(|miss| match miss {
+        compare::Miss::Waiting(why) | compare::Miss::Failed(why) => why,
+    })?;
+    Ok(json!({ "w": img.width(), "h": img.height(), "preview": data_url(&shrink(&img, 800)) }))
 }
 
 fn show_main(app: &AppHandle) {
@@ -868,13 +1134,17 @@ fn picker_backdrop(window: WebviewWindow) -> Option<String> {
 
 /// Hides the main window and puts one dim sheet over every monitor to drag a rectangle on.
 #[tauri::command]
-async fn start_picker(app: AppHandle) -> Result<(), String> {
+async fn start_picker(app: AppHandle, current: Option<[i64; 4]>) -> Result<(), String> {
     if !access::allowed() {
         access::ask(); // the first time, this is where macOS puts its question
         let _ = app.emit("state", ());
         return Err(access::DENIED.into());
     }
     close_pickers(&app);
+    close_outlines(&app, None);
+    *CURRENT.held() = current.filter(|c| c[2] >= 8 && c[3] >= 8).map(|c| Rect { x: c[0] as i32, y: c[1] as i32, w: c[2] as u32, h: c[3] as u32 });
+    // no look at the screen while the sheets lie on it, however long that is
+    cover(&app, Duration::from_secs(3600));
     // Wayland does not let a program place its windows: one sheet, which the desktop makes
     // full screen, showing the shared screen (the first one when several are shared).
     #[cfg(target_os = "linux")]
@@ -952,30 +1222,8 @@ async fn start_picker(app: AppHandle) -> Result<(), String> {
 /// `x, y, w, h` are physical pixels inside the sheet the user dragged on.
 #[tauri::command]
 async fn picker_done(app: AppHandle, window: WebviewWindow, x: i32, y: i32, w: u32, h: u32) -> Result<(), String> {
-    let origin = window.outer_position().map_err(|e| e.to_string())?;
-    #[cfg(not(target_os = "macos"))]
-    let rect = Rect { x: origin.x + x, y: origin.y + y, w, h };
-    // Wayland: a region is kept in the desktop's units, and the sheet fills the screen it is
-    // on, so its place is that screen's.
-    #[cfg(target_os = "linux")]
-    let rect = if wayland::active() {
-        let scale = window.scale_factor().map_err(|e| e.to_string())?;
-        let screen = PICKED_ON.held().unwrap_or(Rect { x: 0, y: 0, w: 0, h: 0 });
-        Rect { x: (screen.x as f64 + x as f64 / scale).round() as i32, y: (screen.y as f64 + y as f64 / scale).round() as i32, w: (w as f64 / scale).round() as u32, h: (h as f64 / scale).round() as u32 }
-    } else {
-        let i = window.label().strip_prefix("picker-").and_then(|i| i.parse::<usize>().ok());
-        match i.and_then(|i| SHEETS.held().get(i).copied()) {
-            Some(sheet) => Rect { x: sheet.x + x, y: sheet.y + y, w, h },
-            None => rect,
-        }
-    };
-    // macOS: a region is kept in points (see `Rect`), so take the sheet's scale back out.
-    #[cfg(target_os = "macos")]
-    let rect = {
-        let scale = window.scale_factor().map_err(|e| e.to_string())?;
-        let origin = origin.to_logical::<f64>(scale);
-        Rect { x: (origin.x + x as f64 / scale).round() as i32, y: (origin.y + y as f64 / scale).round() as i32, w: (w as f64 / scale).round() as u32, h: (h as f64 / scale).round() as u32 }
-    };
+    let (ox, oy, scale) = sheet_frame(&window)?;
+    let rect = Rect { x: (ox + x as f64 / scale).round() as i32, y: (oy + y as f64 / scale).round() as i32, w: (w as f64 / scale).round() as u32, h: (h as f64 / scale).round() as u32 };
     close_pickers(&app);
     // Give the sheets a moment to leave the screen, so the preview shows what was under them.
     tokio_sleep(Duration::from_millis(250)).await;
@@ -1035,6 +1283,10 @@ fn main() {
             history,
             trigger_log,
             test_action,
+            picker_current,
+            picker_changing,
+            show_region,
+            window_look,
             action_help,
             choose_path,
             picture,
@@ -1080,6 +1332,7 @@ fn main() {
                 config: Mutex::new(config),
                 status: Mutex::new(HashMap::new()),
                 resets: Mutex::new(HashSet::new()),
+                covered: Mutex::new(None),
                 paused_all: AtomicBool::new(false),
             });
             app.manage(shared.clone());

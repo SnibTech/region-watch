@@ -402,6 +402,7 @@ mod tests {
             config: std::sync::Mutex::new(config),
             status: Default::default(),
             resets: Default::default(),
+            covered: Default::default(),
             paused_all: AtomicBool::new(false),
             push: push::Push::new(dir.clone()),
             web: Default::default(),

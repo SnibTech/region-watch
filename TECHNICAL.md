@@ -11,6 +11,19 @@ A window watch finds its window again by the app's name and the window's title. 
 
 Some windows cannot be captured on Windows and come out black: video with copy protection and a few games.
 
+### Seeing and changing where a watch looks
+
+In **Edit watch**:
+
+- **Show on screen** (or a click on the small picture) outlines the area on the real screen for three seconds, with the watch's name. The outline takes no focus, lets clicks through and goes away by itself. For a window watch it lies over the window where it is now; when the window is closed or minimized the app says so instead.
+- **Change the area** opens the picker with the current box drawn. Drag the box to move it, pull an edge or a corner to resize it, nudge it with the arrow keys (Shift for ten at a time), or drag elsewhere for a new box. Enter or "Use this area" takes it; Esc cancels and nothing changes.
+- **Left, Top, Width, Height** can also be typed. They are in the units of the system: pixels on Windows and Linux, points on a Mac.
+- A window watch shows the window as it is now, with its box: the box can be moved and pulled by its edges and corners there too.
+
+After any of these the watch starts from a fresh picture when it is saved: the move itself is never recorded as a change, and the history stays.
+
+While a picker sheet or an outline is on the screen, no look at a part of the screen is taken, so neither can ever end up in a picture or count as a change. (Window watches go on: they picture their window, not the screen.)
+
 ## Triggers: when a change counts, and what it does
 
 Each watch has a **When it changes** screen (Edit watch → Set up).
@@ -264,6 +277,10 @@ Regions and windows both work, pictured directly, as on Windows. A window is see
 ### The picker
 
 A see-through window is not drawn on every Linux desktop (it came up black), so on Linux the sheet to drag on shows a picture of the screen as it was when the picker opened. On X11 there is one full-screen sheet per monitor. On Wayland a program cannot place its windows, so there is one full-screen sheet, for the shared screen.
+
+### Show on screen
+
+On X11 the outline is four thin pop-up windows and one with the name, made with GTK itself: a window with a web page in it cannot be made thinner than 200 pixels there, and a see-through one is not drawn everywhere. On Wayland a program cannot place its windows, so the app's own window shows a fresh picture of the screen with the area marked on it instead (this needs the screen to be shared at that moment, so a running watch).
 
 ### Notifications, tray, start at sign-in
 

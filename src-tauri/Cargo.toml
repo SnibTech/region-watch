@@ -40,9 +40,11 @@ pipewire = "0.10"
 pollster = "1"
 zbus = { version = "5", default-features = false, features = ["async-io"] }
 futures-util = { version = "0.3", default-features = false }
+# The outline of a region on an X11 screen: plain pop-up windows, as thin as needed.
+gtk = "0.19"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_UI_WindowsAndMessaging"] }
 
 [profile.release]
 opt-level = "s"
