@@ -254,7 +254,7 @@ pub fn raise(app: &str, title: &str) -> Option<Raised> {
         // its windows, or make it open a new one. The system does not say "minimised": it
         // leaves "on the screen" out of what it tells about such a window, which reads as
         // an error here, so no answer counts as minimised too.
-        if win.is_minimized().unwrap_or(true) {
+        if counts_as_minimised(win.is_minimized()) {
             return None;
         }
         // the app the window belongs to, by the folder of the program that runs it
@@ -273,6 +273,15 @@ pub fn raise(app: &str, title: &str) -> Option<Raised> {
         let _ = id;
         None
     }
+}
+
+/// Whether a window is to be treated as minimised, from what the system said when asked.
+/// No answer counts as minimised: macOS says nothing about "on the screen" for a
+/// minimised window, and a window that is wrongly left alone costs nothing, while one
+/// wrongly taken for open has its app brought forward for a window that is not there.
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+fn counts_as_minimised<E>(said: Result<bool, E>) -> bool {
+    said.unwrap_or(true)
 }
 
 impl Raised {
@@ -466,6 +475,13 @@ mod tests {
             Err(e) => println!("PICKED nothing: {e}"),
         }
     }
+    #[test]
+    fn a_window_the_system_says_nothing_about_counts_as_minimised() {
+        assert!(counts_as_minimised::<&str>(Ok(true)));
+        assert!(!counts_as_minimised::<&str>(Ok(false)));
+        assert!(counts_as_minimised(Err("macOS left \"on the screen\" out")), "not raised, so nothing is minimised again afterwards either");
+    }
+
     /// By hand: brings the window named as above to the front for some seconds, as "Pick on
     /// the window" and "Show on screen" do, then leaves it as it was found. With
     /// `REGION_WATCH_PICK_MINIMISE` (X11) the window is minimised first.
