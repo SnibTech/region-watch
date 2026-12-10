@@ -1304,6 +1304,8 @@ function drawPairing() {
 // no good from then on. The access shown beside it is the one the app says it applied.
 async function makeCode() {
   const made = await call('pair_start', { watches: pairAccess }).catch(() => null);
+  // no new code: the one that was showing is taken back too, it is not shown any more
+  if (!made) await invoke('pair_stop').catch(() => {});
   pairUp = made ? { url: made.url, qr: made.qr, until: Date.now() + made.left, wrong: 0 } : null;
   if (made) pairAccess = made.watches;
   pairSaid = made ? '' : 'No code could be made. Is the page on?';

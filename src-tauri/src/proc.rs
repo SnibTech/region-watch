@@ -167,61 +167,63 @@ impl Drop for Tree {
 
 /// A program that runs for as long as this app wants it and never longer than this app
 /// lives: when the app ends, however it ends (closed, crashed, killed, the power cut), the
-/// system or a small watcher ends the program too.
+/// program is ended too.
 ///
 /// The program may be a script that starts the real one (the `tailscale` of the Mac app
 /// is a two-line shell script), so it is always the program and everything it started
 /// that is ended, never the one process alone.
 ///
 /// Windows: a job object that kills what is in it when its last handle closes, and this
-/// app holds the only one. Unix: the program gets a process group of its own, and a
-/// one-line shell, also in a group of its own, waits for this app to be gone and then
-/// kills that group, within a second. Linux, in addition and at once: the kernel sends
-/// the program a kill when the thread that started it is gone, so it is started on a
-/// thread that lives as long as the app.
+/// app holds the only one. Unix: the program is started by a one-line shell in a process
+/// group of its own. Before it starts the program, the shell starts a watcher in the same
+/// group that waits for this app to be gone and then kills the group it is in itself,
+/// within a second; so there is no moment in which the program runs unwatched, and the
+/// kill can never reach a group that is not this one.
 pub struct Tied {
     child: Child,
     said: Arc<Mutex<Vec<u8>>>,
+    /// The program has ended and was collected: its number, and its group's, may belong
+    /// to something else from here on and are never signalled again.
+    collected: bool,
     #[cfg(windows)]
     job: usize,
-    #[cfg(unix)]
-    watcher: Option<Child>,
 }
+
+/// What the shell runs: `$0` is this app's process, the rest the program with its arguments.
+#[cfg(unix)]
+const WATCHED: &str = r#"( while kill -0 "$0" 2>/dev/null; do sleep 1; done; kill -9 0 ) & "$@"; kill -9 0"#;
 
 impl Tied {
     /// Starts `cmd` without a window and without input, tied to this app. When it cannot
     /// be tied it is not left running.
-    pub fn spawn(mut cmd: Command) -> std::io::Result<Tied> {
+    pub fn spawn(cmd: Command) -> std::io::Result<Tied> {
+        #[cfg(unix)]
+        let mut cmd = {
+            use std::os::unix::process::CommandExt as _;
+            let mut sh = Command::new("/bin/sh");
+            sh.arg("-c").arg(WATCHED).arg(std::process::id().to_string()).arg(cmd.get_program()).args(cmd.get_args());
+            for (name, value) in cmd.get_envs() {
+                match value {
+                    Some(value) => sh.env(name, value),
+                    None => sh.env_remove(name),
+                };
+            }
+            if let Some(dir) = cmd.get_current_dir() {
+                sh.current_dir(dir);
+            }
+            // a group of its own: what ends this app's group (Ctrl+C in a terminal) is not what ends it
+            sh.process_group(0);
+            sh
+        };
+        #[cfg(not(unix))]
+        let mut cmd = cmd;
         cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt as _;
             cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         }
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt as _;
-            cmd.process_group(0);
-        }
-        #[cfg(target_os = "linux")]
-        {
-            use std::os::unix::process::CommandExt as _;
-            let app = std::process::id() as i32;
-            // SAFETY: only async-signal-safe calls between fork and exec. The second check
-            // closes the gap in which the app could have ended before the first took hold.
-            unsafe {
-                cmd.pre_exec(move || {
-                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                    if libc::getppid() != app {
-                        libc::_exit(1);
-                    }
-                    Ok(())
-                });
-            }
-        }
-        let mut child = start(cmd)?;
+        let mut child = cmd.spawn()?;
         #[cfg(windows)]
         let job = match kill_with_me(&child) {
             Ok(job) => job,
@@ -229,23 +231,6 @@ impl Tied {
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(e);
-            }
-        };
-        #[cfg(unix)]
-        let watcher = {
-            use std::os::unix::process::CommandExt as _;
-            let mut sh = Command::new("/bin/sh");
-            // a group of its own: what ends this app's group (Ctrl+C in a terminal) must not end the watcher with it
-            sh.arg("-c").arg(r#"while kill -0 "$0" 2>/dev/null; do sleep 1; done; kill -9 "-$1" 2>/dev/null"#).arg(std::process::id().to_string()).arg(child.id().to_string());
-            sh.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
-            match sh.spawn() {
-                Ok(watcher) => Some(watcher),
-                Err(e) => {
-                    kill_group(&child);
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(e);
-                }
             }
         };
         // what it prints is read as it comes, so it never waits on a full pipe; the end is kept
@@ -266,10 +251,9 @@ impl Tied {
         Ok(Tied {
             child,
             said,
+            collected: false,
             #[cfg(windows)]
             job,
-            #[cfg(unix)]
-            watcher,
         })
     }
 
@@ -280,31 +264,36 @@ impl Tied {
 
     /// When the program has ended by itself: what it printed last. None while it runs.
     pub fn ended(&mut self) -> Option<String> {
-        match self.child.try_wait() {
-            Ok(None) => None,
-            _ => {
-                std::thread::sleep(Duration::from_millis(100)); // its last words are on their way
-                Some(String::from_utf8_lossy(&self.said.held()).trim().to_string())
+        if !self.collected {
+            match self.child.try_wait() {
+                Ok(None) => return None,
+                _ => self.collected = true,
             }
+            std::thread::sleep(Duration::from_millis(100)); // its last words are on their way
         }
+        Some(String::from_utf8_lossy(&self.said.held()).trim().to_string())
     }
 
     /// Ends the program and everything it started, now, and waits until it is gone.
     pub fn stop(&mut self) {
         #[cfg(windows)]
-        // SAFETY: the handle is ours and open until `drop`.
+        // SAFETY: the handle is ours and open until `drop`; it names the job, never a number
+        // that could have passed to something else.
         unsafe {
             windows_sys::Win32::System::JobObjects::TerminateJobObject(self.job as _, 1);
         }
+        if self.collected {
+            return;
+        }
         #[cfg(unix)]
-        kill_group(&self.child);
+        // SAFETY: a signal to the group this app made. The shell that leads it has not been
+        // collected yet (checked above), so the number is still that group's.
+        unsafe {
+            libc::killpg(self.child.id() as i32, libc::SIGKILL);
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
-        #[cfg(unix)]
-        if let Some(mut watcher) = self.watcher.take() {
-            let _ = watcher.kill();
-            let _ = watcher.wait();
-        }
+        self.collected = true;
     }
 }
 
@@ -317,40 +306,6 @@ impl Drop for Tied {
             windows_sys::Win32::Foundation::CloseHandle(self.job as _);
         }
     }
-}
-
-/// Ends the group the program was started as the leader of. Asked before the program is
-/// waited for, so the group's number is still its own.
-#[cfg(unix)]
-fn kill_group(child: &Child) {
-    // SAFETY: a signal to a group this app made.
-    unsafe {
-        libc::killpg(child.id() as i32, libc::SIGKILL);
-    }
-}
-
-/// Starts the program. On Linux on a thread of its own that never ends: the kernel ties
-/// the program to the thread that started it, not to the whole app.
-fn start(#[cfg_attr(target_os = "linux", allow(unused_mut))] mut cmd: Command) -> std::io::Result<Child> {
-    #[cfg(target_os = "linux")]
-    {
-        type Ask = (Command, std::sync::mpsc::Sender<std::io::Result<Child>>);
-        static STARTER: std::sync::OnceLock<Mutex<std::sync::mpsc::Sender<Ask>>> = std::sync::OnceLock::new();
-        let starter = STARTER.get_or_init(|| {
-            let (tx, rx) = channel::<Ask>();
-            std::thread::spawn(move || {
-                for (mut cmd, answer) in rx {
-                    let _ = answer.send(cmd.spawn());
-                }
-            });
-            Mutex::new(tx)
-        });
-        let (tx, rx) = channel();
-        starter.held().send((cmd, tx)).map_err(|_| std::io::Error::other("the starting thread is gone"))?;
-        return rx.recv().map_err(|_| std::io::Error::other("the starting thread is gone"))?;
-    }
-    #[cfg(not(target_os = "linux"))]
-    cmd.spawn()
 }
 
 /// Puts the program in a job of its own that the system ends when this app's handle to it
@@ -510,6 +465,9 @@ mod tests {
         .unwrap();
         let said = (0..50).find_map(|_| { std::thread::sleep(Duration::from_millis(100)); quick.ended() });
         assert_eq!(said.as_deref(), Some("gone already"));
+        assert!(quick.collected, "its number is not signalled from here on");
+        assert_eq!(quick.ended().as_deref(), Some("gone already"), "asked again: the same answer, without looking for the program");
+        quick.stop();
         // the app is killed, with no chance to tidy up: the program goes with it
         let file = mark("tied");
         let inner_file = mark("tied-inner");

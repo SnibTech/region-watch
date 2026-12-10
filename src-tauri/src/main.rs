@@ -922,33 +922,68 @@ fn take_off_with(dir: &std::path::Path, state: tailnet::State, unserve: impl FnO
     done
 }
 
+/// How long to wait before the page is put on the tailnet again: 2 seconds, then 4, 8
+/// and so on up to a minute. It starts over only once the page has stayed up for a
+/// minute, so a command that comes up and ends again within seconds is not started
+/// every few seconds for ever.
+struct Backoff(Duration);
+
+impl Backoff {
+    const FIRST: Duration = Duration::from_secs(2);
+    const MOST: Duration = Duration::from_secs(60);
+    /// How long the page has to stay up before a failure counts as a first one again.
+    const STEADY: Duration = Duration::from_secs(60);
+
+    fn new() -> Backoff {
+        Backoff(Backoff::FIRST)
+    }
+
+    /// The wait after a failure; the next one is twice as long.
+    fn failed(&mut self) -> Duration {
+        let wait = self.0;
+        self.0 = (wait * 2).min(Backoff::MOST);
+        wait
+    }
+
+    /// The page has been up for this long.
+    fn up_for(&mut self, time: Duration) {
+        if time >= Backoff::STEADY {
+            self.0 = Backoff::FIRST;
+        }
+    }
+}
+
 /// Keeps the page on the tailnet while its setting is on. What serves it is a command of
 /// Tailscale's that this app runs, and that ends when Tailscale is restarted, signed out
 /// or stopped; and at sign-in this app is often up before Tailscale is. So whenever the
-/// page should be on and is not, it is tried again: after 2 seconds, then 4, 8, and so
-/// on up to a minute, for as long as it takes. Settings says how it stands meanwhile.
+/// page should be on and is not, it is tried again, with longer and longer waits (see
+/// `Backoff`), for as long as it takes. Settings says how it stands meanwhile.
 fn keep_serving(app: AppHandle, shared: App) {
     std::thread::spawn(move || {
-        let (mut wait, mut next) = (Duration::from_secs(2), Instant::now());
+        let (mut backoff, mut next) = (Backoff::new(), Instant::now());
+        let mut up_since: Option<Instant> = None;
         loop {
             std::thread::sleep(Duration::from_secs(2));
             if !shared.config.held().settings.remote {
-                wait = Duration::from_secs(2);
+                (backoff, next, up_since) = (Backoff::new(), Instant::now(), None);
                 continue;
             }
             let ended = shared.serving.held().as_mut().and_then(|s| s.ended());
             if let Some(said) = &ended {
                 // nothing is on the tailnet any more: say so at once, then try
                 drop(shared.serving.held().take());
+                shared.pairing.drop_code(); // a code that was showing must not come back to life with the page
                 let why = said.lines().last().filter(|l| !l.trim().is_empty() && !l.contains("Ctrl+C")).map(|l| format!(" ({})", l.trim())).unwrap_or_default();
                 *shared.remote.held() = Remote { url: None, error: Some(format!("Tailscale stopped serving the page{why}. Region Watch is trying again.")) };
                 let _ = app.emit("state", ());
-                (wait, next) = (Duration::from_secs(2), Instant::now());
+                up_since = None;
+                next = Instant::now() + backoff.failed();
             }
             if shared.serving.held().is_some() {
-                wait = Duration::from_secs(2);
+                backoff.up_for(up_since.get_or_insert_with(Instant::now).elapsed());
                 continue;
             }
+            up_since = None;
             if Instant::now() < next {
                 continue;
             }
@@ -959,8 +994,7 @@ fn keep_serving(app: AppHandle, shared: App) {
             }
             let before = shared.remote.held().error.clone();
             if set_remote(&shared, true).is_err() {
-                next = Instant::now() + wait;
-                wait = (wait * 2).min(Duration::from_secs(60));
+                next = Instant::now() + backoff.failed();
             }
             if shared.remote.held().error != before {
                 let _ = app.emit("state", ());
@@ -979,14 +1013,33 @@ fn settle_serve(shared: App) {
             if dir.join(SERVE_OWED).is_file() {
                 // not while the page is being switched: it may be on its way up
                 let _turn = shared.switching.held();
-                // whenever nothing of this app answers on the port: switched off, or could not come up
-                if shared.web.held().is_none() {
+                // whenever the page is not on the tailnet: switched off, or could not come up
+                if shared.serving.held().is_none() {
                     take_off(&dir);
                 }
             }
             std::thread::sleep(Duration::from_secs(60));
         }
     });
+}
+
+/// The app is ending. The command that serves the page is ended at once, and its entry
+/// with it; should one just be starting, it ends with the app anyway. Nothing here waits
+/// for the switch (`switching`), which may be held for as long as Tailscale takes to
+/// answer. Only an entry of an older version that is still owed is asked off, and that
+/// gets three seconds: it is asked again at the next start.
+fn quit_page(shared: &App) {
+    drop(shared.serving.held().take());
+    shared.pairing.drop_code();
+    let dir = shared.config_file.parent().map(PathBuf::from).unwrap_or_default();
+    if dir.join(SERVE_OWED).is_file() {
+        let (tell, done) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            take_off(&dir);
+            let _ = tell.send(());
+        });
+        let _ = done.recv_timeout(Duration::from_secs(3));
+    }
 }
 
 fn set_remote(shared: &App, on: bool) -> Result<(), String> {
@@ -1005,42 +1058,61 @@ fn set_remote(shared: &App, on: bool) -> Result<(), String> {
     }
     let no_port = std::cell::Cell::new(false);
     let up = || -> Result<String, String> {
-        let state = tailnet::status();
-        let net = match &state {
-            tailnet::State::Ready(net) => net.clone(),
-            other => return Err(other.describe().1),
-        };
         let secret = web::secret(&dir)?;
+        let state = tailnet::status();
+        // The port first, and it is kept for as long as the setting is on, whether or not
+        // the page gets onto the tailnet: whatever of this app's may still be forwarded
+        // there (a command of an earlier run that outlived it, an entry of 0.6.1) then
+        // reaches this app, never another program. Until Tailscale says who the owner is,
+        // nobody gets an answer.
+        let owner = match &state {
+            tailnet::State::Ready(net) => net.login.clone(),
+            // no Tailscale on this computer: nothing can be forwarded, and no port is taken
+            tailnet::State::Missing => {
+                shared.web.held().take();
+                return Err(state.describe().1);
+            }
+            _ => None,
+        };
         {
             let mut web = shared.web.held();
-            if web.is_none() {
-                match web::Web::start(shared.clone(), net.login.clone(), secret.clone()) {
+            match web.as_ref() {
+                Some(web) => web.set_owner(owner),
+                None => match web::Web::start(shared.clone(), owner, secret.clone()) {
                     Ok(started) => *web = Some(started),
                     // never serve to a port this app does not hold
                     Err(why) => {
                         no_port.set(true);
+                        // a command of an earlier run of this app must not go on sending
+                        // requests to whatever has the port
+                        tailnet::end_leftover_for(web::PORT, &secret);
                         return Err(port_not_ours(&dir, &why, state, |net, secret| tailnet::unserve(net, web::PORT, secret)));
                     }
-                }
+                },
             }
         }
+        let net = match state {
+            tailnet::State::Ready(net) => net,
+            other => return Err(other.describe().1),
+        };
         // on already, and its command still runs: nothing to do
-        let mut serving = shared.serving.held();
-        if serving.as_mut().is_some_and(|s| s.ended().is_none()) {
+        if shared.serving.held().as_mut().is_some_and(|s| s.ended().is_none()) {
             return Ok(tailnet::address(&net));
         }
-        *serving = None;
+        drop(shared.serving.held().take());
+        // not held while Tailscale is asked, which can take its time: quitting must not wait for it
         let (url, command) = tailnet::serve(&net, web::PORT, &secret)?;
-        *serving = Some(command);
+        *shared.serving.held() = Some(command);
         Ok(url)
     };
     let result = up();
     if result.is_err() {
         drop(shared.serving.held().take());
-        // Nothing answers on the port from here on. Whatever else went wrong, an entry of
-        // this app must not outlive that (the port's own case is settled above).
-        shared.web.held().take();
-        if !no_port.get() {
+        shared.pairing.drop_code(); // without an address no code is any use, and none stays valid unseen
+        if no_port.get() {
+            shared.web.held().take();
+        } else {
+            // an entry kept for good by an older version, if there is one
             take_off(&dir);
         }
     } else {
@@ -1066,10 +1138,25 @@ fn remote_status(shared: State<App>) -> serde_json::Value {
 /// `watches` are the watches the browser will see, by id; none given means all of them.
 #[tauri::command]
 fn pair_start(shared: State<App>, watches: Option<Vec<String>>) -> Result<serde_json::Value, String> {
+    make_code(shared.inner(), watches)
+}
+
+/// `pair_start`. Whenever no new code comes of it, the one made before is gone as well:
+/// the window stops showing it then, and a code nobody sees must not go on working,
+/// least of all one that gives more than what was asked for now.
+fn make_code(shared: &App, watches: Option<Vec<String>>) -> Result<serde_json::Value, String> {
+    let made = new_code(shared, watches);
+    if made.is_err() {
+        shared.pairing.drop_code();
+    }
+    made
+}
+
+fn new_code(shared: &App, watches: Option<Vec<String>>) -> Result<serde_json::Value, String> {
     let url = shared.remote.held().url.clone().ok_or("The page is not on.")?;
     // what the code gives is settled here, before there is a code: the window shows what
     // comes back, which is what was applied
-    let watches = watches.map(|list| existing(&shared, list));
+    let watches = watches.map(|list| existing(shared, list));
     let code = shared.pairing.new_code_for(store::now_ms(), watches.clone())?;
     let (url, qr) = pair_address(&url, &code)?;
     Ok(json!({ "url": url, "qr": qr, "left": pair::CODE_LIFE_MS, "watches": watches }))
@@ -2298,8 +2385,7 @@ fn main() {
             if let tauri::RunEvent::Exit = event {
                 let shared = app.state::<App>();
                 *shared.cli.held() = None; // the socket file goes with it
-                let _turn = shared.switching.held();
-                let _ = set_remote(shared.inner(), false);
+                quit_page(shared.inner());
             }
         });
 }
@@ -2536,6 +2622,23 @@ mod tests {
         assert!(lock.lock().is_err(), "the panic left the lock marked");
         assert_eq!(*lock.held(), 1, "and it can be taken all the same");
     }
+    /// A command that keeps ending is started less and less often, and only a page that
+    /// stayed up for a minute counts as well again.
+    #[test]
+    fn the_wait_grows_until_the_page_has_stayed_up_for_a_minute() {
+        let secs = |d: Duration| d.as_secs();
+        let mut backoff = Backoff::new();
+        let waits: Vec<u64> = (0..8).map(|_| secs(backoff.failed())).collect();
+        assert_eq!(waits, [2, 4, 8, 16, 32, 60, 60, 60]);
+        // up for a few seconds, then gone again: the wait stays long
+        backoff.up_for(Duration::from_secs(5));
+        backoff.up_for(Duration::from_secs(59));
+        assert_eq!(secs(backoff.failed()), 60);
+        // up for a minute: the next failure is a first one again
+        backoff.up_for(Duration::from_secs(60));
+        assert_eq!([secs(backoff.failed()), secs(backoff.failed())], [2, 4]);
+    }
+
     /// The pick of a window's part: it has an answer only while it is going on, it ends
     /// once, and the window with the large picture never makes the watches wait.
     #[test]

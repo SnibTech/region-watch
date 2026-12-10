@@ -266,7 +266,23 @@ fn ours(now: &Served, port: u16, secret: &str) -> bool {
 /// serving blind could replace it.
 pub fn serve(net: &Tailnet, port: u16, secret: &str) -> Result<(String, Serving), String> {
     let status = || run(&["serve", "status", "--json"], Duration::from_secs(8));
-    let served = status().map_err(|why| format!("Tailscale did not say what it serves now, so nothing was changed: {}", why.lines().next().unwrap_or_default()))?;
+    let unread = |why: String| format!("Tailscale did not say what it serves now, so nothing was changed: {}", why.lines().next().unwrap_or_default());
+    let mut served = status().map_err(unread)?;
+    let to = target(port, secret);
+    // A command of an earlier run of this app that outlived it (the caller holds none now):
+    // it still sends requests to this port. It is ended; while it cannot be, the caller
+    // keeps the port, so what it sends reaches this app and nobody else.
+    if held_by_a_command(&served, &net.host, &to) {
+        end_leftover(&to);
+        let asked = std::time::Instant::now();
+        while held_by_a_command(&served, &net.host, &to) {
+            if asked.elapsed() > Duration::from_secs(6) {
+                return Err(LEFTOVER.into());
+            }
+            std::thread::sleep(Duration::from_millis(300));
+            served = status().map_err(unread)?;
+        }
+    }
     match plan(&parse_served(&served, &net.host), port, secret) {
         Plan::Serve => {}
         Plan::LeaveAlone => return Err(format!("Tailscale already serves something else on port {HTTPS_PORT} of this computer. Region Watch left it alone.")),
@@ -274,7 +290,6 @@ pub fn serve(net: &Tailnet, port: u16, secret: &str) -> Result<(String, Serving)
             run(&["serve", &format!("--https={HTTPS_PORT}"), "off"], Duration::from_secs(20))?;
         }
     }
-    let to = target(port, secret);
     let cmd = command(&["serve", &format!("--https={HTTPS_PORT}"), &to])?;
     let mut serving = Serving(crate::proc::Tied::spawn(cmd).map_err(|e| format!("Could not run Tailscale: {e}"))?);
     // it is up when Tailscale says so; a command that gives up says why
@@ -291,6 +306,48 @@ pub fn serve(net: &Tailnet, port: u16, secret: &str) -> Result<(String, Serving)
         }
         std::thread::sleep(Duration::from_millis(300));
     }
+}
+
+const LEFTOVER: &str = "A Tailscale command that an earlier run of Region Watch started is still serving the page, and could not be ended. Region Watch keeps the port on this computer meanwhile and tries again. Restarting Tailscale ends that command.";
+
+/// The `tailscale serve` commands of this user that serve exactly `to` on our port, from
+/// the list of running programs (`ps -axww -o pid=,uid=,command=`): the command itself,
+/// and the script that started it where `tailscale` is one.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn leftovers(ps: &str, uid: u32, to: &str) -> Vec<i32> {
+    let ours = format!(" serve --https={HTTPS_PORT} {to}");
+    ps.lines()
+        .filter_map(|line| {
+            let mut parts = line.split_whitespace();
+            let (pid, owner) = (parts.next()?.parse::<i32>().ok()?, parts.next()?.parse::<u32>().ok()?);
+            let command = line.trim_end();
+            (owner == uid && pid > 1 && command.ends_with(&ours) && command.to_lowercase().contains("tailscale")).then_some(pid)
+        })
+        .collect()
+}
+
+/// Ends such commands. Only this user's, and only ones whose address is this app's own
+/// secret one, so nothing of anyone else's is touched. Windows needs none of it: there
+/// the system itself ends the command with the app.
+pub fn end_leftover_for(port: u16, secret: &str) {
+    end_leftover(&target(port, secret));
+}
+
+fn end_leftover(to: &str) {
+    #[cfg(unix)]
+    {
+        let mut ps = Command::new("ps");
+        ps.args(["-axww", "-o", "pid=,uid=,command="]);
+        let Ok(ended) = crate::proc::run(ps, Duration::from_secs(5), 4 << 20) else { return };
+        // SAFETY: getuid cannot fail; the signal goes to processes of this user picked above.
+        unsafe {
+            for pid in leftovers(&String::from_utf8_lossy(&ended.out), libc::getuid(), to) {
+                libc::kill(pid, libc::SIGKILL);
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = to;
 }
 
 /// Takes off the tailnet an entry that a version up to 0.6.1 left there for good (`--bg`),
@@ -413,6 +470,25 @@ mod tests {
         ] {
             assert!(!held_by_a_command(&json, host, to), "{what}");
         }
+    }
+
+    #[test]
+    fn only_this_users_own_serve_commands_for_this_address_are_ended() {
+        let to = "http://127.0.0.1:8766/abc";
+        let ps = "  812   501 /bin/sh /usr/local/bin/tailscale serve --https=8443 http://127.0.0.1:8766/abc
+  815   501 /Applications/Tailscale.app/Contents/MacOS/Tailscale serve --https=8443 http://127.0.0.1:8766/abc
+  900   501 /usr/bin/tailscale serve --https=8443 http://127.0.0.1:8766/other
+  901   501 /usr/bin/tailscale serve --https=443 http://127.0.0.1:8766/abc
+  902   502 /usr/bin/tailscale serve --https=8443 http://127.0.0.1:8766/abc
+  903   501 /usr/bin/tailscale serve --bg --https=8443 http://127.0.0.1:8766/abc extra
+  904   501 /bin/echo serve --https=8443 http://127.0.0.1:8766/abc
+    1   501 /usr/bin/tailscale serve --https=8443 http://127.0.0.1:8766/abc
+  905   501 /usr/bin/tailscaled --state=mem:
+not a line
+";
+        assert_eq!(leftovers(ps, 501, to), vec![812, 815]);
+        assert_eq!(leftovers(ps, 502, to), vec![902], "each user only their own");
+        assert!(leftovers(ps, 503, to).is_empty());
     }
 
     const RUNNING: &str = r#"{"BackendState":"Running","Self":{"DNSName":"pc.example.ts.net.","UserID":42},"User":{"42":{"LoginName":"someone@example.com"}},"CertDomains":["pc.example.ts.net"]}"#;

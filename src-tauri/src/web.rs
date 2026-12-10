@@ -13,7 +13,7 @@ use crate::Held as _;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde_json::json;
 use tiny_http::{Header, Method, Request, Response, Server};
@@ -75,6 +75,8 @@ pub fn kept_secret(dir: &Path) -> Option<String> {
 }
 
 pub struct Web {
+    /// Who may look from the tailnet. None: nobody, the port is only held.
+    owner: Arc<Mutex<Option<String>>>,
     server: Arc<Server>,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -92,7 +94,8 @@ impl Web {
         let server = Arc::new(server);
         let stop = Arc::new(AtomicBool::new(false));
         let (srv, flag) = (server.clone(), stop.clone());
-        let who = Arc::new((owner, secret));
+        let owner = Arc::new(Mutex::new(owner));
+        let who = (owner.clone(), secret);
         let busy = Arc::new(AtomicUsize::new(0));
         let thread = std::thread::spawn(move || {
             while !flag.load(Ordering::Relaxed) {
@@ -103,7 +106,7 @@ impl Web {
                 // Who is asking is settled first, from the request line and headers that are
                 // already here: whoever may not look gets the answer at once and never one
                 // of the places.
-                let path = match admitted(&request, who.0.as_deref(), &who.1) {
+                let path = match admitted(&request, who.0.held().clone().as_deref(), &who.1) {
                     Ok(path) => path,
                     Err((code, why)) => {
                         text(request, code, why);
@@ -124,7 +127,13 @@ impl Web {
                 });
             }
         });
-        Ok(Web { server, stop, thread: Some(thread) })
+        Ok(Web { owner, server, stop, thread: Some(thread) })
+    }
+
+    /// Who may look from now on. None while Tailscale does not say who the owner is: the
+    /// port stays this app's, and every request is refused.
+    pub fn set_owner(&self, owner: Option<String>) {
+        *self.owner.held() = owner;
     }
 }
 
@@ -560,6 +569,25 @@ mod tests {
         let answer = ask_whole(port, request);
         let code = answer.split(' ').nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
         (code, answer.split_once("\r\n\r\n").map(|(_, body)| body.to_string()).unwrap_or_default())
+    }
+
+    /// A code that could not be replaced is gone: the window stops showing it, so it must
+    /// not go on working, least of all when it gave more than what was asked for now.
+    #[test]
+    fn a_code_that_could_not_be_replaced_does_not_stay_valid() {
+        let dir = std::env::temp_dir().join(format!("region-watch-code-{}", store::now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shared = shared_in(&dir, store::load_config(&dir.join("config.json"), &dir.join("pictures").to_string_lossy()).0);
+        let now = store::now_ms();
+        // the page is on: a code for every watch is showing
+        *shared.remote.held() = crate::Remote { url: Some("https://pc.example.ts.net:8443/".into()), error: None };
+        assert!(crate::make_code(&shared, None).is_ok());
+        assert!(shared.pairing.code_left(now).is_some());
+        // Tailscale restarted: the page has no address. The owner asks for a narrower code
+        *shared.remote.held() = crate::Remote { url: None, error: Some("Tailscale stopped serving the page.".into()) };
+        assert!(crate::make_code(&shared, Some(vec!["w1".into()])).is_err());
+        assert_eq!(shared.pairing.code_left(now), None, "the wider code from before is gone too");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// The app's state as far as the page needs it, with its settings in `dir`.

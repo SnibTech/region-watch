@@ -115,6 +115,11 @@ impl Push {
         }
         let _guard = self.lock.held();
         let all = self.list();
+        // an address another paired browser subscribed with is that browser's: with it would
+        // go its notifications and its choices
+        if all.iter().any(|s| s.endpoint == sub.endpoint && !s.device.is_empty() && s.device != sub.device) {
+            return false;
+        }
         // the same browser again, with a new address or the old one: its choices stay
         if let Some(before) = all.iter().find(|s| s.endpoint == sub.endpoint).or_else(|| all.iter().find(|s| s.device == sub.device)) {
             sub.off = before.off.clone();
@@ -254,6 +259,11 @@ mod tests {
         assert!(push.add(browser("https://fcm.googleapis.com/fcm/send/phone-new"), "phone"));
         assert_eq!(push.off_for("phone"), Some(vec!["w1".to_string()]));
         assert_eq!(push.list().len(), 2, "one address a browser");
+        // another paired browser cannot take that address over, with its notifications and choices
+        assert!(!push.add(browser("https://fcm.googleapis.com/fcm/send/phone-new"), "tablet"), "the phone's address, handed in by the tablet");
+        assert_eq!(push.off_for("phone"), Some(vec!["w1".to_string()]));
+        assert_eq!(push.off_for("tablet"), Some(vec![]), "and the tablet keeps its own");
+        assert_eq!(told("w2", &|_| true).len(), 2);
         // a deleted watch is dropped
         push.forget_watch("w1");
         assert_eq!(push.off_for("phone"), Some(vec![]));
