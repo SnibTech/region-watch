@@ -290,17 +290,19 @@ code.file .ic { width: 13px; height: 13px; }
   <h2><span class="n">3</span>Switch on the phone page</h2>
   <ol>
     <li>In Region Watch open <b>Settings</b> and tick <b>Show on my other devices over Tailscale</b>.</li>
-    <li>After a moment an address and a QR code appear. The address looks like <code>https://your-computer.your-tailnet.ts.net:8443/</code>.</li>
+    <li>After a moment the page's address appears. It looks like <code>https://your-computer.your-tailnet.ts.net:8443/</code>.</li>
+    <li>Press <b>Pair a device</b>. Under <b>This device sees</b> keep <b>All watches, also new ones</b>, or choose <b>Only these</b> and tick the watches.</li>
+    <li>Press <b>Show the code</b>. A QR code appears; it works once, for 10 minutes. <b>New code</b> makes another.</li>
   </ol>
   <p>If the switch is greyed out, the line under it says why: Tailscale is not installed, not connected, or HTTPS certificates are off (step 1).</p>
 
-  <h2><span class="n">4</span>Open it on the phone and turn on notifications</h2>
+  <h2><span class="n">4</span>Pair the phone and turn on notifications</h2>
   <div class="two">
     <div class="card">
       <h3><svg class="ic" aria-hidden="true"><use href="#i-android"/></svg>Android</h3>
       <ol>
         <li>Check that Tailscale is connected on the phone.</li>
-        <li>Point the camera at the QR code and open the page in Chrome.</li>
+        <li>Point the camera at the QR code and open the page in Chrome. The phone is now paired.</li>
         <li>Press <b>Turn on notifications</b> at the top and allow them.</li>
       </ol>
     </div>
@@ -308,29 +310,30 @@ code.file .ic { width: 13px; height: 13px; }
       <h3><svg class="ic" aria-hidden="true"><use href="#i-mac"/></svg>iPhone and iPad</h3>
       <ol>
         <li>Check that Tailscale is connected on the phone.</li>
-        <li>Point the camera at the QR code and open the page in Safari.</li>
+        <li>Point the camera at the QR code and open the page in Safari. The phone is now paired.</li>
         <li>Tap <b>Share</b>, then <b>Add to Home Screen</b>.</li>
         <li>Open Region Watch from the Home Screen. Only there does the button exist.</li>
         <li>Press <b>Turn on notifications</b> and allow them.</li>
       </ol>
     </div>
   </div>
-  <p>The button then reads <b>Notifications on</b>.</p>
+  <p>The button then reads <b>Notifications on</b>, and each watch gets a bell to switch its notifications on or off for this phone. A browser that is not paired only sees one sentence asking to pair it. Each browser is paired once; in Settings, <b>Paired devices</b> lists them, with <b>Remove</b> and <b>Forget all devices</b>.</p>
+  <p>Updated from 0.6.1 or older? Pair each phone once; its notifications come back after one press on <b>Turn on notifications</b>.</p>
 
   <h2><span class="n">5</span>Try it</h2>
   <p>In Settings on the computer, press <b>Test</b> beside the address. The phone should get "This is a test" within a few seconds. Then change something inside your watch's area: the phone gets "<i>watch name</i> changed", and a tap opens the before and after pictures.</p>
 
   <h2>What the phone page can do</h2>
   <ul>
-    <li>Show your watches and how they are doing, and the recent changes with their pictures.</li>
-    <li>Turn its own notifications on and off.</li>
-    <li>Delete changes from the list: one by its bin, or several with <b>Select</b>.</li>
+    <li>Show the watches this device was given and how they are doing. Each watch opens a page with its changes and their pictures.</li>
+    <li>Turn its own notifications on and off, for all watches or one by one.</li>
+    <li>Delete changes of the open watch: one by its bin, or several with <b>Select</b>.</li>
   </ul>
   <p>It cannot create, edit, pause or delete a watch, change a setting, or touch an action.</p>
 
   <h2>Good to know</h2>
   <ul>
-    <li><b>Who can open it:</b> only devices signed in to Tailscale as you. Other people on your tailnet get "Only the owner of this computer can open Region Watch".</li>
+    <li><b>Who can open it:</b> only devices signed in to Tailscale as you, in a browser you paired. The page is on your tailnet only while Region Watch runs. Other people on your tailnet get "Only the owner of this computer can open Region Watch".</li>
     <li><b>The phone needs Tailscale to open the page</b>, but not to receive a notification: those arrive through the phone's normal notification service. The pictures load once Tailscale is connected.</li>
     <li><b>The computer has to be on and Region Watch running.</b> A sleeping computer watches nothing.</li>
     <li><b>Fewer notifications:</b> set a quiet time on the watch (for example 5 minutes), raise how much has to change, or have it count only when the change stays.</li>

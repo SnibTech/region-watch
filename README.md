@@ -200,9 +200,9 @@ Exit codes: 0 done (for `wait`: a change), 2 `wait` timed out, 3 Region Watch is
 
 ## On your phone
 
-Tick **Settings → Show on my other devices over Tailscale**, scan the QR code that appears with your phone, and press **Turn on notifications** on the page. On an iPhone or iPad, add the page to the Home Screen first.
+Tick **Settings → Show on my other devices over Tailscale**, press **Pair a device** and **Show the code**, scan the QR code with your phone, and press **Turn on notifications** on the page. On an iPhone or iPad, add the page to the Home Screen first.
 
-The page shows your watches and recent changes with their before and after pictures, and it can delete changes from that list, one or several at once. It cannot create, edit, pause or delete a watch, change settings, or touch actions, and only devices signed in to Tailscale as you can open it. [How that is built](TECHNICAL.md#on-your-other-devices-over-tailscale).
+The page shows your watches, each with a page of its own for its changes and their before and after pictures. It can choose which watches notify that phone and delete changes of a watch, one or several at once. Each browser is paired once with a code from Settings, and you choose which watches it sees. It cannot create, edit, pause or delete a watch, change settings, or touch actions, and only devices signed in to Tailscale as you can open it. [How that is built](TECHNICAL.md#on-your-other-devices-over-tailscale).
 
 New to Tailscale? [A short guide from nothing to a notification on your phone](docs/phone-guide.md).
 
