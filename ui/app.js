@@ -1084,12 +1084,12 @@ function renderSettings() {
       <div class="with-info"><label class="check"><input type="checkbox" data-key="cli"${s.cli ? ' checked' : ''}> Let command line tools and agents on this computer use Region Watch</label>${info('cli', 'the command line and agents')}</div>
       <p class="small muted hint under">Programs running as you can make, pause and read watches.</p>
       ${infoText('cli', 'They can read the pictures of changes too. They cannot make Region Watch send or run anything, and cannot edit or delete a watch, an action or a setting.')}
-      ${s.cli && state.setup ? `<details class="more setup under" data-k="agent"><summary>Connect an agent</summary>
+      ${s.cli && state.setup ? `<details class="more setup under" data-k="agent"><summary>Connect an agent</summary><div class="rows">
         <p>Run a line once in a terminal. The agent then starts the server by itself; Region Watch has to be running.</p>
         ${state.setup.agents.map((a, n) => `<div class="agent"><div class="agent-top"><b>${esc(a.name)}</b><button type="button" class="btn small" data-do="copy-setup" data-n="${n}" aria-label="Copy the line for ${esc(a.name)}">Copy</button></div><code>${esc(a.line)}</code></div>`).join('')}
         <div class="agent"><div class="agent-top"><b>Another agent</b><span>JSON for its settings file</span><button type="button" class="btn small" data-do="copy-setup" data-n="json" aria-label="Copy the JSON for another agent">Copy</button></div></div>
         ${state.setup.note ? `<p>${esc(state.setup.note)}</p>` : ''}
-      </details>` : ''}
+      </div></details>` : ''}
     </div>
     <h2>Pictures</h2>
     <div class="field"><label for="s-keep">Keep changes for</label><select id="s-keep" data-key="keepDays">${options(KEEP, s.keepDays)}</select></div>
