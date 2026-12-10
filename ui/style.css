@@ -276,6 +276,7 @@ pre.shown { margin: 0; padding: 8px 10px; max-height: 220px; overflow: auto; bor
 .did .said { grid-column: 2; color: var(--muted); overflow-wrap: anywhere; }
 
 /* ---------- Settings ---------- */
+.pick-part { display: flex; flex-wrap: wrap; gap: 8px; }
 #pairing { display: flex; flex-direction: column; gap: 10px; align-items: stretch; margin-top: 4px; }
 .pair-top { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .pair-top > span { flex-basis: 100%; }
@@ -290,6 +291,12 @@ pre.shown { margin: 0; padding: 8px 10px; max-height: 220px; overflow: auto; bor
 /* ---------- the region picker sheets ---------- */
 body.picker { background: transparent; cursor: crosshair; font-size: 15px; }
 html:has(body.picker) { background: transparent; }
+/* a part of one window: its picture where the window is, and only that to pick from */
+#shot { position: fixed; max-width: none; user-select: none; }
+#frame { position: fixed; pointer-events: none; outline: 1px solid var(--line-strong); box-shadow: 0 0 0 99999px rgba(0, 0, 0, 0.62); }
+body.picker.large { background: var(--well); }
+html:has(body.picker.large) { background: var(--well); }
+body.picker.large #frame { box-shadow: none; }
 #dim { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.45); }
 #hint { position: fixed; top: 48px; left: 50%; transform: translateX(-50%); padding: 12px 20px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line-strong); white-space: nowrap; pointer-events: none; }
 #hint b { color: var(--amber-text); font-weight: 600; }

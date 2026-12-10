@@ -189,6 +189,44 @@ pub fn window_now(app: &str, title: &str) -> Result<(Rect, RgbaImage), Miss> {
     Ok((place, img))
 }
 
+/// The window a watch for `app` and `title` means, for picking a part of it: where it is
+/// and its picture, as `window_now` gives them. A minimised window has no picture: on
+/// Windows it is opened for the moment of the picture, without taking the keyboard, and
+/// minimised again at once; elsewhere the answer says to open it first.
+pub fn window_for_pick(app: &str, title: &str) -> Result<(Rect, RgbaImage), String> {
+    let why = |miss| match miss {
+        Miss::Waiting(why) | Miss::Failed(why) => why,
+    };
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, ShowWindow, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE};
+        let all = xcap::Window::all().map_err(|e| e.to_string())?;
+        let own = std::process::id();
+        let open: Vec<_> = all.iter().filter(|w| w.pid().ok() != Some(own)).filter_map(|w| Some((w.id().ok()?, w.app_name().ok()?, w.title().unwrap_or_default()))).collect();
+        let handle = match_window(&open, app, title).map(|id| id as usize as windows_sys::Win32::Foundation::HWND);
+        // SAFETY: plain calls on a window handle the system just listed; a handle that
+        // has gone meanwhile makes them fail and nothing else.
+        if let Some(handle) = handle.filter(|h| unsafe { IsIconic(*h) } != 0) {
+            unsafe { ShowWindow(handle, SW_SHOWNOACTIVATE) };
+            // the window is drawn again a moment after it is back
+            let mut got = Err(Miss::Waiting("The window is minimised right now.".into()));
+            for _ in 0..10 {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                got = window_now(app, title);
+                if got.as_ref().is_ok_and(|(place, img)| place.w >= 64 && img.pixels().any(|p| p.0[..3] != [0, 0, 0])) {
+                    break;
+                }
+            }
+            unsafe { ShowWindow(handle, SW_SHOWMINNOACTIVE) };
+            return got.map_err(why);
+        }
+    }
+    window_now(app, title).map_err(|miss| match miss {
+        Miss::Waiting(w) if w.contains("minimised") => "The window is minimised. Open it, then pick the part.".to_string(),
+        other => why(other),
+    })
+}
+
 /// Captures the window a watch follows, wherever it is now and whatever covers it.
 /// `last` is the id it had the last time: while that window lives it is the one, even
 /// if its title has changed since.

@@ -357,7 +357,8 @@ function renderEdit() {
     ${d.window ? `<div class="region"><button type="button" class="thumb" data-do="where" aria-pressed="${whereUp}" title="${whereUp ? 'Hide on screen' : 'Show on screen'}"${d.full ? ' hidden' : ''}><img alt="The watched window" id="preview"></button>
       <span class="small muted clip" title="${esc(d.window.app)} · ${esc(d.window.title)}">${esc(d.window.app)} · ${esc(d.window.title)}</span><button type="button" class="link push" data-do="where" aria-pressed="${whereUp}">${whereUp ? 'Hide on screen' : 'Show on screen'}</button><button type="button" class="link" data-do="pick">Pick again</button></div>
       ${d.full ? `<div class="crop" id="crop"><img alt="The window" id="full" draggable="false"><span class="mark-box" id="crop-box" hidden>${['n', 's', 'w', 'e', 'nw', 'ne', 'sw', 'se'].map((h) => `<i data-h="${h}"></i>`).join('')}</span></div>
-      <p class="small muted hint">${d.window.area ? 'Watching the box: drag it to move it, its edges to resize it, or drag elsewhere for a new one. <button type="button" class="link" data-do="whole">Watch the whole window</button>' : 'Watching the whole window. Drag on the picture to watch only a part of it.'}</p>` : (d.fullWhy ? `<p class="small muted hint">${esc(d.fullWhy)}</p>` : '')}`
+      <div class="pick-part"><button type="button" class="btn small" data-do="on-window">Pick on the window</button><button type="button" class="btn small" data-do="larger">Larger picture</button>${d.window.area ? '<button type="button" class="btn small" data-do="whole">Whole window</button>' : ''}</div>
+      <p class="small muted hint">${d.window.area ? 'Watching the box.' : 'Watching the whole window.'} A part can be dragged here too.</p>` : (d.fullWhy ? `<p class="small muted hint">${esc(d.fullWhy)}</p>` : '')}`
     : `<div class="region"><button type="button" class="thumb" data-do="where" aria-pressed="${whereUp}" title="${whereUp ? 'Hide on screen' : 'Show on screen'}"><img alt="The watched part of the screen" id="preview"></button>
       <button type="button" class="link push" data-do="where" aria-pressed="${whereUp}">${whereUp ? 'Hide on screen' : 'Show on screen'}</button><button type="button" class="link" data-do="change">Change the area</button></div>
       <div class="four">${[['x', 'Left'], ['y', 'Top'], ['w', 'Width'], ['h', 'Height']].map(([k, label]) => `<div class="field"><label for="f-${k}">${label} (${unit})</label><input id="f-${k}" type="number" step="1"${k === 'w' || k === 'h' ? ' min="8"' : ''} value="${d[k]}"></div>`).join('')}</div>
@@ -551,6 +552,10 @@ $('#edit').addEventListener('click', async (e) => {
   if (b.dataset.do === 'pick') { wins = null; show('pick'); }
   if (b.dataset.do === 'change') call('start_picker', { current: [draft.x, draft.y, draft.w, draft.h] }).catch(() => {});
   if (b.dataset.do === 'where') showWhere();
+  if (b.dataset.do === 'on-window' || b.dataset.do === 'larger') {
+    b.disabled = true;
+    call('start_window_picker', { name: draft.window.app, title: draft.window.title, area: draft.window.area, large: b.dataset.do === 'larger' }).catch(() => {}).finally(() => { b.disabled = false; });
+  }
   if (b.dataset.do === 'whole') {
     draft.window.area = null;
     draft.w = draft.full.w;
@@ -986,6 +991,16 @@ listen('picked', ({ payload }) => {
   if (!draft) return;
   if (!payload) { // cancelled: back to where the picker was opened from
     show(view === 'edit' ? 'edit' : 'pick');
+    return;
+  }
+  if (payload.area) { // a part of the watched window, as shares of it
+    if (!draft.window) return;
+    draft.window.area = payload.area;
+    if (draft.full) {
+      draft.w = Math.max(8, Math.round(draft.full.w * payload.area[2]));
+      draft.h = Math.max(8, Math.round(draft.full.h * payload.area[3]));
+    }
+    show('edit');
     return;
   }
   Object.assign(draft, { x: payload.x, y: payload.y, w: payload.w, h: payload.h, preview: payload.preview, window: null, full: null, moved: false });

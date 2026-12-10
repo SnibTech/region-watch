@@ -14,6 +14,64 @@ let changing = false; // an area is being changed: nothing is taken before Enter
 let sel = null; // the box, in CSS pixels of this sheet
 let drag = null; // what the mouse is doing: { kind: 'new' | 'move' | handle name, x, y, from }
 let done = false;
+// A part of one window is picked, not of the screen: `full` is where the whole window's
+// picture lies and `bounds` the part of it that can be picked, in CSS pixels; `large` when
+// the picture is in a window of its own and not on the window's place.
+let win = null;
+const shot = document.getElementById('shot');
+const frame = document.getElementById('frame');
+const place = (el, r) => Object.assign(el.style, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' });
+// where the box may be: the window's part, or all of the sheet
+const limits = () => (win ? { left: win.bounds.left, top: win.bounds.top, right: win.bounds.left + win.bounds.width, bottom: win.bounds.top + win.bounds.height } : { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight });
+// the box as shares of the whole window, and back
+const share = (r) => [(r.left - win.full.left) / win.full.width, (r.top - win.full.top) / win.full.height, r.width / win.full.width, r.height / win.full.height];
+const unshare = (a) => ({ left: win.full.left + a[0] * win.full.width, top: win.full.top + a[1] * win.full.height, width: a[2] * win.full.width, height: a[3] * win.full.height });
+
+// The large picture fills its window as far as its shape allows, and no larger than it is.
+function layOut() {
+  const kept = sel && win.full.width ? share(sel) : null;
+  const ratio = window.devicePixelRatio;
+  const fit = Math.min(window.innerWidth / shot.naturalWidth, window.innerHeight / shot.naturalHeight, 1 / ratio);
+  const [width, height] = [shot.naturalWidth * fit, shot.naturalHeight * fit];
+  win.full = win.bounds = { left: (window.innerWidth - width) / 2, top: (window.innerHeight - height) / 2, width, height };
+  place(shot, win.full);
+  place(frame, win.bounds);
+  if (kept) sel = unshare(kept);
+  draw();
+}
+
+invoke('picker_window').then((info) => {
+  if (!info) return;
+  const ratio = window.devicePixelRatio;
+  const css = (r) => ({ left: r[0] / ratio, top: r[1] / ratio, width: r[2] / ratio, height: r[3] / ratio });
+  win = { large: !info.full, full: info.full ? css(info.full) : { left: 0, top: 0, width: 0, height: 0 }, bounds: info.bounds ? css(info.bounds) : null };
+  changing = !!info.area;
+  const words = changing ? 'Drag the box to move it, its edges to resize it, or drag elsewhere for a new one. Arrow keys nudge it. <b>Enter</b> takes it, <b>Esc</b> cancels.'
+    : 'Drag over the part of the window to watch. <b>Esc</b> or right-click cancels.';
+  hint.innerHTML = words + (info.clipped ? '<br>Part of the window is off this screen: only what shows here can be picked.' : '');
+  dim.hidden = true;
+  shot.onload = () => {
+    shot.hidden = frame.hidden = false;
+    if (win.large) {
+      document.body.classList.add('large');
+      layOut();
+      window.addEventListener('resize', layOut);
+    } else {
+      // The picture at its own size from the window's corner: what the system says a
+      // window measures can be a few pixels off its picture, and nothing is stretched.
+      const f = { left: win.full.left, top: win.full.top, width: shot.naturalWidth / ratio, height: shot.naturalHeight / ratio };
+      const b = win.bounds;
+      const [right, bottom] = [Math.min(b.left + b.width, f.left + f.width), Math.min(b.top + b.height, f.top + f.height)];
+      win.full = f;
+      win.bounds = { left: Math.max(b.left, f.left), top: Math.max(b.top, f.top), width: right - Math.max(b.left, f.left), height: bottom - Math.max(b.top, f.top) };
+      place(shot, win.full);
+      place(frame, win.bounds);
+    }
+    if (info.area) sel = clamp(unshare(info.area));
+    draw();
+  };
+  shot.src = info.picture;
+}).catch(() => {});
 
 // Linux: the sheet shows a picture of the screen as it was, because a see-through window
 // is not drawn everywhere. Elsewhere there is none and the real screen shows through.
@@ -29,6 +87,7 @@ invoke('picker_current').then((now) => {
 }).catch(() => {});
 // Every sheet knows whether an area is being changed, also the ones the box is not on.
 invoke('picker_changing').then((yes) => {
+  if (win) return; // a window's part: settled above
   changing = !!yes;
   if (changing) hint.innerHTML = 'Drag the box to move it, its edges to resize it, or drag elsewhere for a new one. Arrow keys nudge it. <b>Enter</b> takes it, <b>Esc</b> cancels.';
   draw();
@@ -42,12 +101,15 @@ listen('picker-took', ({ payload }) => {
 });
 
 function clamp(r) {
-  const width = Math.min(Math.max(r.width, 1), window.innerWidth);
-  const height = Math.min(Math.max(r.height, 1), window.innerHeight);
-  return { left: Math.min(Math.max(r.left, 0), window.innerWidth - width), top: Math.min(Math.max(r.top, 0), window.innerHeight - height), width, height };
+  const l = limits();
+  const width = Math.min(Math.max(r.width, 1), l.right - l.left);
+  const height = Math.min(Math.max(r.height, 1), l.bottom - l.top);
+  return { left: Math.min(Math.max(r.left, l.left), l.right - width), top: Math.min(Math.max(r.top, l.top), l.bottom - height), width, height };
 }
 
 function pixels(r) {
+  // of a window: in the pixels of its picture, whatever size it is shown at
+  if (win && win.full.width) return { x: 0, y: 0, w: Math.round(r.width / win.full.width * shot.naturalWidth), h: Math.round(r.height / win.full.height * shot.naturalHeight) };
   const ratio = window.devicePixelRatio;
   return { x: Math.round(r.left * ratio), y: Math.round(r.top * ratio), w: Math.round(r.width * ratio), h: Math.round(r.height * ratio) };
 }
@@ -56,7 +118,7 @@ function draw() {
   const shown = !!sel;
   box.hidden = !shown;
   size.hidden = !shown;
-  dim.hidden = shown; // the box's own shadow dims everything around it
+  dim.hidden = shown || !!win; // the box's own shadow dims everything around it
   hint.hidden = shown && !changing;
   use.hidden = !(shown && changing && !drag);
   box.classList.toggle('held', shown && changing);
@@ -92,6 +154,7 @@ function take() {
   const px = pixels(sel);
   if (px.w < 8 || px.h < 8) return;
   done = true;
+  if (win) return invoke('picker_done_window', { area: share(sel) });
   invoke('picker_done', px);
 }
 
@@ -101,9 +164,10 @@ function dragged(e) {
   const dx = e.clientX - drag.x;
   const dy = e.clientY - drag.y;
   const f = drag.from;
+  const l = limits();
   if (drag.kind === 'new') {
-    const x = Math.min(Math.max(e.clientX, 0), window.innerWidth);
-    const y = Math.min(Math.max(e.clientY, 0), window.innerHeight);
+    const x = Math.min(Math.max(e.clientX, l.left), l.right);
+    const y = Math.min(Math.max(e.clientY, l.top), l.bottom);
     return { left: Math.min(drag.x, x), top: Math.min(drag.y, y), width: Math.abs(x - drag.x), height: Math.abs(y - drag.y) };
   }
   if (drag.kind === 'move') return clamp({ ...f, left: f.left + dx, top: f.top + dy });
@@ -111,10 +175,10 @@ function dragged(e) {
   let right = f.left + f.width;
   let bottom = f.top + f.height;
   const least = 8 / window.devicePixelRatio;
-  if (drag.kind.includes('w')) left = Math.min(Math.max(f.left + dx, 0), right - least);
-  if (drag.kind.includes('e')) right = Math.max(Math.min(right + dx, window.innerWidth), left + least);
-  if (drag.kind.includes('n')) top = Math.min(Math.max(f.top + dy, 0), bottom - least);
-  if (drag.kind.includes('s')) bottom = Math.max(Math.min(bottom + dy, window.innerHeight), top + least);
+  if (drag.kind.includes('w')) left = Math.min(Math.max(f.left + dx, l.left), right - least);
+  if (drag.kind.includes('e')) right = Math.max(Math.min(right + dx, l.right), left + least);
+  if (drag.kind.includes('n')) top = Math.min(Math.max(f.top + dy, l.top), bottom - least);
+  if (drag.kind.includes('s')) bottom = Math.max(Math.min(bottom + dy, l.bottom), top + least);
   return { left, top, width: right - left, height: bottom - top };
 }
 
@@ -123,6 +187,9 @@ window.addEventListener('mousedown', (e) => {
   if (e.target === use) return;
   const handle = e.target.dataset.h;
   const kind = changing && sel && handle ? handle : changing && sel && e.target === box ? 'move' : 'new';
+  // of a window, a new box starts on the window: outside it there is nothing to pick
+  const l = limits();
+  if (kind === 'new' && (e.clientX < l.left || e.clientX > l.right || e.clientY < l.top || e.clientY > l.bottom)) return;
   drag = { kind, x: e.clientX, y: e.clientY, from: sel };
   if (kind === 'new') {
     emit('picker-took', me);

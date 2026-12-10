@@ -341,6 +341,29 @@ fn overlap(a: &Rect, b: &Rect) -> Option<Rect> {
     (right > x as i64 && bottom > y as i64).then(|| Rect { x, y, w: (right - x as i64) as u32, h: (bottom - y as i64) as u32 })
 }
 
+/// Of `screens`, the one most of `window` is on, and the part of the window that is on it.
+/// None when the window is on no screen at all.
+fn most_on(window: &Rect, screens: &[Rect]) -> Option<(usize, Rect)> {
+    screens.iter().enumerate().filter_map(|(i, s)| overlap(window, s).map(|part| (i, part))).max_by_key(|(_, part)| part.w as u64 * part.h as u64)
+}
+
+/// A rectangle in the units of a region as [left, top, width, height] in the pixels of a
+/// sheet that starts at (`ox`, `oy`) and has `scale` pixels to a unit.
+fn on_sheet(r: &Rect, ox: f64, oy: f64, scale: f64) -> [f64; 4] {
+    [(r.x as f64 - ox) * scale, (r.y as f64 - oy) * scale, r.w as f64 * scale, r.h as f64 * scale]
+}
+
+/// A box inside a window as shares of its width and height, as the picker hands it in:
+/// brought inside the window, and None when nothing of it is left or it is no number.
+fn share_within(area: [f32; 4]) -> Option<[f32; 4]> {
+    if area.iter().any(|v| !v.is_finite()) {
+        return None;
+    }
+    let (left, top) = (area[0].clamp(0.0, 1.0), area[1].clamp(0.0, 1.0));
+    let (right, bottom) = ((area[0] + area[2]).clamp(0.0, 1.0), (area[1] + area[3]).clamp(0.0, 1.0));
+    (right - left > 0.0005 && bottom - top > 0.0005).then_some([left, top, right - left, bottom - top])
+}
+
 /// Whether a window of this app is what shows somewhere in `part` of the screen. Windows
 /// can say which window is on top at a point, so a Region Watch window lying under other
 /// windows stops nothing; a grid of points is asked. Elsewhere `own_window` has answered
@@ -1166,6 +1189,7 @@ fn close_pickers(app: &AppHandle) {
             let _ = w.destroy();
         }
     }
+    *WINDOW_PICK.held() = None;
     #[cfg(target_os = "linux")]
     BACKDROPS.held().clear(); // full-screen pictures: not kept once the sheets are gone
     cover(app, AFTER_SHEET); // until the sheets are off the screen
@@ -1624,6 +1648,119 @@ fn picker_backdrop(window: WebviewWindow) -> Option<String> {
     }
 }
 
+/// The window a part is being picked of, while the picker for it is up.
+struct WindowPick {
+    /// The window's picture as it was when the picker opened.
+    picture: String,
+    /// Where the window is, in the units of a region. None for the large picture, which is
+    /// not on the window's place.
+    place: Option<Rect>,
+    /// The part of it on the screen the sheet covers: only that can be picked.
+    shows: Rect,
+    /// The box the watch has now, as shares of the window.
+    area: Option<[f32; 4]>,
+}
+static WINDOW_PICK: Mutex<Option<WindowPick>> = Mutex::new(None);
+
+/// For a picker sheet or the large picture: the window a part is picked of, or nothing when
+/// a part of the screen is picked. `full` is the whole window and `bounds` the part of it
+/// that can be picked, both in the pixels of this sheet; the large picture has neither and
+/// lays the picture out itself.
+#[tauri::command]
+fn picker_window(window: WebviewWindow) -> Option<serde_json::Value> {
+    let pick = WINDOW_PICK.held();
+    let pick = pick.as_ref()?;
+    let Some(place) = pick.place else {
+        return Some(json!({ "picture": pick.picture, "area": pick.area }));
+    };
+    let (ox, oy, scale) = sheet_frame(&window).ok()?;
+    Some(json!({ "picture": pick.picture, "area": pick.area, "full": on_sheet(&place, ox, oy, scale), "bounds": on_sheet(&pick.shows, ox, oy, scale), "clipped": pick.shows != place }))
+}
+
+/// The picked part of the window, as shares of its width and height.
+#[tauri::command]
+async fn picker_done_window(app: AppHandle, area: [f32; 4]) -> Result<(), String> {
+    let area = share_within(area);
+    close_pickers(&app);
+    show_main(&app);
+    let _ = app.emit_to("main", "picked", match area {
+        Some(area) => json!({ "area": area }),
+        None => serde_json::Value::Null,
+    });
+    Ok(())
+}
+
+/// Picks a part of a window. `large` false: on the window itself, where it is on the
+/// screen, at its real size: one sheet over the screen most of the window is on, with the
+/// window's picture at the window's place and everything else dim and not to be picked.
+/// The picture is taken from the window itself, so it does not matter what covers it.
+/// `large` true, and wherever a sheet cannot be put on the window: the window's picture in
+/// a large window of its own.
+#[tauri::command]
+async fn start_window_picker(app: AppHandle, name: String, title: String, area: Option<[f32; 4]>, large: bool) -> Result<(), String> {
+    if !access::allowed() {
+        access::ask();
+        let _ = app.emit("state", ());
+        return Err(access::DENIED.into());
+    }
+    close_pickers(&app);
+    outline_down(&app, true);
+    *CURRENT.held() = None;
+    let (place, img) = {
+        let (name, title) = (name.clone(), title.clone());
+        tauri::async_runtime::spawn_blocking(move || compare::window_for_pick(&name, &title)).await.map_err(|e| e.to_string())??
+    };
+    let picture = data_url(&img).ok_or("The window gave no picture.")?;
+    let all = screens(&app);
+    let on = most_on(&place, &all.iter().map(|s| s.0).collect::<Vec<_>>());
+    let monitors = app.available_monitors().map_err(|e| e.to_string())?;
+    let Some((at, shows)) = on.filter(|(i, _)| !large && *i < monitors.len()) else {
+        // the large picture: as large as the picture, as far as the screen has room
+        let main = app.get_webview_window("main");
+        let scale = main.as_ref().and_then(|w| w.scale_factor().ok()).unwrap_or(1.0);
+        let room = main.as_ref().and_then(|w| w.current_monitor().ok().flatten()).map(|m| m.size().to_logical::<f64>(m.scale_factor()));
+        let (room_w, room_h) = room.map(|s| (s.width * 0.9, s.height * 0.85)).unwrap_or((1100.0, 700.0));
+        let (w, h) = large_size(img.width(), img.height(), scale, room_w, room_h);
+        *WINDOW_PICK.held() = Some(WindowPick { picture, place: None, shows: place, area });
+        cover(&app, PICKER_COVER);
+        PICKING.store(true, Ordering::SeqCst);
+        let built = WebviewWindowBuilder::new(&app, "picker-large", WebviewUrl::App("picker.html".into())).title(format!("Pick a part of {name}")).inner_size(w, h).min_inner_size(320.0, 240.0).resizable(true).center().build();
+        return match built {
+            Ok(w) => {
+                let _ = w.set_focus();
+                Ok(())
+            }
+            Err(e) => {
+                picker_gave_up(&app);
+                Err(e.to_string())
+            }
+        };
+    };
+    *WINDOW_PICK.held() = Some(WindowPick { picture, place: Some(place), shows, area });
+    cover(&app, PICKER_COVER);
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.hide();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        tokio_sleep(Duration::from_millis(500)).await;
+        let screen = all[at].0;
+        *PICKED_ON.held() = None;
+        *SHEETS.held() = vec![screen];
+        *BACKDROPS.held() = vec![compare::capture(screen).ok().and_then(|img| data_url(&img))];
+    }
+    open_sheets(&app, &monitors[at..=at], false)
+}
+
+/// The size, in the units windows are sized in, of the window for a picture of `w` by `h`
+/// pixels on a screen with `scale` pixels to a unit and `room_w` by `room_h` units of room:
+/// the picture's own size when it fits, otherwise as little smaller as needed, in shape.
+fn large_size(w: u32, h: u32, scale: f64, room_w: f64, room_h: f64) -> (f64, f64) {
+    let (w, h) = (w.max(1) as f64 / scale, h.max(1) as f64 / scale);
+    let fit = (room_w / w).min(room_h / h).min(1.0);
+    ((w * fit).max(320.0), (h * fit).max(240.0))
+}
+
 /// Hides the main window and puts one dim sheet over every monitor to drag a rectangle on.
 #[tauri::command]
 async fn start_picker(app: AppHandle, current: Option<[i64; 4]>) -> Result<(), String> {
@@ -1672,6 +1809,12 @@ async fn start_picker(app: AppHandle, current: Option<[i64; 4]>) -> Result<(), S
         *SHEETS.held() = places.clone();
         *BACKDROPS.held() = places.iter().map(|r| compare::capture(*r).ok().and_then(|img| data_url(&img))).collect();
     }
+    open_sheets(&app, &monitors, wayland)
+}
+
+/// One sheet over each of `monitors`, to drag a rectangle on.
+fn open_sheets(app: &AppHandle, monitors: &[tauri::Monitor], wayland: bool) -> Result<(), String> {
+    let app = app.clone();
     // No look at the screen while the sheets lie on it, however long that is: `PICKING`
     // says so to the engine, and the timed cover is only what is left if that is ever missed.
     cover(&app, PICKER_COVER);
@@ -1819,6 +1962,9 @@ fn main() {
             list_windows,
             window_preview,
             start_picker,
+            start_window_picker,
+            picker_window,
+            picker_done_window,
             picker_done,
             picker_cancel
         ])
@@ -1991,6 +2137,63 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+
+    /// Picking a part of a window on the window itself: which screen's sheet it is done
+    /// on, what of the window can be picked there, and where both lie on that sheet.
+    #[test]
+    fn a_window_is_picked_on_the_screen_most_of_it_is_on() {
+        let r = |x, y, w, h| Rect { x, y, w, h };
+        // two screens side by side, the second one higher up and larger
+        let screens = [r(0, 0, 1920, 1080), r(1920, -360, 2560, 1440)];
+        // all of it on the first screen
+        assert_eq!(most_on(&r(100, 50, 800, 600), &screens), Some((0, r(100, 50, 800, 600))));
+        // over the edge between them: the screen with more of it, and only that part
+        assert_eq!(most_on(&r(1500, 100, 800, 600), &screens), Some((0, r(1500, 100, 420, 600))));
+        assert_eq!(most_on(&r(1700, 100, 800, 600), &screens), Some((1, r(1920, 100, 580, 600))));
+        // partly off every screen: left and top, and right and bottom
+        assert_eq!(most_on(&r(-300, -100, 800, 600), &screens), Some((0, r(0, 0, 500, 500))));
+        assert_eq!(most_on(&r(4000, 900, 800, 600), &screens), Some((1, r(4000, 900, 480, 180))));
+        // on the second screen above the first one's top
+        assert_eq!(most_on(&r(2000, -300, 400, 200), &screens), Some((1, r(2000, -300, 400, 200))));
+        // on no screen, and with no screen
+        assert_eq!(most_on(&r(-5000, 0, 800, 600), &screens), None);
+        assert_eq!(most_on(&r(0, 0, 800, 600), &[]), None);
+
+        // on the sheet of its screen: from the screen's corner, in the sheet's pixels
+        assert_eq!(on_sheet(&r(100, 50, 800, 600), 0.0, 0.0, 1.0), [100.0, 50.0, 800.0, 600.0]);
+        assert_eq!(on_sheet(&r(2000, -300, 400, 200), 1920.0, -360.0, 1.0), [80.0, 60.0, 400.0, 200.0]);
+        // a screen with two pixels to a unit (a Mac's Retina screen, kept in points)
+        assert_eq!(on_sheet(&r(1540, 30, 600, 400), 1440.0, 0.0, 2.0), [200.0, 60.0, 1200.0, 800.0]);
+        // a window that starts left of and above its sheet lies there with a negative start
+        assert_eq!(on_sheet(&r(-300, -100, 800, 600), 0.0, 0.0, 1.5), [-450.0, -150.0, 1200.0, 900.0]);
+    }
+
+    #[test]
+    fn a_picked_part_is_kept_inside_its_window() {
+        let near = |a: Option<[f32; 4]>, b: [f32; 4]| a.is_some_and(|a| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-5));
+        assert!(near(share_within([0.25, 0.5, 0.5, 0.25]), [0.25, 0.5, 0.5, 0.25]));
+        assert!(near(share_within([0.0, 0.0, 1.0, 1.0]), [0.0, 0.0, 1.0, 1.0]));
+        // over the window's edges: cut to what is inside
+        assert!(near(share_within([-0.2, -0.1, 0.5, 0.5]), [0.0, 0.0, 0.3, 0.4]));
+        assert!(near(share_within([0.8, 0.9, 0.5, 0.5]), [0.8, 0.9, 0.2, 0.1]));
+        // nothing of it inside, no size, or no number
+        for none in [[1.2, 0.0, 0.3, 0.3], [-0.5, 0.2, 0.4, 0.4], [0.2, 0.2, 0.0, 0.3], [0.2, 0.2, 0.3, -0.1], [f32::NAN, 0.0, 0.5, 0.5], [0.0, 0.0, f32::INFINITY, 0.5]] {
+            assert_eq!(share_within(none), None, "{none:?}");
+        }
+    }
+
+    #[test]
+    fn the_large_picture_is_as_large_as_the_window_when_the_screen_has_room() {
+        // fits: its own size, in the units of a screen with one and with two pixels to a unit
+        assert_eq!(large_size(1200, 800, 1.0, 1728.0, 918.0), (1200.0, 800.0));
+        assert_eq!(large_size(2400, 1600, 2.0, 1728.0, 918.0), (1200.0, 800.0));
+        // too wide or too tall: as little smaller as needed, in shape
+        assert_eq!(large_size(3456, 1000, 1.0, 1728.0, 918.0), (1728.0, 500.0));
+        let (w, h) = large_size(1600, 1836, 1.0, 1728.0, 918.0);
+        assert!((w - 800.0).abs() < 0.01 && (h - 918.0).abs() < 0.01);
+        // a very small window still gets a window one can use
+        assert_eq!(large_size(100, 80, 1.0, 1728.0, 918.0), (320.0, 240.0));
+    }
 
     #[test]
     fn the_pairing_code_goes_after_the_hash_of_the_address() {
