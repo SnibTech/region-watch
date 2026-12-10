@@ -165,6 +165,188 @@ impl Drop for Tree {
     }
 }
 
+/// A program that runs for as long as this app wants it and never longer than this app
+/// lives: when the app ends, however it ends (closed, crashed, killed, the power cut), the
+/// system or a small watcher ends the program too.
+///
+/// Windows: a job object that kills what is in it when its last handle closes, and this
+/// app holds the only one. Linux: the kernel sends the program a kill when the thread
+/// that started it is gone, so it is started on a thread that lives as long as the app.
+/// Other Unix systems (macOS) have neither: a one-line shell waits for this app to be
+/// gone and then kills the program, within a second.
+pub struct Tied {
+    child: Child,
+    said: Arc<Mutex<Vec<u8>>>,
+    #[cfg(windows)]
+    job: usize,
+    #[cfg(all(unix, not(target_os = "linux")))]
+    watcher: Option<Child>,
+}
+
+impl Tied {
+    /// Starts `cmd` without a window and without input, tied to this app. When it cannot
+    /// be tied it is not left running.
+    pub fn spawn(mut cmd: Command) -> std::io::Result<Tied> {
+        cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt as _;
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::process::CommandExt as _;
+            let app = std::process::id() as i32;
+            // SAFETY: only async-signal-safe calls between fork and exec. The second check
+            // closes the gap in which the app could have ended before the first took hold.
+            unsafe {
+                cmd.pre_exec(move || {
+                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    if libc::getppid() != app {
+                        libc::_exit(1);
+                    }
+                    Ok(())
+                });
+            }
+        }
+        let mut child = start(cmd)?;
+        #[cfg(windows)]
+        let job = match kill_with_me(&child) {
+            Ok(job) => job,
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(e);
+            }
+        };
+        #[cfg(all(unix, not(target_os = "linux")))]
+        let watcher = {
+            let mut sh = Command::new("/bin/sh");
+            sh.arg("-c").arg(r#"while kill -0 "$0" 2>/dev/null; do sleep 1; done; kill -9 "$1" 2>/dev/null"#).arg(std::process::id().to_string()).arg(child.id().to_string());
+            sh.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            match sh.spawn() {
+                Ok(watcher) => Some(watcher),
+                Err(e) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(e);
+                }
+            }
+        };
+        // what it prints is read as it comes, so it never waits on a full pipe; the end is kept
+        let said = Arc::new(Mutex::new(Vec::new()));
+        let pipes: [Option<Box<dyn Read + Send>>; 2] = [child.stdout.take().map(|p| Box::new(p) as _), child.stderr.take().map(|p| Box::new(p) as _)];
+        for mut pipe in pipes.into_iter().flatten() {
+            let said = said.clone();
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 2048];
+                while let Ok(n @ 1..) = pipe.read(&mut buf) {
+                    let mut said = said.held();
+                    said.extend_from_slice(&buf[..n]);
+                    let extra = said.len().saturating_sub(KEPT);
+                    said.drain(..extra);
+                }
+            });
+        }
+        Ok(Tied {
+            child,
+            said,
+            #[cfg(windows)]
+            job,
+            #[cfg(all(unix, not(target_os = "linux")))]
+            watcher,
+        })
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn id(&self) -> u32 {
+        self.child.id()
+    }
+
+    /// When the program has ended by itself: what it printed last. None while it runs.
+    pub fn ended(&mut self) -> Option<String> {
+        match self.child.try_wait() {
+            Ok(None) => None,
+            _ => {
+                std::thread::sleep(Duration::from_millis(100)); // its last words are on their way
+                Some(String::from_utf8_lossy(&self.said.held()).trim().to_string())
+            }
+        }
+    }
+
+    /// Ends the program now and waits until it is gone.
+    pub fn stop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        #[cfg(all(unix, not(target_os = "linux")))]
+        if let Some(mut watcher) = self.watcher.take() {
+            let _ = watcher.kill();
+            let _ = watcher.wait();
+        }
+    }
+}
+
+impl Drop for Tied {
+    fn drop(&mut self) {
+        self.stop();
+        #[cfg(windows)]
+        // SAFETY: closing our own handle, once.
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(self.job as _);
+        }
+    }
+}
+
+/// Starts the program. On Linux on a thread of its own that never ends: the kernel ties
+/// the program to the thread that started it, not to the whole app.
+fn start(mut cmd: Command) -> std::io::Result<Child> {
+    #[cfg(target_os = "linux")]
+    {
+        type Ask = (Command, std::sync::mpsc::Sender<std::io::Result<Child>>);
+        static STARTER: std::sync::OnceLock<Mutex<std::sync::mpsc::Sender<Ask>>> = std::sync::OnceLock::new();
+        let starter = STARTER.get_or_init(|| {
+            let (tx, rx) = channel::<Ask>();
+            std::thread::spawn(move || {
+                for (mut cmd, answer) in rx {
+                    let _ = answer.send(cmd.spawn());
+                }
+            });
+            Mutex::new(tx)
+        });
+        let (tx, rx) = channel();
+        starter.held().send((cmd, tx)).map_err(|_| std::io::Error::other("the starting thread is gone"))?;
+        return rx.recv().map_err(|_| std::io::Error::other("the starting thread is gone"))?;
+    }
+    #[cfg(not(target_os = "linux"))]
+    cmd.spawn()
+}
+
+/// Puts the program in a job of its own that the system ends when this app's handle to it
+/// closes, which it also does when the app is killed. Gives the handle back.
+#[cfg(windows)]
+fn kill_with_me(child: &Child) -> std::io::Result<usize> {
+    use std::os::windows::io::AsRawHandle as _;
+    use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE};
+    // SAFETY: plain calls with our own handles; the limits are a plain struct of numbers.
+    unsafe {
+        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if job.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let set = SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits as *const _ as _, std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32);
+        if set == 0 || AssignProcessToJobObject(job, child.as_raw_handle() as _) == 0 {
+            let why = std::io::Error::last_os_error();
+            windows_sys::Win32::Foundation::CloseHandle(job);
+            return Err(why);
+        }
+        Ok(job as usize)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -205,6 +387,83 @@ mod tests {
 
     fn mark(name: &str) -> std::path::PathBuf {
         std::env::temp_dir().join(format!("region-watch-proc-{name}-{}.txt", crate::store::now_ms()))
+    }
+
+    /// Something that runs for minutes and does nothing.
+    fn idle() -> Command {
+        #[cfg(windows)]
+        {
+            let mut cmd = Command::new("ping.exe");
+            cmd.args(["-n", "300", "127.0.0.1"]);
+            cmd
+        }
+        #[cfg(not(windows))]
+        {
+            let mut cmd = Command::new("sleep");
+            cmd.arg("300");
+            cmd
+        }
+    }
+
+    fn runs(pid: u32) -> bool {
+        #[cfg(windows)]
+        {
+            let list = Command::new("tasklist").args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"]).output().unwrap();
+            String::from_utf8_lossy(&list.stdout).contains(&format!("\"{pid}\""))
+        }
+        #[cfg(not(windows))]
+        // SAFETY: signal 0 asks only whether the process is there.
+        unsafe {
+            libc::kill(pid as i32, 0) == 0
+        }
+    }
+
+    /// Not a test of its own: an app that starts a tied program, says which, and then sits
+    /// there until it is killed.
+    #[test]
+    #[ignore]
+    fn holds_a_tied_program() {
+        if let Some(file) = std::env::var_os("REGION_WATCH_TEST_TIED") {
+            let tied = Tied::spawn(idle()).unwrap();
+            std::fs::write(file, tied.id().to_string()).unwrap();
+            std::thread::sleep(Duration::from_secs(120));
+        }
+    }
+
+    #[test]
+    fn a_tied_program_ends_when_it_is_stopped_and_when_the_app_is_killed() {
+        // stopped by the app
+        let mut tied = Tied::spawn(idle()).unwrap();
+        let pid = tied.id();
+        assert!(runs(pid) && tied.ended().is_none());
+        tied.stop();
+        assert!(!runs(pid));
+        // dropped
+        let tied = Tied::spawn(idle()).unwrap();
+        let pid = tied.id();
+        drop(tied);
+        assert!(!runs(pid));
+        // one that ends by itself says so, with its last words
+        let mut quick = Tied::spawn({
+            #[cfg(windows)]
+            let cmd = { let mut c = Command::new("cmd.exe"); c.args(["/c", "echo gone already"]); c };
+            #[cfg(not(windows))]
+            let cmd = { let mut c = Command::new("/bin/sh"); c.args(["-c", "echo gone already"]); c };
+            cmd
+        })
+        .unwrap();
+        let said = (0..50).find_map(|_| { std::thread::sleep(Duration::from_millis(100)); quick.ended() });
+        assert_eq!(said.as_deref(), Some("gone already"));
+        // the app is killed, with no chance to tidy up: the program goes with it
+        let file = mark("tied");
+        let mut app = Command::new(std::env::current_exe().unwrap()).args(["--ignored", "--exact", "proc::tests::holds_a_tied_program"]).env("REGION_WATCH_TEST_TIED", &file).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        let pid = (0..100).find_map(|_| { std::thread::sleep(Duration::from_millis(100)); std::fs::read_to_string(&file).ok().and_then(|s| s.parse::<u32>().ok()) }).expect("the app started its program");
+        assert!(runs(pid));
+        app.kill().unwrap();
+        app.wait().unwrap();
+        let gone = (0..50).any(|_| { std::thread::sleep(Duration::from_millis(100)); !runs(pid) });
+        assert!(gone, "the program outlived the app that was killed");
+        let _ = std::fs::remove_file(file);
     }
 
     #[test]

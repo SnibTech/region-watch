@@ -580,7 +580,7 @@ mod tests {
             notice: Default::default(),
             read_only: AtomicBool::new(false),
             stale: AtomicBool::new(false),
-            page_deletes: Default::default(), cli: Default::default(),
+            page_deletes: Default::default(), cli: Default::default(), serving: Default::default(),
         })
     }
 

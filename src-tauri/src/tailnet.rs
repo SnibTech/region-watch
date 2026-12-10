@@ -5,6 +5,13 @@
 //! what browsers ask for before they allow notifications. It is never put on the open
 //! internet: this file does not know the word "funnel".
 //!
+//! The page is served for as long as this app runs and no longer: `tailscale serve` is
+//! started without `--bg` and kept as a program of this app's own (`proc::Tied`), and
+//! Tailscale drops what such a command serves the moment the command ends. So nothing
+//! is left on the tailnet pointing at a port of this computer that the app no longer
+//! holds, however the app ended. Versions up to 0.6.1 used `--bg`, which Tailscale keeps
+//! for good; an entry of that kind that is ours is taken off when it is found.
+//!
 //! Everything goes through the `tailscale` command, the same on Windows and macOS.
 //! Without Tailscale every call here says so and the app carries on as before.
 
@@ -74,9 +81,8 @@ fn cli() -> Option<PathBuf> {
     find(std::env::var_os("PATH").as_deref(), usual(), Path::is_file)
 }
 
-/// Runs `tailscale` with these arguments and gives back what it printed. It is stopped
-/// after `limit`, because some of its commands wait for the user when a feature is off.
-fn run(args: &[&str], limit: Duration) -> Result<String, String> {
+/// The `tailscale` command with these arguments, not started yet.
+fn command(args: &[&str]) -> Result<Command, String> {
     let exe = cli().ok_or("Tailscale is not installed on this computer.")?;
     let mut cmd = Command::new(exe);
     cmd.args(args);
@@ -85,6 +91,13 @@ fn run(args: &[&str], limit: Duration) -> Result<String, String> {
     // GUI failed to start" and still ends with success. An app started from Finder has no SHLVL.
     #[cfg(target_os = "macos")]
     cmd.env("SHLVL", "1");
+    Ok(cmd)
+}
+
+/// Runs `tailscale` with these arguments and gives back what it printed. It is stopped
+/// after `limit`, because some of its commands wait for the user when a feature is off.
+fn run(args: &[&str], limit: Duration) -> Result<String, String> {
+    let cmd = command(args)?;
     // its answers are read as a whole, and the status of a big tailnet is long
     let ended = crate::proc::run(cmd, limit, 16 << 20).map_err(|e| format!("Could not run Tailscale: {e}"))?;
     let Some(status) = ended.status else { return Err("Tailscale did not answer in time.".into()) };
@@ -143,7 +156,8 @@ pub enum Served {
     /// One thing only: everything on the port goes to this address. Ours looks like this.
     Proxy(String),
     /// Anything else: a text or a folder, another path beside or in place of "/", a plain
-    /// TCP forward, something served for as long as a command runs. Never ours to touch.
+    /// TCP forward, something served for as long as a command runs (this app's own
+    /// command is known by the app holding it, not by what is read here). Never ours to touch.
     Other,
 }
 
@@ -164,7 +178,7 @@ pub fn parse_served(json: &str, host: &str) -> Served {
     if tcp.is_empty() && web.is_empty() {
         return Served::Free;
     }
-    // ours is set with --bg; what a running command holds is that command's
+    // what a running command holds is that command's
     if tcp.len() + web.len() != background {
         return Served::Other;
     }
@@ -188,21 +202,57 @@ fn old_target(port: u16) -> String {
     format!("http://127.0.0.1:{port}")
 }
 
-/// What to do about the HTTPS port, from what is served on it now.
+/// What to do about the HTTPS port before the page is served on it, from what is there now.
 #[derive(Debug, PartialEq)]
 enum Plan {
-    Keep,
-    Map,
+    /// Free: serve.
+    Serve,
+    /// An entry an earlier version of this app left there for good: take it off, then serve.
+    Replace,
     LeaveAlone,
 }
 
 fn plan(now: &Served, port: u16, secret: &str) -> Plan {
     match now {
-        Served::Proxy(t) if *t == target(port, secret) => Plan::Keep,
-        Served::Proxy(t) if *t == old_target(port) => Plan::Map,
-        Served::Free => Plan::Map,
+        Served::Free => Plan::Serve,
+        now if ours(now, port, secret) => Plan::Replace,
         _ => Plan::LeaveAlone,
     }
+}
+
+/// Whether a `tailscale serve` command that is running now serves exactly this on our
+/// port: everything under this computer's name sent on to `to`, and nothing else there.
+pub fn held_by_a_command(json: &str, host: &str, to: &str) -> bool {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else { return false };
+    let port = HTTPS_PORT.to_string();
+    let name = format!("{host}:{port}");
+    let on_port = |part: &serde_json::Value| part["TCP"].as_object().is_some_and(|t| t.contains_key(&port)) || part["Web"].as_object().is_some_and(|w| w.keys().any(|k| k.ends_with(&format!(":{port}"))));
+    if on_port(&v) {
+        return false; // something kept for good is on the port too
+    }
+    let holders: Vec<&serde_json::Value> = v["Foreground"].as_object().into_iter().flat_map(|s| s.values()).filter(|part| on_port(part)).collect();
+    let [part] = holders.as_slice() else { return false };
+    let sites = part["Web"].as_object();
+    let handlers = sites.and_then(|w| w.get(&name)).and_then(|site| site["Handlers"].as_object());
+    sites.is_some_and(|w| w.len() == 1) && handlers.is_some_and(|h| h.len() == 1 && h.get("/").and_then(|h| h["Proxy"].as_str()) == Some(to))
+}
+
+/// The page on the tailnet, for as long as this is kept: the `tailscale serve` command
+/// that holds it. When it is dropped, or this app ends in any way, the page is off the
+/// tailnet at once.
+pub struct Serving(crate::proc::Tied);
+
+impl Serving {
+    /// When Tailscale stopped serving (it was restarted, signed out, or the command was
+    /// ended from outside): what the command said last. None while it serves.
+    pub fn ended(&mut self) -> Option<String> {
+        self.0.ended()
+    }
+}
+
+/// The page's address on the tailnet.
+pub fn address(net: &Tailnet) -> String {
+    format!("https://{}:{HTTPS_PORT}/", net.host)
 }
 
 /// Whether what is on the port is this app's own entry, which it may take off again.
@@ -210,22 +260,41 @@ fn ours(now: &Served, port: u16, secret: &str) -> bool {
     matches!(now, Served::Proxy(t) if *t == target(port, secret) || *t == old_target(port))
 }
 
-/// Puts the page that listens on `port` of this computer on the tailnet, and gives back
-/// its address. Leaves the port alone when something else is already served on it, and
-/// also when Tailscale would not say what is served: mapping blind could replace it.
-pub fn serve(net: &Tailnet, port: u16, secret: &str) -> Result<String, String> {
-    let served = run(&["serve", "status", "--json"], Duration::from_secs(8)).map_err(|why| format!("Tailscale did not say what it serves now, so nothing was changed: {}", why.lines().next().unwrap_or_default()))?;
+/// Puts the page that listens on `port` of this computer on the tailnet for as long as
+/// what comes back is kept, and gives its address. Leaves the port alone when something
+/// else is already served on it, and also when Tailscale would not say what is served:
+/// serving blind could replace it.
+pub fn serve(net: &Tailnet, port: u16, secret: &str) -> Result<(String, Serving), String> {
+    let status = || run(&["serve", "status", "--json"], Duration::from_secs(8));
+    let served = status().map_err(|why| format!("Tailscale did not say what it serves now, so nothing was changed: {}", why.lines().next().unwrap_or_default()))?;
     match plan(&parse_served(&served, &net.host), port, secret) {
-        Plan::Keep => {}
+        Plan::Serve => {}
         Plan::LeaveAlone => return Err(format!("Tailscale already serves something else on port {HTTPS_PORT} of this computer. Region Watch left it alone.")),
-        Plan::Map => {
-            run(&["serve", "--bg", &format!("--https={HTTPS_PORT}"), &target(port, secret)], Duration::from_secs(20))?;
+        Plan::Replace => {
+            run(&["serve", &format!("--https={HTTPS_PORT}"), "off"], Duration::from_secs(20))?;
         }
     }
-    Ok(format!("https://{}:{HTTPS_PORT}/", net.host))
+    let to = target(port, secret);
+    let cmd = command(&["serve", &format!("--https={HTTPS_PORT}"), &to])?;
+    let mut serving = Serving(crate::proc::Tied::spawn(cmd).map_err(|e| format!("Could not run Tailscale: {e}"))?);
+    // it is up when Tailscale says so; a command that gives up says why
+    let started = std::time::Instant::now();
+    loop {
+        if let Some(said) = serving.ended() {
+            return Err(refusal(&said));
+        }
+        if status().is_ok_and(|now| held_by_a_command(&now, &net.host, &to)) {
+            return Ok((address(net), serving));
+        }
+        if started.elapsed() > Duration::from_secs(20) {
+            return Err("Tailscale did not put the page on the tailnet in time.".into()); // dropping `serving` ends the command
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
 }
 
-/// Takes the page off the tailnet again, if it is ours that is served there.
+/// Takes off the tailnet an entry that a version up to 0.6.1 left there for good (`--bg`),
+/// if it is ours. What this version serves needs none of this: it ends with its command.
 /// True when nothing of ours is left on the port: it was taken off, or what is there is not
 /// ours. False when Tailscale did not say what is served, or did not take it off: then the
 /// removal is still owed.
@@ -265,9 +334,9 @@ mod tests {
     #[test]
     fn the_port_is_only_mapped_when_it_is_free_or_ours() {
         let to = |t: &str| Served::Proxy(t.into());
-        assert_eq!(plan(&Served::Free, 8766, "abc"), Plan::Map);
-        assert_eq!(plan(&to("http://127.0.0.1:8766/abc"), 8766, "abc"), Plan::Keep);
-        assert_eq!(plan(&to("http://127.0.0.1:8766"), 8766, "abc"), Plan::Map, "the mapping of an older version is replaced");
+        assert_eq!(plan(&Served::Free, 8766, "abc"), Plan::Serve);
+        assert_eq!(plan(&to("http://127.0.0.1:8766/abc"), 8766, "abc"), Plan::Replace, "an entry kept for good by 0.6.1 is taken off first");
+        assert_eq!(plan(&to("http://127.0.0.1:8766"), 8766, "abc"), Plan::Replace, "and so is the mapping of a still older version");
         assert_eq!(plan(&to("http://127.0.0.1:3000"), 8766, "abc"), Plan::LeaveAlone);
         assert_eq!(plan(&to("http://127.0.0.1:8766/other"), 8766, "abc"), Plan::LeaveAlone);
         assert_eq!(plan(&Served::Other, 8766, "abc"), Plan::LeaveAlone);
@@ -315,6 +384,34 @@ mod tests {
             assert_eq!(now, Served::Other, "{what}");
             assert_eq!(plan(&now, 8766, "abc"), Plan::LeaveAlone, "{what}: not mapped over");
             assert!(!ours(&now, 8766, "abc"), "{what}: not taken off");
+        }
+    }
+
+    /// The page is up when a running command serves exactly it on our port, as Tailscale
+    /// tells it (the answer of 1.106 on Linux, with another page kept for good on 443).
+    #[test]
+    fn the_page_is_up_when_a_running_command_holds_exactly_it() {
+        let host = "pc.example.ts.net";
+        let to = "http://127.0.0.1:8766/abc";
+        let other = r#""TCP":{"443":{"HTTPS":true}},"Web":{"pc.example.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:9001"}}}}"#;
+        let ours = |to: &str| format!(r#""s1":{{"TCP":{{"8443":{{"HTTPS":true}}}},"Web":{{"pc.example.ts.net:8443":{{"Handlers":{{"/":{{"Proxy":"{to}"}}}}}}}}}}"#);
+        let up = format!(r#"{{{other},"Foreground":{{{}}}}}"#, ours(to));
+        assert!(held_by_a_command(&up, host, to));
+        assert_eq!(parse_served(&up, host), Served::Other, "and to anyone who only reads the port it is a command's: never taken off as a left-over");
+        assert!(held_by_a_command(&format!(r#"{{"Foreground":{{{}}}}}"#, ours(to)), host, to));
+        for (what, json) in [
+            ("nothing served", "{}".to_string()),
+            ("only the page on 443", format!("{{{other}}}")),
+            ("another address", format!(r#"{{"Foreground":{{{}}}}}"#, ours("http://127.0.0.1:8766/other"))),
+            ("a command on another port", format!(r#"{{"Foreground":{{{}}}}}"#, ours(to).replace("8443", "10000"))),
+            ("another name", format!(r#"{{"Foreground":{{{}}}}}"#, ours(to).replace("pc.example", "other.example"))),
+            ("a second path beside it", format!(r#"{{"Foreground":{{{}}}}}"#, ours(to).replace(r#""/":"#, r#""/docs":{"Path":"/srv"},"/":"#))),
+            ("two commands on the port", format!(r#"{{"Foreground":{{{},{}}}}}"#, ours(to), ours(to).replace("\"s1\"", "\"s2\""))),
+            ("an entry kept for good on the port as well", format!(r#"{{"TCP":{{"8443":{{"HTTPS":true}}}},"Web":{{"pc.example.ts.net:8443":{{"Handlers":{{"/":{{"Proxy":"{to}"}}}}}}}},"Foreground":{{{}}}}}"#, ours(to))),
+            ("kept for good only, as 0.6.1 left it", format!(r#"{{"TCP":{{"8443":{{"HTTPS":true}}}},"Web":{{"pc.example.ts.net:8443":{{"Handlers":{{"/":{{"Proxy":"{to}"}}}}}}}}}}"#)),
+            ("no answer", "not json".to_string()),
+        ] {
+            assert!(!held_by_a_command(&json, host, to), "{what}");
         }
     }
 

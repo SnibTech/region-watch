@@ -72,6 +72,9 @@ struct Shared {
     pairing: pair::Pairing,
     /// The web page for other devices, while it is switched on and running.
     web: Mutex<Option<web::Web>>,
+    /// The page on the tailnet: the `tailscale serve` command that holds it there. It
+    /// ends with this app, however the app ends.
+    serving: Mutex<Option<tailnet::Serving>>,
     remote: Mutex<Remote>,
     /// Watches whose actions are running right now. A watch runs one batch at a time.
     acting: Mutex<HashSet<String>>,
@@ -919,6 +922,53 @@ fn take_off_with(dir: &std::path::Path, state: tailnet::State, unserve: impl FnO
     done
 }
 
+/// Keeps the page on the tailnet while its setting is on. What serves it is a command of
+/// Tailscale's that this app runs, and that ends when Tailscale is restarted, signed out
+/// or stopped; and at sign-in this app is often up before Tailscale is. So whenever the
+/// page should be on and is not, it is tried again: after 2 seconds, then 4, 8, and so
+/// on up to a minute, for as long as it takes. Settings says how it stands meanwhile.
+fn keep_serving(app: AppHandle, shared: App) {
+    std::thread::spawn(move || {
+        let (mut wait, mut next) = (Duration::from_secs(2), Instant::now());
+        loop {
+            std::thread::sleep(Duration::from_secs(2));
+            if !shared.config.held().settings.remote {
+                wait = Duration::from_secs(2);
+                continue;
+            }
+            let ended = shared.serving.held().as_mut().and_then(|s| s.ended());
+            if let Some(said) = &ended {
+                // nothing is on the tailnet any more: say so at once, then try
+                drop(shared.serving.held().take());
+                let why = said.lines().last().filter(|l| !l.trim().is_empty() && !l.contains("Ctrl+C")).map(|l| format!(" ({})", l.trim())).unwrap_or_default();
+                *shared.remote.held() = Remote { url: None, error: Some(format!("Tailscale stopped serving the page{why}. Region Watch is trying again.")) };
+                let _ = app.emit("state", ());
+                (wait, next) = (Duration::from_secs(2), Instant::now());
+            }
+            if shared.serving.held().is_some() {
+                wait = Duration::from_secs(2);
+                continue;
+            }
+            if Instant::now() < next {
+                continue;
+            }
+            let _turn = shared.switching.held();
+            // asked again now: it may have been switched, off or on, while this waited
+            if !shared.config.held().settings.remote || shared.serving.held().is_some() {
+                continue;
+            }
+            let before = shared.remote.held().error.clone();
+            if set_remote(&shared, true).is_err() {
+                next = Instant::now() + wait;
+                wait = (wait * 2).min(Duration::from_secs(60));
+            }
+            if shared.remote.held().error != before {
+                let _ = app.emit("state", ());
+            }
+        }
+    });
+}
+
 /// Now and then: when taking the entry off is owed and the page is still not up, tries
 /// again. Tailscale may have been started since.
 fn settle_serve(shared: App) {
@@ -943,6 +993,8 @@ fn set_remote(shared: &App, on: bool) -> Result<(), String> {
     let dir = shared.config_file.parent().map(PathBuf::from).unwrap_or_default();
     if !on {
         shared.pairing.drop_code(); // a code that was showing is no good once the page is off
+        // off the tailnet first (the command ends, and its entry with it), then off the port
+        drop(shared.serving.held().take());
         let was_up = shared.web.held().take().is_some();
         // also when the page never came up this time: its entry may be there from before
         if was_up || shared.config.held().settings.remote || dir.join(SERVE_OWED).is_file() {
@@ -972,10 +1024,19 @@ fn set_remote(shared: &App, on: bool) -> Result<(), String> {
                 }
             }
         }
-        tailnet::serve(&net, web::PORT, &secret)
+        // on already, and its command still runs: nothing to do
+        let mut serving = shared.serving.held();
+        if serving.as_mut().is_some_and(|s| s.ended().is_none()) {
+            return Ok(tailnet::address(&net));
+        }
+        *serving = None;
+        let (url, command) = tailnet::serve(&net, web::PORT, &secret)?;
+        *serving = Some(command);
+        Ok(url)
     };
     let result = up();
     if result.is_err() {
+        drop(shared.serving.held().take());
         // Nothing answers on the port from here on. Whatever else went wrong, an entry of
         // this app must not outlive that (the port's own case is settled above).
         shared.web.held().take();
@@ -2092,6 +2153,7 @@ fn main() {
                 push: push::Push::new(config_file.parent().map(PathBuf::from).unwrap_or_default()),
                 pairing: pair::Pairing::new(config_file.parent().map(PathBuf::from).unwrap_or_default()),
                 web: Mutex::new(None),
+                serving: Mutex::new(None),
                 remote: Mutex::new(Remote::default()),
                 acting: Mutex::new(HashSet::new()),
                 switching: Mutex::new(()),
@@ -2117,6 +2179,7 @@ fn main() {
             app.manage(update::Progress::default());
             app.manage(update::Outcome::default());
             settle_serve(shared.clone());
+            keep_serving(handle.clone(), shared.clone());
             let (for_updates, for_telling) = (shared.clone(), shared.clone());
             update::watch(handle.clone(), move || for_updates.config.held().settings.updates, move || for_telling.config.held().settings.notifications);
 
