@@ -250,7 +250,11 @@ pub fn raise(app: &str, title: &str) -> Option<Raised> {
     #[cfg(target_os = "macos")]
     {
         let win = all.iter().find(|w| w.id().ok() == Some(id))?;
-        if win.is_minimized().unwrap_or(false) {
+        // A minimised window is left alone: bringing its app forward would show another of
+        // its windows, or make it open a new one. The system does not say "minimised": it
+        // leaves "on the screen" out of what it tells about such a window, which reads as
+        // an error here, so no answer counts as minimised too.
+        if win.is_minimized().unwrap_or(true) {
             return None;
         }
         // the app the window belongs to, by the folder of the program that runs it
