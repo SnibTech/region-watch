@@ -20,6 +20,7 @@
   <a href="https://snibtech.github.io/region-watch/"><b>Website</b></a> ·
   <a href="https://github.com/SnibTech/region-watch/releases/latest"><b>Download</b></a> ·
   <a href="#use-cases">Use cases</a> ·
+  <a href="#automate-webhooks-and-commands">Automate</a> ·
   <a href="#build-it-yourself">Build</a> ·
   <a href="#contribute">Contribute</a>
 </p>
@@ -57,8 +58,8 @@ Then it sits in the tray (the menu bar on a Mac) and watches.
 - **Before and after, not a recording.** History shows the two pictures side by side, how much changed, and what each action did.
 - **Watches that follow a window.** The box is kept as a share of the window, so it holds its place through moves and resizes. Minimized or closed, the watch waits and carries on when the window is back.
 - **Conditions that cut the noise.** Ignore faint flicker, require the change to last, fire only on a colour, keep to working hours, set a quiet time between alerts.
-- **Call a web address.** A JSON POST with the watch, the time and the amount, with both pictures attached if you want. That reaches chat apps, home automation and your own servers. Failed calls are retried.
-- **Run a program.** Started directly with your arguments, with the details of the change in its environment. No shell reads the line, and it is stopped after a minute together with everything it started.
+- **Webhooks: call any web address or API.** A JSON POST with the watch, the time and the amount, with both pictures attached if you want. That reaches chat apps, home automation and your own servers. Failed calls are retried.
+- **Run a command or script.** Started directly with your arguments, with the details of the change in its environment. No shell reads the line, and it is stopped after a minute together with everything it started.
 - **On your phone, without an app.** With [Tailscale](https://tailscale.com), a private page shows your watches and recent changes and sends notifications to the browser. Only your own devices can open it; it is never on the open internet.
 - **Your pictures stay with you.** Nothing is sent anywhere unless you set up an action that sends it. Old changes are cleaned up after the days you choose.
 - **Signed updates, on your word.** Only files with the right signature are accepted, and nothing installs by itself.
@@ -74,6 +75,10 @@ Then it sits in the tray (the menu bar on a Mac) and watches.
 | An overnight job that needs a next step | the status line | it turns to green, 22:00 to 06:00 | run your script |
 | A waiting room or match queue | the waiting message, behind other windows | more than 20% changes | notify |
 
+## Automate: webhooks and commands
+
+Every watch can do more than notify: give it a web address and it sends a webhook, give it a program and it runs it. Each action has a **Test** button, and History shows what every call answered.
+
 A web address receives this (or a multipart form with the two PNG files when you ask for the pictures):
 
 ```json
@@ -81,7 +86,19 @@ A web address receives this (or a multipart form with the two PNG files when you
   "time": "2026-12-10T02:14:07Z", "timeMs": 1796868847000, "percent": 64.2, "picture": { "width": 240, "height": 104 } }
 ```
 
-A program gets the same facts as environment variables: `REGION_WATCH_NAME`, `REGION_WATCH_PERCENT`, `REGION_WATCH_BEFORE`, `REGION_WATCH_AFTER` and more. The full list, the limits and the retry rules are in [TECHNICAL.md](TECHNICAL.md#triggers-when-a-change-counts-and-what-it-does).
+A program gets the same facts in its environment:
+
+```
+REGION_WATCH_NAME=Build status
+REGION_WATCH_ID=w1796860800000
+REGION_WATCH_TIME=1796868847000
+REGION_WATCH_PERCENT=64.2
+REGION_WATCH_BEFORE=…/before.png
+REGION_WATCH_AFTER=…/after.png
+REGION_WATCH_TEST=0
+```
+
+It is started directly, never through a shell, and stopped after 60 seconds with everything it started. A watch with an action fires at most every 5 seconds and 30 times an hour. The full list, the limits and the retry rules are in [TECHNICAL.md](TECHNICAL.md#triggers-when-a-change-counts-and-what-it-does).
 
 ## On your phone
 
