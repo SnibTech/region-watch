@@ -62,6 +62,7 @@ Then it sits in the tray (the menu bar on a Mac) and watches.
 - **Run a command or script.** Built the same way: the command, one argument per row, a folder, environment values, a time limit. No shell reads any of it, so a value from the change can never turn into extra arguments.
 - **Move a watch, don't remake it.** Click a watch to see its outline on the screen, drag or resize the area, or type exact numbers. Its history and actions stay.
 - **Delete what you don't need.** One change, a selection, or a watch's whole history, with the pictures.
+- **For AI agents and scripts.** Switched on in Settings, an agent on the same computer can make a watch, wait for a change and look at the pictures, over MCP or the command line. It cannot edit, delete or run anything. [How to connect one](#for-ai-agents-and-scripts).
 - **On your phone, without an app.** With [Tailscale](https://tailscale.com), a private page shows your watches and recent changes and sends notifications to the browser. Only your own devices can open it; it is never on the open internet.
 - **Your pictures stay with you.** Nothing is sent anywhere unless you set up an action that sends it. Old changes are cleaned up after the days you choose.
 - **Signed updates, on your word.** Only files with the right signature are accepted, and nothing installs by itself.
@@ -147,6 +148,55 @@ REGION_WATCH_TEST=0
 ```
 
 It is started directly, never through a shell, and stopped after the time you set (60 seconds unless you change it, 10 minutes at most) with everything it started. Web requests and commands run at most once every 5 seconds and 30 times an hour; every change is still recorded. The full list, the limits and the retry rules are in [TECHNICAL.md](TECHNICAL.md#triggers-when-a-change-counts-and-what-it-does).
+
+## For AI agents and scripts
+
+An agent or a script on the same computer can use Region Watch: make a watch, wait for a change, and look at the before and after pictures. It is off until you tick **Settings → Let command line tools and agents on this computer use Region Watch**, and Region Watch has to be running.
+
+It can list watches and open windows, make a watch, pause or resume one, wait for a change and read a change with its pictures. It cannot edit or delete anything, cannot add, change or run a web request or a command, and cannot change a setting. A watch it makes only records changes and notifies you.
+
+### Connect an agent
+
+With the switch ticked, **Connect an agent** under it shows the line for your computer, with a Copy button for each. Run one once in a terminal:
+
+```
+claude mcp add --scope user region-watch -- "<path>" mcp
+codex mcp add region-watch -- "<path>" mcp
+gemini mcp add -s user region-watch "<path>" mcp
+```
+
+`<path>` is the program itself:
+
+| System | Path |
+|---|---|
+| Windows | `%LOCALAPPDATA%\Region Watch\region-watch.exe` |
+| macOS | `/Applications/Region Watch.app/Contents/MacOS/region-watch` |
+| Linux, .deb | `region-watch` |
+| Linux, AppImage | the AppImage file itself |
+
+For the Claude desktop app, Cursor, VS Code and other apps, put this in the app's MCP settings (in Claude: Settings → Developer → Edit Config, then quit and open Claude again):
+
+```json
+{ "mcpServers": { "region-watch": { "command": "<path>", "args": ["mcp"] } } }
+```
+
+The ChatGPT desktop app reads the same settings as Codex, so the `codex` line sets it up too.
+
+The tools are `status`, `list_watches`, `list_windows`, `create_watch`, `pause_watch`, `wait_for_change` and `get_change`. When an agent asks for a change, its picture goes to that agent and through it to the AI service behind it; Region Watch itself still sends nothing anywhere.
+
+### From a script
+
+The same program answers on the command line with one line of JSON:
+
+```
+region-watch status
+region-watch windows
+region-watch add --name "Build" --region 100,250,400,120
+region-watch wait Build --timeout 600
+region-watch history Build --limit 5
+```
+
+Exit codes: 0 done (for `wait`: a change), 2 `wait` timed out, 3 Region Watch is not running or the switch is off, 1 anything else. A change smaller than the watch's threshold is not recorded, so watch a small area around what changes. Every command, answer and limit is in [TECHNICAL.md](TECHNICAL.md#from-the-command-line-for-scripts-and-agents).
 
 ## On your phone
 

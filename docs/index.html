@@ -422,7 +422,7 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
       <div class="ans">
         <ol>
           <li>Open Region Watch and tick <b>Settings → Let command line tools and agents on this computer use Region Watch</b>.</li>
-          <li>Under the switch, copy the line for your agent and run it once, or paste the JSON into the agent's settings. The line already holds the right path for your computer.</li>
+          <li>Under the switch, open <b>Connect an agent</b>, copy the line for your agent and run it once in a terminal, or copy the JSON into the agent's settings. The line already holds the right path for your computer.</li>
           <li>Ask the agent something like "watch the build window and tell me when it changes".</li>
         </ol>
         <p>Region Watch has to be running. Only you can tick the switch; an agent cannot turn it on.</p>
@@ -434,7 +434,7 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
       <div class="ans">
         <p>One line each, run once. The path below is the one on Windows; Settings shows the line for your own computer.</p>
         <p class="label">Claude Code</p>
-<pre><code>claude mcp add region-watch -- "%LOCALAPPDATA%\Region Watch\region-watch.exe" mcp</code></pre>
+<pre><code>claude mcp add --scope user region-watch -- "%LOCALAPPDATA%\Region Watch\region-watch.exe" mcp</code></pre>
         <p class="label">Codex (ChatGPT)</p>
 <pre><code>codex mcp add region-watch -- "%LOCALAPPDATA%\Region Watch\region-watch.exe" mcp</code></pre>
         <p class="label">Gemini CLI</p>
@@ -448,7 +448,7 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
       <div class="ans">
         <p class="label">Claude desktop app</p>
         <ol>
-          <li>Open <b>Settings → Developer → Edit Config</b>. It opens <code>claude_desktop_config.json</code>.</li>
+          <li>Open <b>Settings</b> from the Claude menu in the menu bar, then <b>Developer → Edit Config</b>. It opens <code>claude_desktop_config.json</code>.</li>
           <li>Add Region Watch under <code>mcpServers</code> (copy the JSON from Region Watch's Settings), and save.</li>
           <li>Quit Claude completely and open it again.</li>
         </ol>
@@ -501,6 +501,7 @@ args = ["mcp"]</code></pre>
       <summary>A watch the agent made records nothing</summary>
       <div class="ans">
         <p>A watch cannot see an area that Region Watch's own window lies on. Close or move the window; the agent is told the watch is waiting, and why.</p>
+        <p>A change smaller than the watch's threshold is not recorded either. A clock that rewrites a few digits is a tiny share of a whole window, so have the agent watch a small area around what changes.</p>
       </div>
     </details>
 
