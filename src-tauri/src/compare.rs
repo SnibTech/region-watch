@@ -189,6 +189,156 @@ pub fn window_now(app: &str, title: &str) -> Result<(Rect, RgbaImage), Miss> {
     Ok((place, img))
 }
 
+/// A window that was brought to the front for the user to see (to pick a part on it, or
+/// to show a watch's area on it), with what is needed to leave it as it was found.
+pub struct Raised {
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    id: u32,
+    /// It was minimised: it is minimised again when it is put back.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    minimised: bool,
+    /// Where it goes when it is opened, and whether that is maximised, as it was kept.
+    #[cfg(windows)]
+    kept: Option<windows_sys::Win32::UI::WindowsAndMessaging::WINDOWPLACEMENT>,
+}
+
+/// Brings the window a watch for `app` and `title` means to the front, opening it first
+/// when it is minimised. None when there is no such window, or when this system gives a
+/// program no way to do it: then everything goes on as without it.
+///
+/// Windows: the window itself, restored and made the front window; the system allows that
+/// to the program the user is working in, which this app is when a button was just pressed.
+/// X11: the window manager is asked, as a pager would ask it. macOS: the window's app is
+/// brought to the front, with whichever of its windows it had in front; a single window
+/// of another app, and a minimised one, can only be raised with the Accessibility
+/// permission, which this app does not ask for, so a minimised window is left alone.
+/// Wayland: no program may raise another's window.
+pub fn raise(app: &str, title: &str) -> Option<Raised> {
+    #[cfg(target_os = "linux")]
+    if crate::wayland::active() {
+        return None;
+    }
+    let all = xcap::Window::all().ok()?;
+    let own = std::process::id();
+    let open: Vec<_> = all.iter().filter(|w| w.pid().ok() != Some(own)).filter_map(|w| Some((w.id().ok()?, w.app_name().ok()?, w.title().unwrap_or_default()))).collect();
+    let id = match_window(&open, app, title)?;
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowPlacement, IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE, WINDOWPLACEMENT};
+        let handle = id as usize as windows_sys::Win32::Foundation::HWND;
+        // SAFETY: plain calls on a window handle the system just listed; a handle that has
+        // gone meanwhile makes them fail and nothing else.
+        unsafe {
+            let minimised = IsIconic(handle) != 0;
+            let mut kept: WINDOWPLACEMENT = std::mem::zeroed();
+            kept.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+            let known = GetWindowPlacement(handle, &mut kept) != 0;
+            if minimised {
+                ShowWindow(handle, SW_RESTORE); // to how it was kept: maximised stays maximised
+            }
+            // refused when this app is not the one in use: the window then stays where it is
+            SetForegroundWindow(handle);
+            Some(Raised { id, minimised, kept: known.then_some(kept) })
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let minimised = x11::hidden(id).unwrap_or(false);
+        x11::activate(id).ok()?;
+        Some(Raised { id, minimised })
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let win = all.iter().find(|w| w.id().ok() == Some(id))?;
+        if win.is_minimized().unwrap_or(false) {
+            return None;
+        }
+        // the app the window belongs to, by the folder of the program that runs it
+        let mut ps = std::process::Command::new("/bin/ps");
+        ps.args(["-o", "comm=", "-p", &win.pid().ok()?.to_string()]);
+        let said = crate::proc::run(ps, std::time::Duration::from_secs(3), crate::proc::KEPT).ok()?;
+        let program = String::from_utf8_lossy(&said.out).trim().to_string();
+        let bundle = &program[..program.find(".app/")? + 4];
+        let mut open = std::process::Command::new("/usr/bin/open");
+        open.arg("-a").arg(bundle);
+        crate::proc::run(open, std::time::Duration::from_secs(5), crate::proc::KEPT).ok()?.status.filter(|s| s.success())?;
+        Some(Raised { id, minimised: false })
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        let _ = id;
+        None
+    }
+}
+
+impl Raised {
+    /// Leaves the window as it was found: minimised again when it was, with the place and
+    /// the "maximised" it was kept with. A window that was open stays where it is.
+    pub fn put_back(self) {
+        if !self.minimised {
+            return;
+        }
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPlacement, ShowWindow, SW_SHOWMINNOACTIVE};
+            let handle = self.id as usize as windows_sys::Win32::Foundation::HWND;
+            // SAFETY: as in `raise`.
+            unsafe {
+                ShowWindow(handle, SW_SHOWMINNOACTIVE);
+                if let Some(mut kept) = self.kept {
+                    kept.showCmd = SW_SHOWMINNOACTIVE as u32;
+                    SetWindowPlacement(handle, &kept);
+                }
+            }
+        }
+        #[cfg(target_os = "linux")]
+        let _ = x11::minimise(self.id);
+    }
+}
+
+/// What an X11 window manager is asked for, in the words of the window manager hints
+/// every desktop follows (EWMH and ICCCM).
+#[cfg(target_os = "linux")]
+mod x11 {
+    use x11rb::connection::Connection as _;
+    use x11rb::protocol::xproto::{AtomEnum, ClientMessageEvent, ConnectionExt as _, EventMask};
+
+    type Fail = Box<dyn std::error::Error>;
+
+    /// One message about `window` to the window manager, which listens at the root window.
+    fn tell(window: u32, what: &[u8], data: [u32; 5]) -> Result<(), Fail> {
+        let (conn, screen) = x11rb::connect(None)?;
+        let root = conn.setup().roots.get(screen).ok_or("no screen")?.root;
+        let kind = conn.intern_atom(false, what)?.reply()?.atom;
+        let event = ClientMessageEvent::new(32, window, kind, data);
+        conn.send_event(false, root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, event)?;
+        conn.flush()?;
+        // the reply to a small request: the message has reached the server before this returns
+        conn.get_input_focus()?.reply()?;
+        Ok(())
+    }
+
+    /// To the front and in use, opened first when it is minimised. The "2" says a tool of
+    /// the user's asks, which window managers follow where they may refuse a program.
+    pub fn activate(window: u32) -> Result<(), Fail> {
+        tell(window, b"_NET_ACTIVE_WINDOW", [2, 0, 0, 0, 0])
+    }
+
+    /// Minimised, as the user's own button does it ("3" is the iconic state).
+    pub fn minimise(window: u32) -> Result<(), Fail> {
+        tell(window, b"WM_CHANGE_STATE", [3, 0, 0, 0, 0])
+    }
+
+    /// Whether the window is minimised now.
+    pub fn hidden(window: u32) -> Result<bool, Fail> {
+        let (conn, _) = x11rb::connect(None)?;
+        let state = conn.intern_atom(false, b"_NET_WM_STATE")?.reply()?.atom;
+        let hidden = conn.intern_atom(false, b"_NET_WM_STATE_HIDDEN")?.reply()?.atom;
+        let now = conn.get_property(false, window, state, AtomEnum::ATOM, 0, 64)?.reply()?;
+        Ok(now.value32().is_some_and(|mut atoms| atoms.any(|a| a == hidden)))
+    }
+}
+
 /// The window a watch for `app` and `title` means, for picking a part of it: where it is
 /// and its picture, as `window_now` gives them. A minimised window has no picture: on
 /// Windows it is opened for the moment of the picture, without taking the keyboard, and
@@ -310,6 +460,34 @@ mod tests {
         match window_for_pick(&app, &title) {
             Ok((place, img)) => println!("PICKED place {}x{} at {},{} picture {}x{}", place.w, place.h, place.x, place.y, img.width(), img.height()),
             Err(e) => println!("PICKED nothing: {e}"),
+        }
+    }
+    /// By hand: brings the window named as above to the front for some seconds, as "Pick on
+    /// the window" and "Show on screen" do, then leaves it as it was found. With
+    /// `REGION_WATCH_PICK_MINIMISE` (X11) the window is minimised first.
+    #[test]
+    #[ignore]
+    fn raises_a_window_for_a_look() {
+        let (Ok(app), Ok(title)) = (std::env::var("REGION_WATCH_PICK_APP"), std::env::var("REGION_WATCH_PICK_TITLE")) else { return };
+        #[cfg(target_os = "linux")]
+        if std::env::var_os("REGION_WATCH_PICK_MINIMISE").is_some() {
+            let all = xcap::Window::all().unwrap();
+            let open: Vec<_> = all.iter().filter_map(|w| Some((w.id().ok()?, w.app_name().ok()?, w.title().unwrap_or_default()))).collect();
+            let id = match_window(&open, &app, &title).expect("the window is open");
+            x11::minimise(id).unwrap();
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            println!("RAISE minimised first: hidden {:?}", x11::hidden(id).ok());
+        }
+        match raise(&app, &title) {
+            Some(raised) => {
+                println!("RAISE done, it was minimised: {}", raised.minimised);
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                println!("RAISE picture: {:?}", window_now(&app, &title).map(|(place, img)| (place.w, place.h, img.width(), img.height())).map_err(|_| "none"));
+                std::thread::sleep(std::time::Duration::from_secs(4));
+                raised.put_back();
+                println!("RAISE put back");
+            }
+            None => println!("RAISE nothing: no such window, or this system does not allow it"),
         }
     }
     use image::Rgba;
