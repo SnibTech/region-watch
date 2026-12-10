@@ -13,16 +13,18 @@
 <p align="center">
   <a href="https://github.com/SnibTech/region-watch/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/SnibTech/region-watch?label=latest&color=F2A93B"></a>
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-7DDBA9"></a>
-  <img alt="Windows and macOS" src="https://img.shields.io/badge/runs%20on-Windows%20%C2%B7%20macOS-A3AAB4">
+  <img alt="Runs on Windows, macOS and Linux" src="https://img.shields.io/badge/runs%20on-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-A3AAB4">
 </p>
 
 <p align="center">
   <a href="https://snibtech.github.io/region-watch/"><b>Website</b></a> ·
   <a href="https://github.com/SnibTech/region-watch/releases/latest"><b>Download</b></a> ·
+  <a href="#install">Install</a> ·
   <a href="#use-cases">Use cases</a> ·
   <a href="#automate-webhooks-and-commands">Automate</a> ·
-  <a href="#build-it-yourself">Build</a> ·
-  <a href="#contribute">Contribute</a>
+  <a href="#for-ai-agents-and-scripts">Agents</a> ·
+  <a href="#on-your-phone">Phone</a> ·
+  <a href="#build-it-yourself">Build</a>
 </p>
 
 <p align="center">
@@ -35,9 +37,46 @@
 |---|---|---|
 | **Windows** | [`Region.Watch_…_x64-setup.exe`](https://github.com/SnibTech/region-watch/releases/latest) | Windows 10 or 11, 64-bit |
 | **macOS** | [`Region.Watch_…_aarch64.dmg`](https://github.com/SnibTech/region-watch/releases/latest) | Apple Silicon, macOS 12.3 or newer. Signed with a Developer ID and notarized by Apple. |
-| **Linux** | [`Region.Watch_…_amd64.deb`](https://github.com/SnibTech/region-watch/releases/latest) or [`…_amd64.AppImage`](https://github.com/SnibTech/region-watch/releases/latest) | 64-bit. Ubuntu 24.04 (GNOME, KDE Plasma) and Fedora 45 (GNOME). [Install commands](#install-on-linux). |
+| **Linux** | [`Region.Watch_…_amd64.deb`](https://github.com/SnibTech/region-watch/releases/latest) or [`…_amd64.AppImage`](https://github.com/SnibTech/region-watch/releases/latest) | 64-bit. Tried on Ubuntu 24.04 (GNOME, KDE Plasma) and Fedora 45 (GNOME). |
 
-Free, no account. After the first install the app updates itself: it tells you when a newer version is out and installs it only when you press **Update now**: nothing is downloaded before that, and the update then runs inside the app with a progress bar.
+Free, no account.
+
+## Install
+
+### On Windows
+
+Run the `…_x64-setup.exe`. It installs for your user only and asks for no administrator rights. The installer is not code-signed yet, so Windows may show "Windows protected your PC": press **More info**, then **Run anyway**. Region Watch then lives in the tray, beside the clock.
+
+### On a Mac
+
+Open the `.dmg` and drag **Region Watch** to **Applications**. The first time you make a watch, macOS asks for the **Screen Recording** permission; allow it and open the app again. Region Watch then lives in the menu bar.
+
+### On Linux
+
+**Ubuntu and Debian**, with the `.deb`. The first line finds the newest release's file:
+
+```sh
+url=$(curl -s https://api.github.com/repos/SnibTech/region-watch/releases/latest | grep -o 'https://[^"]*_amd64\.deb"' | tr -d '"')
+curl -L -o region-watch.deb "$url"
+sudo apt install ./region-watch.deb
+```
+
+Then open **Region Watch** from the applications menu. To remove it: `sudo apt remove region-watch`.
+
+**Fedora and other distributions**, with the AppImage. Nothing is installed; the file is the app:
+
+```sh
+url=$(curl -s https://api.github.com/repos/SnibTech/region-watch/releases/latest | grep -o 'https://[^"]*_amd64\.AppImage"' | tr -d '"')
+curl -L -o RegionWatch.AppImage "$url"
+chmod +x RegionWatch.AppImage
+./RegionWatch.AppImage
+```
+
+Keep the file where you want the app to live: it updates itself in place. To remove it, delete the file.
+
+### Updates
+
+On every system the app looks for a newer version and tells you. Nothing is downloaded until you press **Update now**; then it installs inside the app and starts again by itself. On Linux the `.deb` asks for your password to do so.
 
 ## Why
 
@@ -60,12 +99,12 @@ Then it sits in the tray (the menu bar on a Mac) and watches.
 - **Conditions that cut the noise.** Ignore faint flicker, require the change to last, fire only on a colour, keep to working hours, set a quiet time between alerts.
 - **Send a web request to any address or API.** Build it the way you would in an API client: method, parameters, headers and a JSON, form or text body, with values from the change dropped in as `{{watch.name}}` or `{{percent}}`. Ready-made starts for Discord, Slack, Telegram, ntfy and Home Assistant, with both pictures attached if you want.
 - **Run a command or script.** Built the same way: the command, one argument per row, a folder, environment values, a time limit. No shell reads any of it, so a value from the change can never turn into extra arguments.
-- **Move a watch, don't remake it.** Click a watch to see its outline on the screen, drag or resize the area, or type exact numbers. Its history and actions stay.
+- **Move a watch, don't remake it.** Open a watch and press **Show on screen** to see its outline, drag or resize the area, or type exact numbers. Its history and actions stay.
 - **Delete what you don't need.** One change, a selection, or a watch's whole history, with the pictures.
 - **For AI agents and scripts.** Switched on in Settings, an agent on the same computer can make a watch, wait for a change and look at the pictures, over MCP or the command line. It cannot edit, delete or run anything. [How to connect one](#for-ai-agents-and-scripts).
-- **On your phone, without an app.** With [Tailscale](https://tailscale.com), a private page shows your watches and recent changes and sends notifications to the browser. Only your own devices can open it; it is never on the open internet.
+- **On your phone, without an app.** With [Tailscale](https://tailscale.com), a private page shows your watches and their changes and sends notifications to the browser. Each phone is paired once with a code, and you choose which watches it sees and which notify it. It is never on the open internet.
 - **Your pictures stay with you.** Nothing is sent anywhere unless you set up an action that sends it. Old changes are cleaned up after the days you choose.
-- **Signed updates, on your word.** Only files with the right signature are accepted, and nothing installs by itself.
+- **Signed updates, on your word.** The app tells you when a newer version is out. Nothing is downloaded until you press **Update now**; the update then runs inside the app with a progress bar, and only files with the right signature are accepted.
 
 ## Use cases
 
@@ -206,52 +245,30 @@ The page shows your watches, each with a page of its own for its changes and the
 
 New to Tailscale? [A short guide from nothing to a notification on your phone](docs/phone-guide.md).
 
-## Linux
+## Good to know
+
+- It compares pictures. It does not read text or numbers, so "tell me when the price is below 50" is not something it can do.
+- A command you set as an action runs with your rights on your computer.
+- Watching a single window works on Windows, macOS and Linux with X11. Bringing that window to the front, or picking a part on it, depends on what each system lets an app do.
+
+### Windows
+
+- Copy-protected video and a few games come out black and cannot be watched.
+
+### macOS
+
+- It needs the Screen Recording permission, which macOS asks for the first time you make a watch.
+- The download is for Apple Silicon. There is no Intel Mac build yet.
+
+### Linux
 
 <img src="docs/shots/linux-wayland.png" width="640" alt="Region Watch on Ubuntu 24.04: a watch on the clock, three recorded changes and a desktop notification.">
-
-Linux comes as a `.deb` and an AppImage, for Ubuntu 24.04 with GNOME or KDE Plasma, and Fedora 45 with GNOME (use the AppImage there).
-
-### Install on Linux
-
-**Ubuntu and Debian**, with the `.deb`. The first line finds the newest release's file:
-
-```sh
-url=$(curl -s https://api.github.com/repos/SnibTech/region-watch/releases/latest | grep -o 'https://[^"]*_amd64\.deb"' | tr -d '"')
-curl -L -o region-watch.deb "$url"
-sudo apt install ./region-watch.deb
-```
-
-Then open **Region Watch** from the applications menu. To remove it: `sudo apt remove region-watch`.
-
-**Fedora and other distributions**, with the AppImage. Nothing is installed; the file is the app:
-
-```sh
-url=$(curl -s https://api.github.com/repos/SnibTech/region-watch/releases/latest | grep -o 'https://[^"]*_amd64\.AppImage"' | tr -d '"')
-curl -L -o RegionWatch.AppImage "$url"
-chmod +x RegionWatch.AppImage
-./RegionWatch.AppImage
-```
-
-Keep the file where you want the app to live: it updates itself in place. To remove it, delete the file.
-
-### How it behaves on Linux
 
 - Watching a part of the screen works on Wayland, through the desktop's own screen sharing (you are asked once, and the desktop shows its sharing indicator while a watch runs), and on X11.
 - Watching a single window needs an X11 session; Wayland does not let an app follow another app's window.
 - On Wayland the app cannot know where its own window is, so its window lying over a watched area counts as a change.
 - Where the desktop shows no tray icons (GNOME on Fedora, unless you add an extension), closing the window minimises it instead of hiding it. To quit, untick "Keep watching when the window is closed" in Settings and close the window.
-- The AppImage updates itself; the `.deb` asks for your password to update.
-
-If something breaks on yours, [say so](https://github.com/SnibTech/region-watch/issues).
-
-## Good to know
-
-- It compares pictures. It does not read text or numbers, so "tell me when the price is below 50" is not something it can do.
-- On Windows, copy-protected video and a few games come out black and cannot be watched.
-- On a Mac it needs the Screen Recording permission, which macOS asks for the first time you make a watch.
-- The Mac download is for Apple Silicon. There is no Intel Mac build yet.
-- A command you set as an action runs with your rights on your computer.
+- It has been tried on Ubuntu 24.04 and Fedora 45 in virtual machines, and used less than the Windows and Mac builds. If something breaks on yours, [say so](https://github.com/SnibTech/region-watch/issues).
 
 ## Build it yourself
 
@@ -262,7 +279,7 @@ git clone https://github.com/SnibTech/region-watch.git
 cd region-watch
 npm install
 npm run tauri dev       # run from source
-npm run build           # installer on Windows, .app and .dmg on macOS
+npm run build           # installer on Windows, .app and .dmg on macOS, .deb and AppImage on Linux
 ```
 
 On a Mac, `npm run tauri dev` runs inside your terminal, so macOS asks the terminal for the Screen Recording permission. [More about the Mac](TECHNICAL.md#macos).
