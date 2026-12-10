@@ -190,12 +190,17 @@ const UNDER_OWN: &str = "Covered by the Region Watch window. Watching goes on wh
 /// How often the engine asks where the app's own window is.
 const OWN_EVERY: Duration = Duration::from_millis(300);
 
+/// The parts of the screen that are being watched.
+fn areas(cfg: &store::Config) -> Vec<Rect> {
+    cfg.watches.iter().filter(|w| w.enabled && w.window.is_none()).map(|w| Rect { x: w.x, y: w.y, w: w.w, h: w.h }).collect()
+}
+
 /// Where this app's main window is, in the units of a region, when it can be lying on one.
 /// Windows: wherever it shows (whether it is on top there is asked per area, see
 /// `own_on_top`). macOS and X11: only while it is the window in front, since a window
 /// behind others covers nothing and must not stop a watch. Wayland tells a program
 /// neither where its window is nor what is above it: nothing there.
-fn own_window(app: &AppHandle) -> Option<Rect> {
+fn own_window(app: &AppHandle, areas: &[Rect]) -> Option<Rect> {
     #[cfg(target_os = "linux")]
     if wayland::active() {
         return None;
@@ -204,11 +209,8 @@ fn own_window(app: &AppHandle) -> Option<Rect> {
     if !w.is_visible().unwrap_or(false) || w.is_minimized().unwrap_or(false) {
         return None;
     }
-    #[cfg(target_os = "macos")]
-    let in_front = w.is_focused().unwrap_or(false) || compare::own_in_front();
-    #[cfg(not(target_os = "macos"))]
-    let in_front = cfg!(windows) || w.is_focused().unwrap_or(false);
-    if !in_front {
+    let focused = w.is_focused().unwrap_or(false);
+    if !cfg!(any(windows, target_os = "macos")) && !focused {
         return None;
     }
     #[cfg(windows)]
@@ -236,8 +238,16 @@ fn own_window(app: &AppHandle) -> Option<Rect> {
         // a region is kept in points there (see `Rect`)
         let scale = w.scale_factor().ok()?;
         let (at, size) = (at.to_logical::<f64>(scale), size.to_logical::<f64>(scale));
-        return Some(with_shadow(Rect { x: at.x.floor() as i32, y: at.y.floor() as i32, w: size.width.ceil() as u32, h: size.height.ceil() as u32 }));
+        let place = with_shadow(Rect { x: at.x.floor() as i32, y: at.y.floor() as i32, w: size.width.ceil() as u32, h: size.height.ceil() as u32 });
+        // Without the keyboard it can still be the window in front (just back on its
+        // desktop). Listing the windows costs something, so only when it lies on an area.
+        #[cfg(target_os = "macos")]
+        let in_front = focused || (areas.iter().any(|a| overlap(&place, a).is_some()) && compare::own_in_front());
+        #[cfg(not(target_os = "macos"))]
+        let in_front = focused;
+        return in_front.then_some(place);
     }
+    let _ = areas;
     Some(if cfg!(windows) { Rect { x: at.x, y: at.y, w: size.width, h: size.height } } else { with_shadow(Rect { x: at.x, y: at.y, w: size.width, h: size.height }) })
 }
 
@@ -295,7 +305,7 @@ fn engine(app: AppHandle, shared: App) {
     let mut alerts: HashMap<String, Alerts> = HashMap::new();
     let mut next_sweep = Instant::now();
     let mut allowed = (access::allowed(), Instant::now());
-    let mut own: (Option<Rect>, Instant) = (own_window(&app), Instant::now()); // known before the first look
+    let mut own: (Option<Rect>, Instant) = (own_window(&app, &areas(&shared.config.held())), Instant::now()); // known before the first look
     loop {
         std::thread::sleep(Duration::from_millis(100));
         let cfg = shared.config.held().clone();
@@ -343,7 +353,7 @@ fn engine(app: AppHandle, shared: App) {
         // timed cover is for the moments around them and for the outline.
         let covered = PICKING.load(Ordering::SeqCst) || shared.covered.held().is_some_and(|until| Instant::now() < until);
         if own.1.elapsed() >= OWN_EVERY {
-            own = (own_window(&app), Instant::now());
+            own = (own_window(&app, &areas(&cfg)), Instant::now());
         }
         for w in cfg.watches.iter().filter(|w| w.enabled) {
             if covered && w.window.is_none() {
