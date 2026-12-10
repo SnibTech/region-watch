@@ -217,7 +217,7 @@ pub fn watch(app: AppHandle, wanted: impl Fn() -> bool + Send + 'static, notifie
             if wanted() {
                 if let Ok(Some(version)) = tauri::async_runtime::block_on(check(&app)) {
                     if tell(&mut told, &version, notifies()) {
-                        let body = format!("Version {version} is ready. Open Region Watch to update.");
+                        let body = format!("Version {version} is available. Nothing is downloaded until you press Update now in Region Watch.");
                         crate::notify(&app, "Region Watch update", &body);
                     }
                 }

@@ -194,7 +194,7 @@ function updateBanner() {
   if (state.updated) return `<div class="banner long${state.updated.ok ? ' good' : ' bad'}" role="status"><span>${esc(state.updated.text)}</span><div class="acts"><button type="button" class="btn small" data-do="updated-ok">OK</button></div></div>`;
   if (state.updating) return `<div class="banner long"><span>Updating to version ${esc(state.update || '')}</span>${updateBar()}</div>`;
   if (!state.update) return '';
-  return `<div class="banner"><span>Version ${esc(state.update)} is ready. It is downloaded and installed here, then Region Watch starts again.</span><button type="button" class="btn small" data-do="update">Update now</button></div>`;
+  return `<div class="banner"><span>Version ${esc(state.update)} is available. Nothing is downloaded until you press Update now.</span><button type="button" class="btn small" data-do="update">Update now</button></div>`;
 }
 
 // The bar and its line are changed where they stand: the page is not drawn again for every step.
@@ -1161,7 +1161,7 @@ function renderSettings() {
     <h2>Updates</h2>
     <label class="check"><input type="checkbox" data-key="updates"${s.updates ? ' checked' : ''}> Look for updates</label>
     ${state.updating ? `<p class="small muted">Updating to version ${esc(state.update || '')}. This is version ${esc(state.version)}.</p>${updateBar()}` : ''}
-    <div class="line"${state.updating ? ' hidden' : ''}>${state.update ? '<button type="button" class="btn small" data-do="update">Update now</button>' : '<button type="button" class="btn small" data-do="check">Check for updates</button>'}<span class="small muted" id="update-note">${state.update ? `Version ${esc(state.update)} is ready. This is version ${esc(state.version)}.` : `This is version ${esc(state.version)}.`}</span></div>
+    <div class="line"${state.updating ? ' hidden' : ''}>${state.update ? '<button type="button" class="btn small" data-do="update">Update now</button>' : '<button type="button" class="btn small" data-do="check">Check for updates</button>'}<span class="small muted" id="update-note">${state.update ? `Version ${esc(state.update)} is available, not downloaded yet. This is version ${esc(state.version)}.` : `This is version ${esc(state.version)}.`}</span></div>
     <h2>About</h2>
     <div class="line small muted"><span>Pictures stay on this computer. Region Watch is made by Nando Sangenetto.</span><button type="button" class="link push" data-do="site">Project page</button></div>`;
   for (const d of $$('#settings details')) d.open = open.includes(d.dataset.k);
