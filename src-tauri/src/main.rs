@@ -730,6 +730,50 @@ fn show_main(app: &AppHandle) {
     }
 }
 
+/// Linux: what was on each screen when the picker opened, shown on its sheet. A see-through
+/// window is not something every Linux desktop draws, so the sheet carries the picture
+/// itself. On Wayland also where the pictured screen sits, for the region's place.
+#[cfg(target_os = "linux")]
+static BACKDROPS: Mutex<Vec<Option<String>>> = Mutex::new(Vec::new());
+#[cfg(target_os = "linux")]
+static PICKED_ON: Mutex<Option<Rect>> = Mutex::new(None);
+
+/// Wayland: makes sure the screen is shared and has sent a picture, asking the desktop for
+/// it when needed, and waits for the user's answer there.
+#[cfg(target_os = "linux")]
+async fn shared_screen() -> Result<Rect, String> {
+    wayland::ask_again(); // pressing the button is the user's word to ask once more
+    let asked = Instant::now();
+    loop {
+        let _ = compare::capture(Rect { x: 0, y: 0, w: 1, h: 1 });
+        if let Some(first) = wayland::screens().first() {
+            return Ok(*first);
+        }
+        if wayland::status() == "stopped" {
+            return Err(wayland::REFUSED.into());
+        }
+        if asked.elapsed() > Duration::from_secs(120) {
+            return Err("The screen was not shared, so there is nothing to pick from yet.".into());
+        }
+        tokio_sleep(Duration::from_millis(300)).await;
+    }
+}
+
+/// The picture a picker sheet lies on, when it has one.
+#[tauri::command]
+fn picker_backdrop(window: WebviewWindow) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        let i: usize = window.label().strip_prefix("picker-")?.parse().ok()?;
+        return BACKDROPS.held().get(i).cloned().flatten();
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = window;
+        None
+    }
+}
+
 /// Hides the main window and puts one dim sheet over every monitor to drag a rectangle on.
 #[tauri::command]
 async fn start_picker(app: AppHandle) -> Result<(), String> {
@@ -739,18 +783,31 @@ async fn start_picker(app: AppHandle) -> Result<(), String> {
         return Err(access::DENIED.into());
     }
     close_pickers(&app);
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.hide();
-    }
-    let mut monitors = app.available_monitors().map_err(|e| e.to_string())?;
     // Wayland does not let a program place its windows: one sheet, which the desktop makes
-    // full screen on the screen in use.
+    // full screen, showing the shared screen (the first one when several are shared).
     #[cfg(target_os = "linux")]
     let wayland = wayland::active();
     #[cfg(not(target_os = "linux"))]
     let wayland = false;
+    #[cfg(target_os = "linux")]
+    let on_screen = if wayland { Some(shared_screen().await?) } else { None };
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.hide();
+    }
+    let mut monitors = app.available_monitors().map_err(|e| e.to_string())?;
     if wayland {
         monitors.truncate(1);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        // once this app's own window is off the screen, take the pictures the sheets show
+        tokio_sleep(Duration::from_millis(500)).await;
+        let places: Vec<Rect> = match on_screen {
+            Some(screen) => vec![screen],
+            None => monitors.iter().map(|m| Rect { x: m.position().x, y: m.position().y, w: m.size().width, h: m.size().height }).collect(),
+        };
+        *PICKED_ON.held() = on_screen;
+        *BACKDROPS.held() = places.iter().map(|r| compare::capture(*r).ok().and_then(|img| data_url(&img))).collect();
     }
     for (i, m) in monitors.iter().enumerate() {
         let built = WebviewWindowBuilder::new(&app, format!("picker-{i}"), WebviewUrl::App("picker.html".into()))
@@ -806,8 +863,8 @@ async fn picker_done(app: AppHandle, window: WebviewWindow, x: i32, y: i32, w: u
     #[cfg(target_os = "linux")]
     let rect = if wayland::active() {
         let scale = window.scale_factor().map_err(|e| e.to_string())?;
-        let screen = window.current_monitor().ok().flatten().map(|m| m.position().to_logical::<f64>(m.scale_factor())).unwrap_or(tauri::LogicalPosition::new(0.0, 0.0));
-        Rect { x: (screen.x + x as f64 / scale).round() as i32, y: (screen.y + y as f64 / scale).round() as i32, w: (w as f64 / scale).round() as u32, h: (h as f64 / scale).round() as u32 }
+        let screen = PICKED_ON.held().unwrap_or(Rect { x: 0, y: 0, w: 0, h: 0 });
+        Rect { x: (screen.x as f64 + x as f64 / scale).round() as i32, y: (screen.y as f64 + y as f64 / scale).round() as i32, w: (w as f64 / scale).round() as u32, h: (h as f64 / scale).round() as u32 }
     } else {
         rect
     };
@@ -821,6 +878,11 @@ async fn picker_done(app: AppHandle, window: WebviewWindow, x: i32, y: i32, w: u
     close_pickers(&app);
     // Give the sheets a moment to leave the screen, so the preview shows what was under them.
     tokio_sleep(Duration::from_millis(250)).await;
+    // Wayland: the shared screen's pictures come a few times a second, so wait for the next.
+    #[cfg(target_os = "linux")]
+    if wayland::active() {
+        tokio_sleep(Duration::from_millis(600)).await;
+    }
     let preview = compare::capture(rect).ok().and_then(|img| data_url(&img));
     show_main(&app);
     let _ = app.emit_to("main", "picked", json!({ "x": rect.x, "y": rect.y, "w": rect.w, "h": rect.h, "preview": preview }));
@@ -880,7 +942,7 @@ fn main() {
             check_update,
             install_update,
             choose_folder,
-            open_folder, open_site, share_again,
+            open_folder, open_site, share_again, picker_backdrop,
             request_screen_access,
             list_windows,
             window_preview,

@@ -6,6 +6,12 @@ const dim = document.getElementById('dim');
 let start = null;
 let done = false;
 
+// Linux: the sheet shows a picture of the screen as it was, because a see-through window
+// is not drawn everywhere. Elsewhere there is none and the real screen shows through.
+invoke('picker_backdrop').then((picture) => {
+  if (picture) document.body.style.background = `#000 url("${picture}") 0 0 / 100% 100% no-repeat`;
+}).catch(() => {});
+
 const rect = (e) => ({
   left: Math.min(start.x, e.clientX),
   top: Math.min(start.y, e.clientY),

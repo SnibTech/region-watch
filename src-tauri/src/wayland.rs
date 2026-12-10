@@ -210,6 +210,20 @@ pub fn capture(r: Rect) -> Result<RgbaImage, String> {
     Err(if starting { STARTING } else { NOT_SHARED }.into())
 }
 
+/// The shared screens that have a picture, each as its place on the desktop.
+pub fn screens() -> Vec<Rect> {
+    let State::On { screens, .. } = &share().state else { return Vec::new() };
+    screens
+        .iter()
+        .filter_map(|s| {
+            let held = s.frame.lock().unwrap_or_else(|e| e.into_inner());
+            let frame = held.as_ref()?;
+            let (w, h) = if s.w == 0 || s.h == 0 { (frame.w as u32, frame.h as u32) } else { (s.w, s.h) };
+            Some(Rect { x: s.x, y: s.y, w, h })
+        })
+        .collect()
+}
+
 /// What the desktop answered: each shared screen's PipeWire node, place and size.
 type Shared = Vec<(u32, (i32, i32), (u32, u32))>;
 
