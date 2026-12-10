@@ -179,20 +179,53 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
 .guide td { vertical-align: top; padding: 12px 16px 12px 0; border-top: 1px solid var(--line); color: var(--soft); }
 .guide td:first-child { color: var(--text); width: 42%; }
 .guide .fine { margin-top: 20px; }
+.ic { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.top nav a { display: inline-flex; align-items: center; gap: 7px; }
+.top nav a .ic { color: var(--muted); }
+.top nav a:hover .ic { color: var(--amber-text); }
+.btn { flex-direction: row; align-items: center; gap: 14px; }
+.btn .t { display: flex; flex-direction: column; min-width: 0; }
+.btn .ic { width: 24px; height: 24px; }
+.guide h3 { display: flex; align-items: center; gap: 10px; }
+.guide h3 .ic { width: 20px; height: 20px; color: var(--amber-text); }
+.guide .os { list-style: none; margin: 6px 0 0 -22px; padding: 14px 16px; background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--amber); border-radius: 10px; display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); }
+.guide .tag { display: inline-flex; align-items: center; gap: 7px; justify-self: start; font: 600 11px/1 var(--mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--amber-text); background: var(--amber-bg); border-radius: 999px; padding: 6px 10px 6px 8px; white-space: nowrap; }
+.guide .tag .ic { width: 14px; height: 14px; }
+.guide td .tag { margin-right: 8px; vertical-align: 1px; }
+.guide .os pre { margin: 0; }
+.guide .need { list-style: none; padding: 0; }
+.guide .need li { display: flex; gap: 12px; align-items: flex-start; }
+.guide .need .ic { width: 20px; height: 20px; color: var(--amber-text); margin-top: 3px; }
 </style>
 </head>
 <body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <symbol id="i-win" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M3 5.1 10.6 4v7.4H3zM11.6 3.9 21 2.5v8.9h-9.400zM3 12.400h7.600v7.500L3 18.800zM11.600 12.400H21v9.100l-9.400-1.400z"/></symbol>
+  <symbol id="i-mac" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M13 3.5c.73-.83 1.94-1.46 2.94-1.5.13 1.17-.34 2.35-1.04 3.19-.69.85-1.83 1.51-2.95 1.42-.15-1.15.41-2.35 1.05-3.11z"/></symbol>
+  <symbol id="i-linux" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" fill-rule="evenodd" d="M12 2c-2.200 0-3.600 1.700-3.600 4 0 1.300.2 2.300-.5 3.600C6.700 11.800 5 14.200 5 17c0 1 .2 1.800.6 2.400L4 21.500h5.500c.8.3 1.600.5 2.500.5s1.700-.2 2.500-.5H20l-1.600-2.100c.4-.6.6-1.400.6-2.400 0-2.800-1.700-5.200-2.900-7.400-.7-1.300-.5-2.300-.5-3.600 0-2.300-1.400-4-3.600-4zm0 8.200c-1.800 0-3.400 3.100-3.400 6 0 2.300 1.400 3.800 3.400 3.800s3.400-1.500 3.400-3.800c0-2.900-1.600-6-3.400-6zM10.600 5.200a.8.8 0 1 0 0 1.600.8.8 0 0 0 0-1.600zm2.800 0a.8.8 0 1 0 0 1.600.8.8 0 0 0 0-1.600z"/><path fill="currentColor" stroke="none" d="M10.900 7.700h2.200L12 9z"/></symbol>
+  <symbol id="i-android" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" fill-rule="evenodd" d="M7.200 4.300 5.900 2.500l.8-.6 1.400 1.900A8 8 0 0 1 12 2.900c1.400 0 2.700.3 3.900.9l1.400-1.900.8.6-1.300 1.800A7.300 7.300 0 0 1 20 10.500H4a7.300 7.300 0 0 1 3.200-6.200zM8.700 6.600a.9.900 0 1 0 0 1.800.9.900 0 0 0 0-1.800zm6.600 0a.9.900 0 1 0 0 1.800.9.900 0 0 0 0-1.800zM4 12h16v6.500a2 2 0 0 1-2 2h-1.500V23h-2v-2.500h-5V23h-2v-2.500H6a2 2 0 0 1-2-2z"/></symbol>
+  <symbol id="i-github" viewBox="0 0 16 16"><path fill="currentColor" stroke="none" d="M8 0C3.580 0 0 3.580 0 8c0 3.540 2.290 6.530 5.470 7.590.4.070.55-.17.55-.38 0-.19-.01-.82-.01-1.490-2.010.37-2.530-.49-2.690-.94-.09-.23-.48-.94-.82-1.130-.28-.15-.68-.52-.01-.53.63-.01 1.080.58 1.230.82.72 1.210 1.870.87 2.330.66.070-.52.28-.87.51-1.070-1.780-.2-3.640-.89-3.640-3.950 0-.87.31-1.590.82-2.150-.08-.2-.36-1.020.08-2.120 0 0 .67-.21 2.200.82.64-.18 1.320-.27 2-.27.68 0 1.360.09 2 .27 1.530-1.040 2.200-.82 2.200-.82.44 1.100.16 1.920.08 2.120.51.56.82 1.270.82 2.150 0 3.070-1.870 3.750-3.650 3.950.29.25.54.73.54 1.480 0 1.070-.01 1.930-.01 2.200 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.420-3.580-8-8-8z"/></symbol>
+  <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+  <symbol id="i-features" viewBox="0 0 24 24"><rect x="4" y="4" width="6.500" height="6.500" rx="1.500"/><rect x="13.500" y="4" width="6.500" height="6.500" rx="1.500"/><rect x="4" y="13.500" width="6.500" height="6.500" rx="1.500"/><rect x="13.500" y="13.500" width="6.500" height="6.500" rx="1.500"/></symbol>
+  <symbol id="i-uses" viewBox="0 0 24 24"><path d="M9.500 18h5M10.500 21h3M12 3a6 6 0 0 0-4 10.500c.7.7 1 1.500 1 2.500h6c0-1 .3-1.800 1-2.500A6 6 0 0 0 12 3z"/></symbol>
+  <symbol id="i-automate" viewBox="0 0 24 24"><path d="M13 2.500 4.500 14H11l-1 7.500L18.500 10H12z"/></symbol>
+  <symbol id="i-agents" viewBox="0 0 24 24"><rect x="4" y="8" width="16" height="11" rx="3"/><path d="M12 8V5M9 13v1.500M15 13v1.500M2 13v2M22 13v2"/><circle cx="12" cy="3.800" r="1.200"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7 10.500l5 5 5-5M5 20h14"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4.500 20.500c.8-3.600 3.800-5.500 7.500-5.500s6.700 1.900 7.500 5.500"/></symbol>
+  <symbol id="i-phone" viewBox="0 0 24 24"><rect x="7" y="2.500" width="10" height="19" rx="2.500"/><path d="M11 18.500h2"/></symbol>
+  </g>
+</svg>
 
 <header class="top">
   <div class="wrap">
     <a class="brand" href="./"><img src="icon.png" alt="" width="28" height="28">Region Watch</a>
     <nav aria-label="Sections">
-      <a class="opt" href="./#features">Features</a>
-      <a class="opt" href="./#uses">Use cases</a>
-      <a class="opt" href="./#automate">Automate</a>
-      <a class="opt" href="./#linux">Linux</a>
-      <a href="./#download">Download</a>
-      <a href="https://github.com/SnibTech/region-watch">GitHub</a>
+      <a class="opt" href="./#features"><svg class="ic" aria-hidden="true"><use href="#i-features"/></svg>Features</a>
+      <a class="opt" href="./#uses"><svg class="ic" aria-hidden="true"><use href="#i-uses"/></svg>Use cases</a>
+      <a class="opt" href="./#automate"><svg class="ic" aria-hidden="true"><use href="#i-automate"/></svg>Automate</a>
+      <a class="opt" href="./#linux"><svg class="ic" aria-hidden="true"><use href="#i-linux"/></svg>Linux</a>
+      <a href="./#download"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg>Download</a>
+      <a href="https://github.com/SnibTech/region-watch"><svg class="ic" aria-hidden="true"><use href="#i-github"/></svg>GitHub</a>
     </nav>
   </div>
 </header>
@@ -204,10 +237,10 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
   <p class="intro">Get told on your phone when something on your computer's screen changes. It uses <a href="https://tailscale.com">Tailscale</a>, a free private network between your own devices, so nothing is put on the open internet and no phone app is needed. About 10 minutes the first time.</p>
 
   <h2>What you need</h2>
-  <ul>
-    <li>Region Watch on the computer (<a href="./#download">download</a>).</li>
-    <li>A Tailscale account. The free plan is enough.</li>
-    <li>Tailscale on the computer and on the phone, both signed in as the same person.</li>
+  <ul class="need">
+    <li><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span>Region Watch on the computer (<a href="./#download">download</a>).</span></li>
+    <li><svg class="ic" aria-hidden="true"><use href="#i-user"/></svg><span>A Tailscale account. The free plan is enough.</span></li>
+    <li><svg class="ic" aria-hidden="true"><use href="#i-phone"/></svg><span>Tailscale on the computer and on the phone, both signed in as the same person.</span></li>
   </ul>
 
   <h2><span class="n">1</span>Set up Tailscale</h2>
@@ -215,7 +248,7 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
     <li>Install Tailscale on the computer from <a href="https://tailscale.com/download">tailscale.com/download</a> and sign in.</li>
     <li>Install the Tailscale app on the phone and sign in with the same account.</li>
     <li>In the <a href="https://login.tailscale.com/admin/dns">Tailscale admin console</a>, under <b>DNS</b>, turn on <b>MagicDNS</b> and <b>HTTPS Certificates</b>. Browsers only allow notifications from a page with a real certificate, and this is what gives your computer one.</li>
-    <li>Linux only, once: let your user change what Tailscale serves.
+    <li class="os"><span class="tag"><svg class="ic" aria-hidden="true"><use href="#i-linux"/></svg>Linux only</span>Once, let your user change what Tailscale serves:
 <pre><code>sudo tailscale set --operator=$USER</code></pre></li>
   </ol>
 
@@ -237,7 +270,7 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
   <h2><span class="n">4</span>Open it on the phone and turn on notifications</h2>
   <div class="two">
     <div class="card">
-      <h3>Android</h3>
+      <h3><svg class="ic" aria-hidden="true"><use href="#i-android"/></svg>Android</h3>
       <ol>
         <li>Check that Tailscale is connected on the phone.</li>
         <li>Point the camera at the QR code and open the page in Chrome.</li>
@@ -245,7 +278,7 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
       </ol>
     </div>
     <div class="card">
-      <h3>iPhone and iPad</h3>
+      <h3><svg class="ic" aria-hidden="true"><use href="#i-mac"/></svg>iPhone and iPad</h3>
       <ol>
         <li>Check that Tailscale is connected on the phone.</li>
         <li>Point the camera at the QR code and open the page in Safari.</li>
@@ -283,7 +316,7 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
     <thead><tr><th>What you see</th><th>What to do</th></tr></thead>
     <tbody>
       <tr><td>The switch is greyed out</td><td>Read the line under it; usually Tailscale is not connected or HTTPS certificates are off.</td></tr>
-      <tr><td>"Tailscale only lets the administrator change what it serves"</td><td>Linux: run the command from step 1.</td></tr>
+      <tr><td>"Tailscale only lets the administrator change what it serves"</td><td><span class="tag"><svg class="ic" aria-hidden="true"><use href="#i-linux"/></svg>Linux</span>Run the command from step 1.</td></tr>
       <tr><td>The page does not open on the phone</td><td>Connect Tailscale on the phone, signed in with the same account as the computer.</td></tr>
       <tr><td>"Only the owner of this computer can open Region Watch"</td><td>The phone is signed in to Tailscale as someone else.</td></tr>
       <tr><td>No <b>Turn on notifications</b> button on an iPhone</td><td>Add the page to the Home Screen and open it from there.</td></tr>
