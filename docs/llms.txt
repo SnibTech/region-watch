@@ -19,6 +19,7 @@ Systems: Windows 10 and 11 (64-bit); macOS 12.3 or newer on Apple Silicon (signe
 
 - [README](https://raw.githubusercontent.com/SnibTech/region-watch/main/README.md): what the app does, how to use it, web requests and commands with their values, Linux install commands
 - [Technical reference](https://raw.githubusercontent.com/SnibTech/region-watch/main/TECHNICAL.md): how comparing, triggers, the phone page, updates and each system's screen capture are built
+- [Phone guide](https://snibtech.github.io/region-watch/phone-guide.html): step by step, Tailscale and notifications on a phone
 - [Contributing](https://raw.githubusercontent.com/SnibTech/region-watch/main/CONTRIBUTING.md): how to build it and what must stay true
 
 ## Download
