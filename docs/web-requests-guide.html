@@ -200,7 +200,30 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
 .guide .need { list-style: none; padding: 0; }
 .guide .need li { display: flex; gap: 12px; align-items: flex-start; }
 .guide .need .ic { width: 20px; height: 20px; color: var(--amber-text); margin-top: 3px; }
+/* steps, code blocks, file names: shared by the guides and the questions */
+.guide ol, .faq .ans ol { list-style: none; padding: 0; gap: 0; counter-reset: step; }
+.guide ol > li:not(.os), .faq .ans ol > li { counter-increment: step; position: relative; padding: 4px 0 20px 46px; min-height: 30px; }
+.guide ol > li:not(.os):last-child, .faq .ans ol > li:last-child { padding-bottom: 0; }
+.guide ol > li:not(.os)::before, .faq .ans ol > li::before { content: counter(step); position: absolute; left: 0; top: 0; width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; font: 600 13px/1 var(--mono); color: var(--amber-text); background: var(--amber-bg); border: 1px solid color-mix(in srgb, var(--amber) 45%, transparent); }
+.guide ol > li:not(.os):not(:last-child)::after, .faq .ans ol > li:not(:last-child)::after { content: ""; position: absolute; left: 14.5px; top: 36px; bottom: 6px; width: 1px; background: var(--line-strong); }
+.guide ol > li.os { margin: 0 0 0 46px; }
+.guide .card ol > li { padding-left: 42px; }
+.cb { min-width: 0; margin-top: 10px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--well); overflow: hidden; }
+.guide .wrap > .cb, .faq .ans > .cb { margin-top: 0; }
+.cb-h { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 6px 6px 14px; background: var(--panel); border-bottom: 1px solid var(--line); font: 600 11px/1 var(--mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); }
+.cb-h button { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 0 10px; font: 600 12px/1 var(--mono); letter-spacing: 0; text-transform: none; color: var(--soft); background: var(--raised); border: 1px solid var(--line-strong); border-radius: 6px; cursor: pointer; }
+.cb-h button:hover { color: var(--text); border-color: var(--amber); }
+.cb-h button:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+.cb-h button .ic { width: 14px; height: 14px; }
+.cb-h button.ok { color: #8FE0A8; border-color: #2F6B45; }
+.cb-h button.no { color: #FF9C8F; border-color: #7A3A33; }
+.guide .cb pre, .faq .ans .cb pre { margin: 0; padding: 14px 16px; border: 0; border-radius: 0; background: transparent; overflow-x: auto; font: 13px/1.65 var(--mono); color: var(--text); tab-size: 2; }
+.guide :not(pre) > code, .faq .ans :not(pre) > code { font: 0.88em var(--mono); color: var(--text); background: var(--well); border: 1px solid var(--line); border-radius: 5px; padding: 1px 6px; overflow-wrap: anywhere; }
+code.file { display: inline-flex; align-items: center; gap: 6px; vertical-align: -3px; white-space: nowrap; }
+.guide :not(pre) > code.file, .faq .ans :not(pre) > code.file { color: var(--amber-text); border-color: color-mix(in srgb, var(--amber) 35%, transparent); background: var(--amber-bg); overflow-wrap: normal; }
+code.file .ic { width: 13px; height: 13px; }
 </style>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "TechArticle", "headline": "Web requests, step by step", "description": "A guide to Region Watch web requests: call a webhook or any API when a part of your screen changes, with every value, limit and rule.", "url": "https://snibtech.github.io/region-watch/web-requests-guide.html", "inLanguage": "en", "image": "https://snibtech.github.io/region-watch/og.png", "dateModified": "2026-12-10", "author": {"@type": "Person", "name": "Nando Sangenetto", "url": "https://github.com/NandoSangenetto"}, "about": {"@type": "SoftwareApplication", "name": "Region Watch", "url": "https://snibtech.github.io/region-watch/", "applicationCategory": "UtilitiesApplication", "operatingSystem": "Windows, macOS, Linux"}}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Region Watch", "item": "https://snibtech.github.io/region-watch/"}, {"@type": "ListItem", "position": 2, "name": "Web requests, step by step", "item": "https://snibtech.github.io/region-watch/web-requests-guide.html"}]}]}</script>
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
@@ -217,12 +240,14 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
   <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7 10.500l5 5 5-5M5 20h14"/></symbol>
   <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4.500 20.500c.8-3.600 3.800-5.500 7.500-5.500s6.700 1.900 7.500 5.500"/></symbol>
   <symbol id="i-phone" viewBox="0 0 24 24"><rect x="7" y="2.500" width="10" height="19" rx="2.500"/><path d="M11 18.500h2"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5.500 15H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v.500"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></symbol>
   </g>
 </svg>
 
 <header class="top">
   <div class="wrap">
-    <a class="brand" href="./"><img src="icon.png" alt="" width="28" height="28">Region Watch</a>
+    <a class="brand" href="./"><img src="data:image/png;base64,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" alt="" width="28" height="28">Region Watch</a>
     <nav aria-label="Sections">
       <a class="opt" href="./#features"><svg class="ic" aria-hidden="true"><use href="#i-features"/></svg>Features</a>
       <a class="opt" href="./#uses"><svg class="ic" aria-hidden="true"><use href="#i-uses"/></svg>Use cases</a>
@@ -252,11 +277,12 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
     <li>In Discord, open the channel's settings, then <b>Integrations → Webhooks</b>, make a webhook and copy its address.</li>
     <li>In Region Watch, add a web request and choose <b>Start from… → Discord: a message</b>.</li>
     <li>Paste the webhook address. The method and the body are already filled in:
+<div class="cb"><div class="cb-h"><span>Web request</span><button type="button" aria-label="Copy: Web request"><svg class="ic" aria-hidden="true"><use href="#i-copy"/></svg><span aria-live="polite">Copy</span></button></div>
 <pre><code>POST  https://discord.com/api/webhooks/…
 
 {
   "content": "{{watch.name}} changed: {{percent}}% of the area, {{time.local}}"
-}</code></pre></li>
+}</code></pre></div></li>
     <li>Press <b>Test</b>. The message appears in the channel, and the card shows the answer.</li>
   </ol>
   <p>The parts in double braces are values from the change. They can go in the address, a parameter, a header or the body, and each is written safely for the place it lands in.</p>
@@ -304,6 +330,7 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
 
   <h3>"The change as JSON"</h3>
   <p>With this body the address receives the following, or a form with the two PNG files when you ask for the pictures:</p>
+<div class="cb"><div class="cb-h"><span>JSON</span><button type="button" aria-label="Copy: JSON"><svg class="ic" aria-hidden="true"><use href="#i-copy"/></svg><span aria-live="polite">Copy</span></button></div>
 <pre><code>{
   "app": "Region Watch",
   "test": false,
@@ -312,7 +339,7 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
   "timeMs": 1796868847000,
   "percent": 64.2,
   "picture": { "width": 240, "height": 104 }
-}</code></pre>
+}</code></pre></div>
 
   <h3>Limits and rules</h3>
   <ul>
@@ -334,5 +361,24 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
     <span><a href="https://github.com/SnibTech/region-watch">Source on GitHub</a> · <a href="https://github.com/SnibTech/region-watch/issues">Report a problem</a></span>
   </div>
 </footer>
+<script>
+// Copy buttons on the code blocks. The button says what happened, also when it could not copy.
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest && e.target.closest('.cb-h button');
+  if (!b) return;
+  const pre = b.closest('.cb').querySelector('pre');
+  const say = (text, cls) => {
+    const label = b.querySelector('span');
+    label.textContent = text; b.classList.add(cls);
+    clearTimeout(b._t); b._t = setTimeout(() => { label.textContent = 'Copy'; b.classList.remove('ok', 'no'); }, 1800);
+  };
+  try { await navigator.clipboard.writeText(pre.innerText.replace(/\n$/, '')); say('Copied', 'ok'); }
+  catch (_) {
+    const r = document.createRange(); r.selectNodeContents(pre);
+    const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+    say('Selected: press Ctrl+C', 'no');
+  }
+});
+</script>
 </body>
 </html>

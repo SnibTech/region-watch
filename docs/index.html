@@ -140,6 +140,9 @@ section h2 { font-size: clamp(26px, 3.4vw, 36px); line-height: 1.15; letter-spac
 .faq .ans ol, .faq .ans ul { padding-left: 20px; display: grid; gap: 6px; grid-template-columns: minmax(0, 1fr); }
 .faq .ans pre { margin: 0; padding: 12px 14px; background: var(--well); border: 1px solid var(--line); border-radius: 8px; overflow-x: auto; font: 13px/1.55 var(--mono); color: var(--soft); }
 .faq .ans .label { font: 600 11px/1 var(--mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--amber-text); margin-top: 6px; }
+.code .more { font-size: 14.5px; font-weight: 600; }
+.code .more a { text-decoration: none; }
+.code .more a:hover { text-decoration: underline; }
 .code .after { color: var(--soft); font-size: 14.5px; margin-top: auto; }
 .know { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 40px; margin-top: 28px; padding: 0; }
 .know li { list-style: none; color: var(--soft); font-size: 15px; padding-left: 18px; position: relative; }
@@ -178,7 +181,36 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
 .btn .sz { display: inline-block; min-width: 10ch; white-space: pre; }
 .btn .t { display: flex; flex-direction: column; min-width: 0; }
 .btn .ic { width: 24px; height: 24px; }
+/* steps, code blocks, file names: shared by the guides and the questions */
+.guide ol, .faq .ans ol { list-style: none; padding: 0; gap: 0; counter-reset: step; }
+.guide ol > li:not(.os), .faq .ans ol > li { counter-increment: step; position: relative; padding: 4px 0 20px 46px; min-height: 30px; }
+.guide ol > li:not(.os):last-child, .faq .ans ol > li:last-child { padding-bottom: 0; }
+.guide ol > li:not(.os)::before, .faq .ans ol > li::before { content: counter(step); position: absolute; left: 0; top: 0; width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; font: 600 13px/1 var(--mono); color: var(--amber-text); background: var(--amber-bg); border: 1px solid color-mix(in srgb, var(--amber) 45%, transparent); }
+.guide ol > li:not(.os):not(:last-child)::after, .faq .ans ol > li:not(:last-child)::after { content: ""; position: absolute; left: 14.5px; top: 36px; bottom: 6px; width: 1px; background: var(--line-strong); }
+.guide ol > li.os { margin: 0 0 0 46px; }
+.guide .card ol > li { padding-left: 42px; }
+.cb { min-width: 0; margin-top: 10px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--well); overflow: hidden; }
+.guide .wrap > .cb, .faq .ans > .cb { margin-top: 0; }
+.cb-h { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 6px 6px 14px; background: var(--panel); border-bottom: 1px solid var(--line); font: 600 11px/1 var(--mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); }
+.cb-h button { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 0 10px; font: 600 12px/1 var(--mono); letter-spacing: 0; text-transform: none; color: var(--soft); background: var(--raised); border: 1px solid var(--line-strong); border-radius: 6px; cursor: pointer; }
+.cb-h button:hover { color: var(--text); border-color: var(--amber); }
+.cb-h button:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+.cb-h button .ic { width: 14px; height: 14px; }
+.cb-h button.ok { color: #8FE0A8; border-color: #2F6B45; }
+.cb-h button.no { color: #FF9C8F; border-color: #7A3A33; }
+.guide .cb pre, .faq .ans .cb pre { margin: 0; padding: 14px 16px; border: 0; border-radius: 0; background: transparent; overflow-x: auto; font: 13px/1.65 var(--mono); color: var(--text); tab-size: 2; }
+.guide :not(pre) > code, .faq .ans :not(pre) > code { font: 0.88em var(--mono); color: var(--text); background: var(--well); border: 1px solid var(--line); border-radius: 5px; padding: 1px 6px; overflow-wrap: anywhere; }
+code.file { display: inline-flex; align-items: center; gap: 6px; vertical-align: -3px; white-space: nowrap; }
+.guide :not(pre) > code.file, .faq .ans :not(pre) > code.file { color: var(--amber-text); border-color: color-mix(in srgb, var(--amber) 35%, transparent); background: var(--amber-bg); overflow-wrap: normal; }
+code.file .ic { width: 13px; height: 13px; }
+.faq summary { padding: 18px 4px; }
+.faq .ans { padding: 2px 4px 28px 22px; gap: 14px; }
+.faq .ans .label { margin-top: 0; }
+.faq .ans .sub { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); padding: 16px 18px 18px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
+.faq .ans .sub h4 { margin: 0; font-size: 15px; color: var(--text); }
 </style>
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "FAQPage", "mainEntity": [{"@type": "Question", "name": "How do I let an agent use Region Watch?", "acceptedAnswer": {"@type": "Answer", "text": "Open Region Watch and tick Settings → Let command line tools and agents on this computer use Region Watch. Under the switch, open Connect an agent, copy the line for your agent and run it once in a terminal, or copy the JSON into the agent's settings. The line already holds the right path for your computer. Ask the agent something like \"watch the build window and tell me when it changes\". Region Watch has to be running. Only you can tick the switch; an agent cannot turn it on."}}, {"@type": "Question", "name": "Claude Code, Codex and Gemini in a terminal", "acceptedAnswer": {"@type": "Answer", "text": "One line each, run once. The path below is the one on Windows; Settings shows the line for your own computer. claude mcp add --scope user region-watch -- \"%LOCALAPPDATA%\\Region Watch\\region-watch.exe\" mcp codex mcp add region-watch -- \"%LOCALAPPDATA%\\Region Watch\\region-watch.exe\" mcp gemini mcp add -s user region-watch \"%LOCALAPPDATA%\\Region Watch\\region-watch.exe\" mcp On a Mac the program is \"/Applications/Region Watch.app/Contents/MacOS/region-watch\". On Linux it is region-watch from the .deb, or the AppImage file itself."}}, {"@type": "Question", "name": "Desktop apps: Claude, ChatGPT and others", "acceptedAnswer": {"@type": "Answer", "text": "Claude desktop app Open Settings from the Claude menu in the menu bar, then Developer → Edit Config. It opens claude_desktop_config.json. Add Region Watch under mcpServers (copy the JSON from Region Watch's Settings), and save. Quit Claude completely and open it again. { \"mcpServers\": { \"region-watch\": { \"command\": \"C:\\\\Users\\\\you\\\\AppData\\\\Local\\\\Region Watch\\\\region-watch.exe\", \"args\": [\"mcp\"] } } } ChatGPT desktop app It reads the same file as Codex, ~/.codex/config.toml, so the Codex line above sets it up too. By hand, add: [mcp_servers.region-watch] command = 'C:\\Users\\you\\AppData\\Local\\Region Watch\\region-watch.exe' args = [\"mcp\"] Gemini The Gemini app has no way to start a program on your computer. Use the Gemini CLI line above. Cursor, VS Code and other apps Paste the same JSON as for Claude into the app's MCP settings."}}, {"@type": "Question", "name": "What can the agent do, and what can it not?", "acceptedAnswer": {"@type": "Answer", "text": "It can list your watches and open windows, make a watch, pause or resume one, wait for a change and get the pictures of a change. It cannot edit or delete a watch, cannot add, change or run a web request or a command, and cannot change a setting. A watch it makes only records changes and notifies you."}}, {"@type": "Question", "name": "Where do the pictures go?", "acceptedAnswer": {"@type": "Answer", "text": "Region Watch still sends nothing anywhere. When an agent asks for a change, the picture goes to that agent, and through it to the AI service behind it. Whatever is on screen in the watched area is in the picture, so watch only what you would show the agent."}}, {"@type": "Question", "name": "The agent says Region Watch is not running", "acceptedAnswer": {"@type": "Answer", "text": "Either the app is closed or the switch in Settings is not ticked; from outside the two look the same. Open Region Watch, tick the switch and ask again."}}, {"@type": "Question", "name": "A watch the agent made records nothing", "acceptedAnswer": {"@type": "Answer", "text": "A watch cannot see an area that Region Watch's own window lies on. Close or move the window; the agent is told the watch is waiting, and why. A change smaller than the watch's threshold is not recorded either. A clock that rewrites a few digits is a tiny share of a whole window, so have the agent watch a small area around what changes."}}, {"@type": "Question", "name": "Can a script use it without an agent?", "acceptedAnswer": {"@type": "Answer", "text": "Yes. The same program answers on the command line with one line of JSON: status, list, windows, add, pause, resume, history and wait. The full list."}}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "Region Watch", "url": "https://snibtech.github.io/region-watch/", "description": "A small desktop app for Windows, macOS and Linux that watches a part of the screen or a window and tells you when it changes. Notifications, web requests, commands, and your phone over Tailscale.", "image": "https://snibtech.github.io/region-watch/og.png", "applicationCategory": "UtilitiesApplication", "operatingSystem": "Windows 10, Windows 11, macOS 12.3+, Linux", "softwareVersion": "0.6.0", "downloadUrl": "https://github.com/SnibTech/region-watch/releases/latest", "license": "https://opensource.org/license/mit", "isAccessibleForFree": true, "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}, "author": {"@type": "Person", "name": "Nando Sangenetto", "url": "https://github.com/NandoSangenetto"}}</script>
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
@@ -195,12 +227,14 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
   <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7 10.500l5 5 5-5M5 20h14"/></symbol>
   <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4.500 20.500c.8-3.600 3.800-5.500 7.500-5.500s6.700 1.900 7.500 5.500"/></symbol>
   <symbol id="i-phone" viewBox="0 0 24 24"><rect x="7" y="2.500" width="10" height="19" rx="2.500"/><path d="M11 18.500h2"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5.500 15H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v.500"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></symbol>
   </g>
 </svg>
 
 <header class="top">
   <div class="wrap">
-    <a class="brand" href="#top"><img src="icon.png" alt="" width="28" height="28">Region Watch</a>
+    <a class="brand" href="#top"><img src="data:image/png;base64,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" alt="" width="28" height="28">Region Watch</a>
     <nav aria-label="Sections">
       <a class="opt" href="#features"><svg class="ic" aria-hidden="true"><use href="#i-features"/></svg>Features</a>
       <a class="opt" href="#uses"><svg class="ic" aria-hidden="true"><use href="#i-uses"/></svg>Use cases</a>
@@ -377,6 +411,7 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
   "content": "{{watch.name}} changed: {{percent}}%"
 }</code></pre>
         <p class="after">GET, POST, PUT, PATCH or DELETE, with your own parameters, headers and a JSON, form or text body; the two pictures can go along. The address and anything ticked Secret show as dots and never reach History.</p>
+        <p class="more"><a href="web-requests-guide.html">Guide: web requests, step by step →</a></p>
       </div>
       <div class="code">
         <p class="label">COMMAND · curl, one argument per row</p>
@@ -385,10 +420,11 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
   {{watch.name}} changed: {{percent}}%
   https://ntfy.sh/my-topic</code></pre>
         <p class="after">One row is one argument, passed on exactly as written. Started directly, never through a shell, and stopped after the time you set with everything it started. It runs with your rights on your computer.</p>
+        <p class="more"><a href="commands-guide.html">Guide: commands, step by step →</a></p>
       </div>
     </div>
     <p class="fine">Starts are included for Discord, Slack, Telegram, ntfy and Home Assistant, and for playing a sound, running a script, opening a file or copying the picture to a folder. Values: <code>{{watch.name}}</code>, <code>{{percent}}</code>, <code>{{time}}</code>, <code>{{time.local}}</code> and more. Web requests and commands run at most once every 5 seconds and 30 times an hour. </p>
-    <p class="fine">Step by step, with every value and limit: <a href="web-requests-guide.html">the guide to web requests</a> · <a href="commands-guide.html">the guide to commands</a> · <a href="https://github.com/SnibTech/region-watch/blob/main/TECHNICAL.md#triggers-when-a-change-counts-and-what-it-does">The technical reference</a>.</p>
+    <p class="fine"><a href="https://github.com/SnibTech/region-watch/blob/main/TECHNICAL.md#triggers-when-a-change-counts-and-what-it-does">The technical reference</a>.</p>
   </div>
 </section>
 
@@ -458,12 +494,12 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
       <summary>Claude Code, Codex and Gemini in a terminal</summary>
       <div class="ans">
         <p>One line each, run once. The path below is the one on Windows; Settings shows the line for your own computer.</p>
-        <p class="label">Claude Code</p>
-<pre><code>claude mcp add --scope user region-watch -- "%LOCALAPPDATA%\Region Watch\region-watch.exe" mcp</code></pre>
-        <p class="label">Codex (ChatGPT)</p>
-<pre><code>codex mcp add region-watch -- "%LOCALAPPDATA%\Region Watch\region-watch.exe" mcp</code></pre>
-        <p class="label">Gemini CLI</p>
-<pre><code>gemini mcp add -s user region-watch "%LOCALAPPDATA%\Region Watch\region-watch.exe" mcp</code></pre>
+        <div class="cb"><div class="cb-h"><span>Claude Code</span><button type="button" aria-label="Copy: Claude Code"><svg class="ic" aria-hidden="true"><use href="#i-copy"/></svg><span aria-live="polite">Copy</span></button></div>
+<pre><code>claude mcp add --scope user region-watch -- "%LOCALAPPDATA%\Region Watch\region-watch.exe" mcp</code></pre></div>
+        <div class="cb"><div class="cb-h"><span>Codex (ChatGPT)</span><button type="button" aria-label="Copy: Codex (ChatGPT)"><svg class="ic" aria-hidden="true"><use href="#i-copy"/></svg><span aria-live="polite">Copy</span></button></div>
+<pre><code>codex mcp add region-watch -- "%LOCALAPPDATA%\Region Watch\region-watch.exe" mcp</code></pre></div>
+        <div class="cb"><div class="cb-h"><span>Gemini CLI</span><button type="button" aria-label="Copy: Gemini CLI"><svg class="ic" aria-hidden="true"><use href="#i-copy"/></svg><span aria-live="polite">Copy</span></button></div>
+<pre><code>gemini mcp add -s user region-watch "%LOCALAPPDATA%\Region Watch\region-watch.exe" mcp</code></pre></div>
         <p>On a Mac the program is <code>"/Applications/Region Watch.app/Contents/MacOS/region-watch"</code>. On Linux it is <code>region-watch</code> from the .deb, or the AppImage file itself.</p>
       </div>
     </details>
@@ -471,12 +507,14 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
     <details>
       <summary>Desktop apps: Claude, ChatGPT and others</summary>
       <div class="ans">
-        <p class="label">Claude desktop app</p>
+        <div class="sub">
+        <h4>Claude desktop app</h4>
         <ol>
-          <li>Open <b>Settings</b> from the Claude menu in the menu bar, then <b>Developer → Edit Config</b>. It opens <code>claude_desktop_config.json</code>.</li>
+          <li>Open <b>Settings</b> from the Claude menu in the menu bar, then <b>Developer → Edit Config</b>. It opens <code class="file"><svg class="ic" aria-hidden="true"><use href="#i-file"/></svg>claude_desktop_config.json</code>.</li>
           <li>Add Region Watch under <code>mcpServers</code> (copy the JSON from Region Watch's Settings), and save.</li>
           <li>Quit Claude completely and open it again.</li>
         </ol>
+<div class="cb"><div class="cb-h"><span>JSON</span><button type="button" aria-label="Copy: JSON"><svg class="ic" aria-hidden="true"><use href="#i-copy"/></svg><span aria-live="polite">Copy</span></button></div>
 <pre><code>{
   "mcpServers": {
     "region-watch": {
@@ -484,16 +522,24 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
       "args": ["mcp"]
     }
   }
-}</code></pre>
-        <p class="label">ChatGPT desktop app</p>
-        <p>It reads the same file as Codex, <code>~/.codex/config.toml</code>, so the Codex line above sets it up too. By hand, add:</p>
+}</code></pre></div>
+        </div>
+        <div class="sub">
+        <h4>ChatGPT desktop app</h4>
+        <p>It reads the same file as Codex, <code class="file"><svg class="ic" aria-hidden="true"><use href="#i-file"/></svg>~/.codex/config.toml</code>, so the Codex line above sets it up too. By hand, add:</p>
+<div class="cb"><div class="cb-h"><span>TOML</span><button type="button" aria-label="Copy: TOML"><svg class="ic" aria-hidden="true"><use href="#i-copy"/></svg><span aria-live="polite">Copy</span></button></div>
 <pre><code>[mcp_servers.region-watch]
 command = 'C:\Users\you\AppData\Local\Region Watch\region-watch.exe'
-args = ["mcp"]</code></pre>
-        <p class="label">Gemini</p>
+args = ["mcp"]</code></pre></div>
+        </div>
+        <div class="sub">
+        <h4>Gemini</h4>
         <p>The Gemini app has no way to start a program on your computer. Use the Gemini CLI line above.</p>
-        <p class="label">Cursor, VS Code and other apps</p>
+        </div>
+        <div class="sub">
+        <h4>Cursor, VS Code and other apps</h4>
         <p>Paste the same JSON as for Claude into the app's MCP settings.</p>
+        </div>
       </div>
     </details>
 
@@ -598,6 +644,25 @@ args = ["mcp"]</code></pre>
     if (/^\d+\.\d+\.\d+$/.test(v)) document.querySelectorAll('[data-version]').forEach((el) => { el.textContent = 'Version ' + v; });
   } catch (_) { /* the plain links stay */ }
 })();
+</script>
+<script>
+// Copy buttons on the code blocks. The button says what happened, also when it could not copy.
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest && e.target.closest('.cb-h button');
+  if (!b) return;
+  const pre = b.closest('.cb').querySelector('pre');
+  const say = (text, cls) => {
+    const label = b.querySelector('span');
+    label.textContent = text; b.classList.add(cls);
+    clearTimeout(b._t); b._t = setTimeout(() => { label.textContent = 'Copy'; b.classList.remove('ok', 'no'); }, 1800);
+  };
+  try { await navigator.clipboard.writeText(pre.innerText.replace(/\n$/, '')); say('Copied', 'ok'); }
+  catch (_) {
+    const r = document.createRange(); r.selectNodeContents(pre);
+    const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+    say('Selected: press Ctrl+C', 'no');
+  }
+});
 </script>
 </body>
 </html>
