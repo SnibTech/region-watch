@@ -68,9 +68,9 @@ function draw() {
   // stay on the screen at its right edge
   const wide = size.offsetWidth + (use.hidden ? 0 : use.offsetWidth + 8);
   const left = Math.max(4, Math.min(sel.left, window.innerWidth - wide - 4));
-  const above = sel.top > 34;
+  const above = sel.top > 44;
   size.style.left = left + 'px';
-  size.style.top = (above ? sel.top - 30 : Math.min(sel.top + sel.height + 8, window.innerHeight - 30)) + 'px';
+  size.style.top = (above ? sel.top - 40 : Math.min(sel.top + sel.height + 8, window.innerHeight - 40)) + 'px';
   use.style.left = (left + size.offsetWidth + 8) + 'px';
   use.style.top = size.style.top;
 }

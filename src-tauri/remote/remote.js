@@ -10,11 +10,13 @@ let asking = null; // the change the user is asked about deleting
 let last = '';
 const BIN = '<svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>';
 
+// When something happened, written the way the app's own window writes it: the time
+// today, "Yesterday 23:51", "Dec 8 23:51".
 function when(ms) {
   const d = new Date(ms);
-  const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
   const days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(ms).setHours(0, 0, 0, 0)) / 86400000);
-  return (days === 0 ? '' : days === 1 ? 'Yesterday ' : d.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ' ') + time;
+  const day = days === 0 ? '' : days === 1 ? 'Yesterday ' : d.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ' ';
+  return day + d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
 }
 const pct = (p) => (p >= 10 ? p.toFixed(0) : p.toFixed(1)) + '%';
 
@@ -35,20 +37,23 @@ if (document.fonts) document.fonts.ready.then(sizePills);
 function draw(state) {
   $('#watches').innerHTML = state.watches.length ? state.watches.map((w) => `<div class="card">
       <img class="thumb" alt="" src="pic/${esc(w.id)}/thumb.png?${Math.floor(state.now / 10000)}">
-      <div class="text"><b title="${esc(w.name)}">${esc(w.name)}</b><span class="muted">${esc(w.note && w.status !== 'watching' ? w.note : w.lastChange ? 'Last change ' + when(w.lastChange) : w.window ? w.window : 'No change yet')}</span></div>
-      <span class="pill ${esc(w.status)}">${LABEL[w.status] || esc(w.status)}</span></div>`).join('')
+      <div class="text"><b>${esc(w.name)}</b><span class="muted">${esc(w.lastChange ? 'Last change ' + when(w.lastChange) : w.window ? w.window : 'No change yet')}</span></div>
+      <span class="pill ${esc(w.status)}">${LABEL[w.status] || esc(w.status)}</span>
+      ${w.note && w.status !== 'watching' ? `<p class="msg${w.status === 'problem' ? ' bad' : ''}">${esc(w.note)}</p>` : ''}</div>`).join('')
     : '<p class="muted">Nothing is being watched on the computer yet.</p>';
   $('#recent').innerHTML = state.recent.length ? state.recent.map((e) => {
     const key = e.watch + '/' + e.time;
     const shots = key === open ? `<div class="shots">
         <figure><figcaption>Before</figcaption><img alt="Before the change" src="pic/${esc(e.watch)}/${esc(e.before)}"></figure>
         <figure><figcaption>After</figcaption><img alt="After the change" src="pic/${esc(e.watch)}/${esc(e.after)}"></figure></div>` : '';
-    const sure = key === asking ? `<div class="ask"><span>Delete this change and its pictures? This cannot be undone.</span>
-        <button type="button" class="yes" data-delete="${esc(key)}">Delete</button><button type="button" data-cancel>Cancel</button></div>` : '';
+    const sure = key === asking ? `<div class="ask"><span>Delete the change of ${esc(e.name)} at ${when(e.time)} and its pictures? This can't be undone.</span>
+        <div class="acts"><button type="button" class="yes" data-delete="${esc(key)}">Delete</button><button type="button" data-cancel>Cancel</button></div></div>` : '';
     return `<div class="change${key === open ? ' on' : ''}"><div class="line"><button type="button" class="row" data-key="${esc(key)}" aria-expanded="${key === open}">
-        <span class="time">${when(e.time)}</span><span class="name" title="${esc(e.name)}">${esc(e.name)}</span><span class="pct">${pct(e.percent)}</span></button>
+        <span class="time">${when(e.time)}</span><span class="name">${esc(e.name)}</span><span class="pct">${pct(e.percent)}</span></button>
         <button type="button" class="bin" data-ask="${esc(key)}" aria-label="Delete the change of ${esc(e.name)} at ${when(e.time)}">${BIN}</button></div>${sure}${shots}</div>`;
   }).join('') : '<p class="muted">When something changes, the before and after show up here.</p>';
+  // the names start at one place, whatever the times before them say
+  $('#recent').style.setProperty('--time-w', Math.max(0, ...state.recent.map((e) => when(e.time).length)) + 'ch');
 }
 
 async function refresh(force) {

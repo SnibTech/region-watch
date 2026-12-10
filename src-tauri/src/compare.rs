@@ -145,7 +145,7 @@ pub fn window_now(app: &str, title: &str) -> Result<(Rect, RgbaImage), Miss> {
     let open: Vec<_> = all.iter().filter(|w| w.pid().ok() != Some(own)).filter_map(|w| Some((w.id().ok()?, w.app_name().ok()?, w.title().unwrap_or_default()))).collect();
     let win = match_window(&open, app, title).and_then(|id| all.iter().find(|w| w.id().ok() == Some(id))).ok_or_else(|| Miss::Waiting(format!("The {app} window is not open right now.")))?;
     if win.is_minimized().unwrap_or(false) {
-        return Err(Miss::Waiting("The window is minimized right now.".into()));
+        return Err(Miss::Waiting("The window is minimised right now.".into()));
     }
     let place = (|| Some(Rect { x: win.x().ok()?, y: win.y().ok()?, w: win.width().ok()?, h: win.height().ok()? }))().ok_or_else(|| Miss::Failed("The window did not say where it is.".into()))?;
     let img = win.capture_image().map_err(|e| Miss::Failed(e.to_string()))?;
@@ -174,7 +174,7 @@ pub fn capture_window(app: &str, title: &str, area: Option<[f32; 4]>, last: &mut
     };
     *last = win.id().ok();
     if win.is_minimized().unwrap_or(false) {
-        return Err(Miss::Waiting("Waiting: the window is minimized.".into()));
+        return Err(Miss::Waiting("Waiting: the window is minimised.".into()));
     }
     let img = win.capture_image().map_err(|e| Miss::Failed(e.to_string()))?;
     Ok(match area {

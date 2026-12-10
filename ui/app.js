@@ -11,20 +11,40 @@ const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&
 const INTERVALS = [[1000, '1 second'], [2000, '2 seconds'], [5000, '5 seconds'], [10000, '10 seconds'], [30000, '30 seconds'], [60000, '1 minute']];
 const QUIET = [[0, 'No pause'], [30, '30 seconds'], [300, '5 minutes'], [1800, '30 minutes']];
 const KEEP = [[1, '1 day'], [7, '7 days'], [30, '30 days'], [90, '90 days']];
-const CLOCK = '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>';
+const SVG = (size, paths) => `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${paths}</svg>`;
+const PAST = SVG(18, '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/>'); // a clock running back: History
+const BACK = SVG(18, '<path d="M19 12H5M11 6l-6 6 6 6"/>');
+const AREA = SVG(24, '<path d="M4 9V5h4M16 5h4v4M20 15v4h-4M8 19H4v-4"/>');
+const WINDOW = SVG(24, '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 9h18"/>');
+// The way back at the top of a page that was opened from another.
+const back = (act, label) => `<button type="button" class="icon" data-do="${act}" aria-label="${label}" title="${label}">${BACK}</button>`;
 
 let state = null;
 let view = 'watches';
 let draft = null; // the watch being made or edited
-const BIN = '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>';
+const BIN = SVG(18, '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>');
 // picked: the changes ticked for deleting, or null when not selecting. ask: what the user is
 // asked to confirm, 'one', 'picked' or 'all'.
-let hist = { id: null, events: [], done: [], time: null, showDiff: false, picked: null, ask: null };
+let hist = { id: null, events: [], done: [], time: null, showDiff: false, picked: null, ask: null, askTime: null };
 let dropRecent = null; // the recent change ("watch/time") the user is asked about deleting
 const pictures = new Map(); // saved change pictures never change, so they are fetched once
 
 const time = (ms) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
-const shortTime = (ms) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+// When something happened, the one way it is written (the phone page writes it the same
+// way): the time today, "Yesterday 23:51", "Dec 8 23:51". Seconds only in History's list.
+function when(ms) {
+  const d = new Date(ms);
+  const days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(ms).setHours(0, 0, 0, 0)) / 86400000);
+  const day = days === 0 ? '' : days === 1 ? 'Yesterday ' : d.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ' ';
+  return day + d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+}
+// The one question before anything is deleted: what, a filled button that does it, Cancel.
+// The buttons are `${act}-yes` and `${act}-no`. With another `word` it is a question that
+// deletes nothing.
+function ask(text, act, attrs = '', word = 'Delete') {
+  return `<div class="ask${word === 'Delete' ? '' : ' plain'}" role="group" aria-label="${esc(text)}"><span>${esc(text)}</span><div class="acts"><button type="button" class="btn small${word === 'Delete' ? ' danger solid' : ''}" data-do="${act}-yes"${attrs}>${word}</button><button type="button" class="btn small" data-do="${act}-no">Cancel</button></div></div>`;
+}
+const GONE = "This can't be undone.";
 const pct = (p) => (p >= 10 ? p.toFixed(0) : p.toFixed(1)) + '%';
 const every = (ms) => (ms >= 60000 ? ms / 60000 + ' min' : ms / 1000 + ' s');
 const options = (list, value) => list.map(([v, label]) => `<option value="${v}"${v === value ? ' selected' : ''}>${label}</option>`).join('');
@@ -76,7 +96,7 @@ function show(next) {
   }
   render();
   // Tab goes on from the top of a page that was just opened
-  if (state) $(`#${view} .head .link`)?.focus({ preventScroll: true });
+  if (state) $(`#${view} .head .icon`)?.focus({ preventScroll: true });
 }
 
 // A tooltip with the whole text only where the text does not fit.
@@ -84,6 +104,7 @@ function tips() {
   for (const el of $$(`#${view} [title]`)) {
     const texts = el.matches('.name, .clip') ? [el] : $$('.name', el);
     if (texts.length && !texts.some((t) => t.scrollWidth > t.clientWidth)) el.title = '';
+    if (el.matches('.msg') && el.scrollHeight <= el.clientHeight + 1) el.title = '';
   }
 }
 
@@ -137,25 +158,25 @@ function statusOf(item) {
 // again until the button is pressed.
 function sharingBanner() {
   if (state.sharing !== 'stopped') return '';
-  return '<div class="banner bad"><span>The screen is not being shared with Region Watch, so nothing is watched. Regions are places on the screen you share.</span><button type="button" class="link" data-do="share">Share the screen again</button></div>';
+  return '<div class="banner bad long"><span>The screen is not being shared with Region Watch, so nothing is being watched. Share the same screen as before, so that every watch finds its area.</span><button type="button" class="btn small" data-do="share">Share the screen again</button></div>';
 }
 
 // Something that went wrong while starting, such as a settings file that could not be read.
 function noticeBanner() {
   if (!state.notice) return '';
-  return `<div class="banner bad"><span>${esc(state.notice)}</span><button type="button" class="link" data-do="notice">OK</button></div>`;
+  return `<div class="banner bad long"><span>${esc(state.notice)}</span><div class="acts"><button type="button" class="btn small" data-do="notice-folder">Open its folder</button><button type="button" class="btn small" data-do="notice">OK</button></div></div>`;
 }
 
 // macOS only: without the Screen Recording permission a capture shows just the wallpaper.
 function accessBanner() {
   if (state.screenAccess !== false) return '';
-  return '<div class="banner bad"><span>Region Watch is not allowed to see the screen. Turn it on under Privacy &amp; Security → Screen Recording, then quit and open Region Watch again. If it already looks on there, remove Region Watch from that list with the minus button, add it again, then quit and open Region Watch.</span><button type="button" class="link" data-do="access">Open settings</button></div>';
+  return '<div class="banner bad long"><span>Region Watch is not allowed to see the screen. Turn it on under Privacy &amp; Security → Screen Recording, then quit and open Region Watch again. If it is already on there, remove Region Watch from that list with the minus button, add it again, then quit and open Region Watch.</span><button type="button" class="btn small" data-do="access">Open settings</button></div>';
 }
 
 // A newer version was found. Nothing is installed until the button is pressed.
 function updateBanner() {
   if (!state.update) return '';
-  return `<div class="banner"><span>Version ${esc(state.update)} is ready. Region Watch closes, updates and opens again.</span><button type="button" class="link" data-do="update">Update now</button></div>`;
+  return `<div class="banner"><span>Version ${esc(state.update)} is ready. Region Watch closes, updates and opens again.</span><button type="button" class="btn small" data-do="update">Update now</button></div>`;
 }
 
 async function installUpdate(b) {
@@ -166,37 +187,40 @@ async function installUpdate(b) {
 
 function renderWatches() {
   const el = $('#watches');
+  const banners = `${noticeBanner()}${updateBanner()}${accessBanner()}${sharingBanner()}`;
+  const bottom = '<div class="bottom"><button type="button" class="btn primary" data-do="new">+ New watch</button></div>';
   if (!state.watches.length) {
-    el.innerHTML = `<h1>Watches</h1>${noticeBanner()}${updateBanner()}${accessBanner()}${sharingBanner()}
-      <p class="empty"><b>Nothing is being watched yet</b>Pick a part of the screen and Region Watch tells you when it changes.</p>
-      <div class="bottom"><button type="button" class="btn primary" data-do="new">+ New watch</button></div>`;
+    el.innerHTML = `<div class="head"><h1>Watches</h1></div>${banners}
+      <p class="empty"><b>Nothing is being watched yet</b>Press + New watch to pick a part of the screen or a window. Region Watch tells you when it changes.</p>${bottom}`;
     return;
   }
   const rows = state.watches.map((item) => {
     const w = item.watch;
     const [cls, label] = statusOf(item);
-    const meta = item.error && w.enabled
-      ? `<span class="meta${item.waiting ? ' note' : ' bad'}">${esc(item.error)}</span>`
-      : `<span class="meta">${w.window ? esc(w.window.app) : w.w + ' × ' + w.h} · ${every(w.intervalMs)} · ${w.threshold}%</span>`;
+    // why it waits or what is wrong: on a line of its own, under the row
+    const said = item.error && w.enabled ? `<p class="msg${item.waiting ? '' : ' bad'}" title="${esc(item.error)}">${esc(item.error)}</p>` : '';
     return `<div class="watch ${cls}">
       <div class="thumb"><img alt="" data-pic="${esc(w.id)}/thumb.png"></div>
-      <button type="button" class="text" data-do="edit" data-id="${esc(w.id)}" aria-label="Edit ${esc(w.name)}" title="${esc(w.name)}"><span class="name">${esc(w.name)}</span>${meta}</button>
-      <button type="button" class="icon" data-do="history" data-id="${esc(w.id)}" aria-label="History of ${esc(w.name)}" title="History">${CLOCK}</button>
+      <button type="button" class="text" data-do="edit" data-id="${esc(w.id)}" aria-label="Edit ${esc(w.name)}" title="${esc(w.name)}"><span class="name">${esc(w.name)}</span><span class="meta">${w.window ? esc(w.window.app) : w.w + ' × ' + w.h} · ${every(w.intervalMs)} · ${w.threshold}%</span></button>
+      <button type="button" class="icon" data-do="history" data-id="${esc(w.id)}" aria-label="History of ${esc(w.name)}" title="History">${PAST}</button>
       <span class="pill ${cls}">${label}</span>
-      <label class="tick-box"><input type="checkbox" data-do="toggle" data-id="${esc(w.id)}" aria-label="Watch ${esc(w.name)}"${w.enabled ? ' checked' : ''}></label>
+      <label class="tick-box" title="${w.enabled ? 'Watching: switch off to pause' : 'Paused: switch on to watch'}"><input type="checkbox" role="switch" class="switch" data-do="toggle" data-id="${esc(w.id)}" aria-label="Watch ${esc(w.name)}"${w.enabled ? ' checked' : ''}></label>
+      ${said}
     </div>`;
   }).join('');
   if (dropRecent && !state.recent.some((e) => e.watch + '/' + e.time === dropRecent)) dropRecent = null;
   const recent = state.recent.map((e) => (e.watch + '/' + e.time === dropRecent
-    ? `<div class="banner bad ask"><span>Delete this change of ${esc(e.name)} and its pictures?</span><button type="button" class="link danger" data-do="drop-yes" data-id="${esc(e.watch)}" data-time="${e.time}">Delete</button><button type="button" class="link" data-do="drop-no">Cancel</button></div>`
+    ? ask(`Delete the change of ${e.name} at ${when(e.time)} and its pictures? ${GONE}`, 'drop', ` data-id="${esc(e.watch)}" data-time="${e.time}"`)
     : `<div class="pair"><button type="button" class="row recent" data-do="history" data-id="${esc(e.watch)}" data-time="${e.time}">
-      <span class="time muted">${shortTime(e.time)}</span><span class="name" title="${esc(e.name)}">${esc(e.name)}</span><span class="pct">${pct(e.percent)}</span></button>
-      <button type="button" class="icon" data-do="drop" data-id="${esc(e.watch)}" data-time="${e.time}" aria-label="Delete the change of ${esc(e.name)} at ${shortTime(e.time)}" title="Delete">${BIN}</button></div>`)).join('');
-  el.innerHTML = `<h1>Watches</h1>
-    ${noticeBanner()}${updateBanner()}${accessBanner()}${sharingBanner()}${state.pausedAll ? '<div class="banner"><span>All watches are paused.</span><button type="button" class="link" data-do="resume">Resume</button></div>' : ''}
+      <span class="time">${when(e.time)}</span><span class="name" title="${esc(e.name)}">${esc(e.name)}</span><span class="pct">${pct(e.percent)}</span></button>
+      <button type="button" class="icon bin" data-do="drop" data-id="${esc(e.watch)}" data-time="${e.time}" aria-label="Delete the change of ${esc(e.name)} at ${when(e.time)}" title="Delete this change">${BIN}</button></div>`)).join('');
+  el.innerHTML = `<div class="head"><h1>Watches</h1></div>
+    ${banners}${state.pausedAll ? '<div class="banner"><span>All watches are paused.</span><button type="button" class="btn small" data-do="resume">Resume</button></div>' : ''}
     <div class="list">${rows}</div>
-    ${recent ? `<h2>Recent changes</h2><div class="list">${recent}</div>` : ''}
-    <div class="bottom"><button type="button" class="btn primary" data-do="new">+ New watch</button></div>`;
+    ${recent ? `<h2>Recent changes</h2><div class="list" id="recent">${recent}</div>` : ''}
+    ${bottom}`;
+  // the names start at one place, whatever the times before them say
+  $('#recent')?.style.setProperty('--time-w', Math.max(...state.recent.map((e) => when(e.time).length)) + 'ch');
   loadPictures(el, false);
 }
 
@@ -235,6 +259,7 @@ $('#watches').addEventListener('click', (e) => {
   if (b.dataset.do === 'toggle') call('set_enabled', { id, enabled: b.checked });
   if (b.dataset.do === 'resume') call('set_paused_all', { paused: false });
   if (b.dataset.do === 'notice') call('dismiss_notice');
+  if (b.dataset.do === 'notice-folder') call('open_settings_folder');
   if (b.dataset.do === 'access') call('request_screen_access');
   if (b.dataset.do === 'share') call('share_again');
   if (b.dataset.do === 'update') installUpdate(b);
@@ -246,15 +271,16 @@ let wins = null; // null: not asked for, 'loading', or the open windows
 
 function renderPick() {
   const el = $('#pick');
-  let list = '<p class="small muted">A part of the screen stays where it is. A window is followed when it moves, and seen even when other windows cover it.</p>';
+  let list = '';
   if (wins === 'loading') list = '<p class="small muted">Looking for open windows…</p>';
-  else if (wins && !wins.length) list = '<p class="small muted">No open windows found. Minimized windows are not listed.</p>';
+  else if (wins && !wins.length) list = '<p class="small muted">No open windows found. Minimised windows are not listed.</p>';
   else if (wins) {
     list = '<h2>Open windows</h2><div class="list">' + wins.map((w, i) => `<button type="button" class="row win" data-win="${i}">
       <span class="thumb"><img alt=""></span><span class="text"><span class="name" title="${esc(w.title)}">${esc(w.title)}</span><span class="meta">${esc(w.app)} · ${w.w} × ${w.h}</span></span></button>`).join('') + '</div>';
   }
-  el.innerHTML = `<div class="head"><button type="button" class="link" data-do="cancel" aria-label="Back">←</button><h1>What to watch</h1></div>
-    <div class="buttons"><button type="button" class="btn" data-do="region">Part of the screen</button><button type="button" class="btn" data-do="windows" aria-pressed="${wins !== null}">A window</button></div>
+  el.innerHTML = `<div class="head">${back('cancel', 'Back')}<h1>What to watch</h1></div>
+    <button type="button" class="choice" data-do="region">${AREA}<b>Part of the screen</b><span>Stays where it is on the screen.</span></button>
+    <button type="button" class="choice" data-do="windows" aria-pressed="${wins !== null}">${WINDOW}<b>A window</b><span>Followed when it moves, and seen even when other windows cover it.</span></button>
     ${list}`;
   if (Array.isArray(wins)) $$('.win img', el).forEach((img, i) => { if (wins[i].thumb) img.src = wins[i].thumb; });
 }
@@ -286,37 +312,43 @@ $('#pick').addEventListener('click', async (e) => {
 function renderEdit() {
   const d = draft;
   const el = $('#edit');
-  el.innerHTML = `<div class="head"><button type="button" class="link" data-do="cancel" aria-label="Back to watches">←</button><h1>${d.id ? 'Edit watch' : 'New watch'}</h1></div>
+  const unit = state.platform === 'macos' ? 'pt' : 'px';
+  const [does, only] = triggerSummary(d);
+  el.innerHTML = `<div class="head">${back('cancel', 'Back to watches')}<h1>${d.id ? 'Edit watch' : 'New watch'}</h1></div>
     ${d.window ? `<div class="region"><button type="button" class="thumb" data-do="where" title="Show on screen"${d.full ? ' hidden' : ''}><img alt="The watched window" id="preview"></button>
       <span class="small muted clip" title="${esc(d.window.app)} · ${esc(d.window.title)}">${esc(d.window.app)} · ${esc(d.window.title)}</span><button type="button" class="link push" data-do="where">Show on screen</button><button type="button" class="link" data-do="pick">Pick again</button></div>
       ${d.full ? `<div class="crop" id="crop"><img alt="The window" id="full" draggable="false"><span class="mark-box" id="crop-box" hidden>${['n', 's', 'w', 'e', 'nw', 'ne', 'sw', 'se'].map((h) => `<i data-h="${h}"></i>`).join('')}</span></div>
       <p class="small muted hint">${d.window.area ? 'Watching the box: drag it to move it, its edges to resize it, or drag elsewhere for a new one. <button type="button" class="link" data-do="whole">Watch the whole window</button>' : 'Watching the whole window. Drag on the picture to watch only a part of it.'}</p>` : (d.fullWhy ? `<p class="small muted hint">${esc(d.fullWhy)}</p>` : '')}`
     : `<div class="region"><button type="button" class="thumb" data-do="where" title="Show on screen"><img alt="The watched part of the screen" id="preview"></button>
-      <span class="small muted">In ${state.platform === 'macos' ? 'points' : 'pixels'}</span><button type="button" class="link push" data-do="where">Show on screen</button><button type="button" class="link" data-do="change">Change the area</button></div>
-      <div class="four">${[['x', 'Left'], ['y', 'Top'], ['w', 'Width'], ['h', 'Height']].map(([k, label]) => `<div class="field"><label for="f-${k}">${label}</label><input id="f-${k}" type="number" step="1"${k === 'w' || k === 'h' ? ' min="8"' : ''} value="${d[k]}"></div>`).join('')}</div>
+      <button type="button" class="link push" data-do="where">Show on screen</button><button type="button" class="link" data-do="change">Change the area</button></div>
+      <div class="four">${[['x', 'Left'], ['y', 'Top'], ['w', 'Width'], ['h', 'Height']].map(([k, label]) => `<div class="field"><label for="f-${k}">${label} (${unit})</label><input id="f-${k}" type="number" step="1"${k === 'w' || k === 'h' ? ' min="8"' : ''} value="${d[k]}"></div>`).join('')}</div>
       ${d.moved ? '<p class="small muted hint">The picture is from before these numbers changed. "Show on screen" shows where the area is now.</p>' : ''}`}
     <div class="field"><label for="f-name">Name</label><input id="f-name" type="text" maxlength="60" value="${esc(d.name)}"></div>
+    <h2>When it changes</h2>
+    <div class="region"><div class="text"><span>${esc(does)}</span>${only ? `<span class="small muted">${esc(only)}</span>` : ''}</div><button type="button" class="btn small" data-do="trigger">Set up</button></div>
+    <h2>Checking</h2>
     <div class="two">
       <div class="field"><label for="f-int">Check every</label><select id="f-int">${options(INTERVALS, d.intervalMs)}</select></div>
       <div class="field"><label for="f-quiet">Quiet after an alert</label><select id="f-quiet">${options(QUIET, d.quietS)}</select></div>
     </div>
     <div class="field"><label for="f-thr">Alert when more than <b id="thr">${d.threshold}%</b> of it changes</label>
       <input id="f-thr" type="range" min="1" max="200" value="${Math.round(d.threshold * 10)}"></div>
-    <div class="checks">
-      <label class="check"><input id="f-faint" type="checkbox"${d.ignoreFaint ? ' checked' : ''}> Ignore faint differences (blinking cursor, noise)</label>
-      <label class="check"><input id="f-notify" type="checkbox"${d.notify ? ' checked' : ''}> Show a notification</label>
-    </div>
-    <div class="region"><span class="small clip" title="${esc(triggerSummary(d))}"><b>When it changes</b> · ${esc(triggerSummary(d))}</span><button type="button" class="link push" data-do="trigger">Set up</button></div>
-    ${deleteAsk ? '<div class="banner bad ask"><span>Delete this watch? This cannot be undone.</span><button type="button" class="link danger" data-do="delete-yes">Delete</button><button type="button" class="link" data-do="delete-no">Cancel</button></div>' : ''}
-    <div class="bottom">
+    <label class="check"><input id="f-faint" type="checkbox"${d.ignoreFaint ? ' checked' : ''}> Ignore faint differences (blinking cursor, noise)</label>
+    <div class="bottom">${deleteAsk ? ask(`Delete this watch? ${GONE}`, 'delete') : `
       <button type="button" class="btn primary" data-do="save">${d.id ? 'Save' : 'Start watching'}</button>
       <button type="button" class="btn" data-do="cancel">Cancel</button>
-      ${d.id ? '<button type="button" class="btn danger" data-do="delete">Delete</button>' : ''}
+      ${d.id ? '<button type="button" class="btn danger" data-do="delete">Delete</button>' : ''}`}
     </div>`;
   const img = $('#preview');
   if (d.preview) img.src = d.preview;
   else { img.dataset.pic = d.id + '/thumb.png'; loadPictures(el, false); }
   if (d.full) { $('#full').src = d.full.url; drawCrop(d.window.area); }
+  fillRange($('#f-thr'));
+}
+
+// A slider's track is coloured up to where its knob is.
+function fillRange(r) {
+  r.style.setProperty('--fill', 100 * (r.value - r.min) / (r.max - r.min) + '%');
 }
 
 // The box dragged on the window's picture, kept as shares of its width and height.
@@ -394,7 +426,6 @@ function readForm() {
   draft.quietS = Number($('#f-quiet').value);
   draft.threshold = Number($('#f-thr').value) / 10;
   draft.ignoreFaint = $('#f-faint').checked;
-  draft.notify = $('#f-notify').checked;
   if (!draft.window && $('#f-x')) {
     const was = [draft.x, draft.y, draft.w, draft.h].join();
     const n = (id, least) => { const v = Math.round(Number($(id).value)); return Number.isFinite(v) ? Math.max(v, least) : least; };
@@ -404,7 +435,7 @@ function readForm() {
 }
 
 $('#edit').addEventListener('input', (e) => {
-  if (e.target.id === 'f-thr') $('#thr').textContent = Number(e.target.value) / 10 + '%';
+  if (e.target.id === 'f-thr') { $('#thr').textContent = Number(e.target.value) / 10 + '%'; fillRange(e.target); }
 });
 // A field's "change" comes when the mouse goes down somewhere else. Drawing the page again
 // right then would take away what is being clicked: the click would be lost, and so would
@@ -458,7 +489,7 @@ $('#edit').addEventListener('click', async (e) => {
     draft.h = draft.full.h;
     renderEdit();
   }
-  if (b.dataset.do === 'trigger') { tested = {}; revealed = {}; show('trigger'); } // results belong to one visit of the screen
+  if (b.dataset.do === 'trigger') { tested = {}; revealed = {}; menu = null; startAsk = null; show('trigger'); } // results belong to one visit of the screen
   if (b.dataset.do === 'cancel') show('watches');
   if (b.dataset.do === 'save') {
     const { preview, full, fullWhy, moved, ...watch } = draft;
@@ -471,7 +502,7 @@ $('#edit').addEventListener('click', async (e) => {
   if (b.dataset.do === 'delete' || b.dataset.do === 'delete-no') {
     deleteAsk = b.dataset.do === 'delete';
     renderEdit();
-    if (deleteAsk) { $('#edit .banner.ask').scrollIntoView({ block: 'nearest' }); $('#edit [data-do="delete-no"]').focus(); }
+    $(deleteAsk ? '#edit [data-do="delete-no"]' : '#edit [data-do="delete"]').focus();
   }
   if (b.dataset.do === 'delete-yes') {
     b.disabled = true;
@@ -498,11 +529,12 @@ const minutes = (text, was) => {
 };
 let tested = {}; // what each action's Test button said, by its place in the list
 
+// What a watch does at a change, and the conditions it has, as two short lines.
 function triggerSummary(d) {
   const t = d.trigger || noTrigger();
-  const does = [...(d.notify ? ['Notification'] : []), ...t.actions.map((a) => (a.kind === 'web' ? 'Web request' : 'Command'))];
-  const when = [t.holdS ? 'has to last' : '', t.colour ? 'colour' : '', t.hours ? 'hours' : ''].filter(Boolean);
-  return (does.join(', ') || 'Only recorded') + (when.length ? ' · ' + when.join(', ') : '');
+  const does = [...(d.notify ? ['notification'] : []), ...t.actions.map((a) => (a.kind === 'web' ? 'web request' : 'command'))].join(', ');
+  const only = [t.holdS ? 'it stays' : '', t.colour ? 'the colour fits' : '', t.hours ? 'it is within the hours' : ''].filter(Boolean).join(', ');
+  return [does ? does[0].toUpperCase() + does.slice(1) : 'Only recorded in History', only ? 'Only when ' + only : ''];
 }
 
 // What the screen offers: the values a text can hold, and what to start from.
@@ -512,6 +544,14 @@ invoke('action_help').then((h) => { help = h; if (view === 'trigger') renderTrig
 let started = {};
 // The actions whose address is shown in clear, by their place in the list.
 let revealed = {};
+let menu = null; // the action whose "Start from" list is open
+let startAsk = null; // { i, n }: the action about to be replaced by what it would start from
+// An example to write over, as the things to start from have them: YOUR_ID, YOUR_TOKEN.
+const EXAMPLE = /YOUR_[A-Z0-9_]*/g;
+// An action nothing was put into yet: starting it from something loses nothing.
+const blank = (a) => (a.kind === 'web'
+  ? !a.url && !a.params.length && !a.headers.length && a.body.kind === 'standard' && !a.pictures
+  : !a.program && !a.args.length && !a.env.length && !a.folder);
 const SECRET_NAME = /authorization|key|token|secret|password|cookie/i;
 const BODIES = [['standard', 'The change as JSON (as before)'], ['none', 'No body'], ['json', 'JSON'], ['form', 'Form'], ['multipart', 'Form with the pictures'], ['text', 'Text']];
 const newWeb = () => ({ kind: 'web', url: '', pictures: false, method: 'POST', params: [], headers: [], body: { kind: 'standard' } });
@@ -520,22 +560,70 @@ const newCommand = () => ({ kind: 'command', program: '', args: [], folder: '', 
 const whole = (a) => (a.kind === 'web' ? { ...newWeb(), ...a } : { ...newCommand(), ...a });
 
 // Rows of name and value. `secret`: with the tick that hides the value.
+const addLink = (list, what, full) => `<button type="button" class="link add" data-do="row-add" data-list="${list}"${full ? ' disabled' : ''}>+ ${what[0].toUpperCase() + what.slice(1)}</button>`;
 function pairs(list, rows, what, secret) {
   const lines = rows.map((r, n) => `<div class="kv${secret ? ' secret' : ''}" data-row="${n}">
       <input type="text" data-n aria-label="Name of the ${what}" placeholder="Name" spellcheck="false" autocomplete="off" value="${esc(r.name)}">
       <input type="${secret && r.secret ? 'password' : 'text'}" data-v data-fill aria-label="Value of the ${what}" placeholder="Value" spellcheck="false" autocomplete="off" value="${esc(r.value)}">
       ${secret ? `<label class="hide" title="Shown as dots here, and never in History or the log"><input type="checkbox" data-s${r.secret ? ' checked' : ''}> Secret</label>` : ''}
       <button type="button" class="link" data-do="row-drop" data-list="${list}" data-n="${n}" aria-label="Remove this ${what}">×</button></div>`).join('');
-  return `<div class="rows" data-rows="${list}">${lines}<button type="button" class="link add" data-do="row-add" data-list="${list}"${rows.length >= 20 ? ' disabled' : ''}>+ ${what[0].toUpperCase() + what.slice(1)}</button></div>`;
+  return `<div class="rows" data-rows="${list}">${lines}${addLink(list, what, rows.length >= 20)}</div>`;
 }
 
-function startFrom(list, i) {
-  return `<select data-do-change="start" data-i="${i}" aria-label="Start from"><option value="">Start from…</option>${list.map((p, n) => `<option value="${n}">${esc(p.name)}</option>`).join('')}</select>`;
+// "Start from…": a button that opens the list under the card's title. A card that holds
+// something is asked about before it is replaced.
+function startFrom(i) {
+  return `<button type="button" class="btn small" data-do="menu" data-i="${i}" aria-expanded="${menu === i}">Start from…</button>`;
+}
+function startList(list, i) {
+  if (startAsk && startAsk.i === i) return ask(`Replace what is in this card with "${list[startAsk.n].name}"?`, 'start', '', 'Replace');
+  if (menu !== i) return '';
+  return `<div class="menu" role="group" aria-label="Start from">${list.map((p, n) => `<button type="button" data-do="start" data-i="${i}" data-n="${n}">${esc(p.name)}</button>`).join('')}</div>`;
+}
+function startWith(i, n) {
+  const t = draft.trigger;
+  const from = (t.actions[i].kind === 'web' ? help.requests : help.commands)[n];
+  menu = null;
+  startAsk = null;
+  if (!from) return;
+  t.actions[i] = JSON.parse(JSON.stringify(from.action));
+  started[i] = from.note;
+  delete tested[i];
+  delete revealed[i];
+  renderTrigger();
+  // the address of what one starts from is an example to write over
+  const box = $(`[data-action="${i}"] [data-f="url"], [data-action="${i}"] [data-f="program"]`);
+  if (box) { box.focus(); box.select(); }
+}
+
+// Marks what still holds an example (YOUR_ID), and shows an address in clear while it is
+// empty or an example: there is nothing to hide yet, and it has to be read to be replaced.
+function markExamples() {
+  for (const card of $$('#trigger [data-action]')) {
+    const i = Number(card.dataset.action);
+    const left = new Set();
+    for (const box of $$('[data-f="url"], textarea, [data-v]', card)) {
+      const found = box.value.match(EXAMPLE);
+      if (found) { box.setAttribute('aria-invalid', 'true'); found.forEach((f) => left.add(f)); } else box.removeAttribute('aria-invalid');
+    }
+    const url = $('[data-f="url"]', card);
+    if (url) {
+      const nothingToHide = !url.value || !!url.value.match(EXAMPLE);
+      if (nothingToHide) url.type = 'text';
+      else if (!revealed[i] && document.activeElement !== url) url.type = 'password';
+      const reveal = $('[data-do="reveal"]', card);
+      reveal.hidden = nothingToHide;
+      reveal.textContent = url.type === 'text' ? 'Hide' : 'Show';
+    }
+    const note = $('[data-example]', card);
+    if (note) note.textContent = left.size ? `Still an example: put your own in place of ${[...left].join(' and ')}.` : '';
+  }
 }
 
 function insertValue(names) {
-  return `<select data-do-change="insert" aria-label="Insert a value"><option value="">Insert a value…</option>${names.map((n) => `<option value="${n}">${VALUE_SAYS[n] || n}</option>`).join('')}</select>`;
+  return `<div class="field"><span>Insert a value from the change</span><select data-do-change="insert" aria-label="Insert a value from the change"><option value="">Choose a value…</option>${names.map((n) => `<option value="${n}">${VALUE_SAYS[n] || n}</option>`).join('')}</select><span class="muted">It goes in at the cursor, in the field you typed in last.</span></div>`;
 }
+const more = (key, title, text) => `<details class="more" data-k="${key}"><summary>${title}</summary><p>${text}</p></details>`;
 const VALUE_SAYS = {
   'watch.name': 'The watch\'s name',
   'watch.id': 'The watch\'s id',
@@ -563,40 +651,47 @@ function requestCard(a, i) {
   const bare = a.method === 'GET' || a.method === 'DELETE';
   let body = '';
   if (b.kind === 'standard') body = `<label class="check"><input type="checkbox" data-f="pictures"${a.pictures ? ' checked' : ''}> Send the before and after pictures along</label>`;
-  if (b.kind === 'json') body = `<textarea data-f="text" data-fill rows="6" spellcheck="false" aria-label="The JSON body">${esc(b.text)}</textarea><p class="small muted hint">A value inside quotes is escaped for you.</p>`;
+  if (b.kind === 'json') body = `<textarea data-f="text" data-fill rows="6" spellcheck="false" aria-label="The JSON body">${esc(b.text)}</textarea>`;
   if (b.kind === 'form') body = pairs('fields', b.fields, 'field', false);
   if (b.kind === 'multipart') body = `${pairs('fields', b.fields, 'field', false)}
-      <div class="kv two"><div class="field"><label>Field name of the before picture</label><input type="text" data-f="before" spellcheck="false" placeholder="Leave empty to send none" value="${esc(b.before)}"></div>
-      <div class="field"><label>Field name of the after picture</label><input type="text" data-f="after" spellcheck="false" placeholder="Leave empty to send none" value="${esc(b.after)}"></div></div>`;
+      <div class="kv two"><div class="field"><label>Before picture is sent as</label><input type="text" data-f="before" spellcheck="false" placeholder="Empty: not sent" value="${esc(b.before)}"></div>
+      <div class="field"><label>After picture is sent as</label><input type="text" data-f="after" spellcheck="false" placeholder="Empty: not sent" value="${esc(b.after)}"></div></div>
+      <p class="small muted hint">The field name the service expects for each picture. Discord takes files[0] and files[1].</p>`;
   if (b.kind === 'text') body = `<div class="field"><label>Content type</label><input type="text" data-f="contentType" spellcheck="false" placeholder="text/plain; charset=utf-8" value="${esc(b.contentType)}"></div><textarea data-f="text" data-fill rows="4" spellcheck="false" aria-label="The text">${esc(b.text)}</textarea>`;
-  return `<div class="card" data-action="${i}"><div class="line"><span class="title clip">Send a web request</span><span class="push"></span>${startFrom(help.requests, i)}</div>
-    ${started[i] ? `<p class="small muted hint">${esc(started[i])}</p>` : ''}
-    <h3>Request</h3>
+  // parameters and headers take room only once there are some
+  const lists = [['params', 'parameter', 'Parameters', a.params], ['headers', 'header', 'Headers', a.headers]];
+  const filled = lists.filter((l) => l[3].length).map(([list, what, title, rows]) => `<div class="field"><span>${title}</span>${pairs(list, rows, what, true)}</div>`).join('');
+  const adds = lists.filter((l) => !l[3].length).map(([list, what]) => addLink(list, what, false)).join('');
+  return `<div class="card" data-action="${i}"><div class="line"><span class="title clip">Send a web request</span><span class="push"></span>${startFrom(i)}</div>
+    ${startList(help.requests, i)}
+    ${started[i] ? `<p class="banner">${esc(started[i])}</p>` : ''}
     <div class="field"><label>Method and address</label>
       <div class="line"><select data-f="method" class="narrow" aria-label="Method">${options(['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].map((m) => [m, m]), a.method)}</select>
-      <input type="${revealed[i] ? 'text' : 'password'}" data-f="url" data-fill aria-label="Address" placeholder="https://…" autocomplete="off" spellcheck="false" value="${esc(a.url)}"><button type="button" class="link" data-do="reveal" data-i="${i}">${revealed[i] ? 'Hide' : 'Show'}</button></div></div>
-    <div class="field"><span>Parameters</span>${pairs('params', a.params, 'parameter', true)}</div>
-    <div class="field"><span>Headers</span>${pairs('headers', a.headers, 'header', true)}</div>
+      <input type="${revealed[i] ? 'text' : 'password'}" data-f="url" data-fill aria-label="Address" placeholder="https://…" autocomplete="off" spellcheck="false" value="${esc(a.url)}"><button type="button" class="link" data-do="reveal" data-i="${i}">Show</button></div>
+      <p class="result bad" data-example></p></div>
+    ${filled}${adds ? `<div class="line">${adds}</div>` : ''}
     <div class="field"><label>Body</label><select data-f="body">${options(bare ? BODIES.slice(1, 2) : BODIES, b.kind)}</select>${body}</div>
-    <div class="line">${insertValue(help.values)}</div>
-    <p class="small muted hint">Values from the change are written safely for where they land: escaped in JSON, encoded in the address, one line in a header. The address and anything ticked Secret never appear in History or on the phone page. An answer that points to another address is not followed.</p>
+    ${insertValue(help.values)}
+    <p class="small muted hint">The address and anything ticked Secret never show in History or on the phone page.</p>
+    ${more(i + '-how', 'How values are inserted', 'A value from the change is written safely for the place it lands in: escaped inside JSON, encoded in the address, kept to one line in a header. If the server answers that the page has moved to another address, the request does not go there: put the final address in.')}
     ${foot(i, 'What was sent', 'What came back')}</div>`;
 }
 
 function commandCard(a, i) {
   const args = a.args.map((arg, n) => `<div class="kv one" data-row="${n}"><input type="text" data-v data-fill aria-label="Argument ${n + 1}" spellcheck="false" autocomplete="off" value="${esc(arg)}">
       <button type="button" class="link" data-do="row-drop" data-list="args" data-n="${n}" aria-label="Remove this argument">×</button></div>`).join('');
-  return `<div class="card" data-action="${i}"><div class="line"><span class="title clip">Run a command</span><span class="push"></span>${startFrom(help.commands, i)}</div>
-    ${started[i] ? `<p class="small muted hint">${esc(started[i])}</p>` : ''}
-    <p class="warn">This command runs with your rights on this computer, every time this watch fires.</p>
-    <h3>Command</h3>
+  return `<div class="card" data-action="${i}"><div class="line"><span class="title clip">Run a command</span><span class="push"></span>${startFrom(i)}</div>
+    ${startList(help.commands, i)}
+    <p class="warn">This command runs with your rights on this computer, every time this watch reports a change.</p>
+    ${started[i] ? `<p class="banner">${esc(started[i])}</p>` : ''}
     <div class="field"><label>Command</label><div class="line"><input type="text" data-f="program" spellcheck="false" placeholder="${state.platform === 'windows' ? 'C:\\Tools\\notify.exe' : '/usr/local/bin/notify'}" value="${esc(a.program)}"><button type="button" class="btn small" data-do="browse" data-i="${i}">Browse…</button></div></div>
-    <div class="field"><span>Arguments, one in each row</span><div class="rows" data-rows="args">${args}<button type="button" class="link add" data-do="row-add" data-list="args"${a.args.length >= 20 ? ' disabled' : ''}>+ Argument</button></div></div>
+    <div class="field"><span>Arguments, one in each row</span><div class="rows" data-rows="args">${args}${addLink('args', 'argument', a.args.length >= 20)}</div></div>
     <div class="field"><label>Folder to run it in (optional)</label><div class="line"><input type="text" data-f="folder" data-fill spellcheck="false" value="${esc(a.folder)}"><button type="button" class="btn small" data-do="browse-folder" data-i="${i}">Browse…</button></div></div>
-    <div class="field"><span>Environment</span>${pairs('env', a.env, 'environment value', false)}</div>
+    ${a.env.length ? `<div class="field"><span>Environment</span>${pairs('env', a.env, 'environment value', false)}</div>` : `<div class="line">${addLink('env', 'environment value', false)}</div>`}
     <div class="field"><label>Stop it after</label><div class="line"><input type="number" data-f="limitS" class="narrow" min="1" max="600" step="1" value="${Number(a.limitS) || 60}"><span class="muted">seconds</span></div></div>
-    <div class="line">${insertValue([...help.values, ...help.files])}</div>
-    <p class="small muted hint">No shell reads any of this. A row is one argument, whatever it holds, and a value from the change stays inside its row: it never adds arguments. The command itself takes no values. A command known to read its arguments again as commands (.bat, cmd, a shell with -c and the like) is refused with a value in them; that list cannot know every program. The change is also in the environment as REGION_WATCH_NAME, _ID, _TIME, _PERCENT, _BEFORE, _AFTER and _TEST.</p>
+    ${insertValue([...help.values, ...help.files])}
+    <p class="small muted hint">Each row is one argument, passed on exactly as written.</p>
+    ${more(i + '-how', 'More about commands and values', 'No shell reads any of this, so a value from the change stays inside its row and never adds arguments. The command itself takes no values. A command known to read its arguments again as commands (a .bat file, cmd, a shell with -c and the like) is refused when an argument holds a value; that list cannot know every program. The change is also in the environment as REGION_WATCH_NAME, _ID, _TIME, _PERCENT, _BEFORE, _AFTER and _TEST.')}
     ${foot(i, 'What ran', 'What it printed')}</div>`;
 }
 
@@ -605,7 +700,8 @@ function renderTrigger() {
   const c = t.colour;
   const h = t.hours;
   const cards = t.actions.map((a, i) => (a.kind === 'web' ? requestCard(a, i) : commandCard(a, i))).join('');
-  $('#trigger').innerHTML = `<div class="head"><button type="button" class="link" data-do="back" aria-label="Back to the watch">←</button><h1>When it changes</h1></div>
+  const open = $$('#trigger details[open]').map((d) => d.dataset.k);
+  $('#trigger').innerHTML = `<div class="head">${back('back', 'Back to the watch')}<h1>When it changes</h1></div>
     <h2>It counts</h2>
     <div class="field"><label for="t-hold">When</label><select id="t-hold">${options(HOLD, t.holdS)}</select></div>
     <div class="field"><label for="t-colour">Colour</label>
@@ -621,8 +717,10 @@ function renderTrigger() {
     <label class="check"><input type="checkbox" id="t-notify"${draft.notify ? ' checked' : ''}> Show a notification</label>
     ${cards}
     <div class="line"><button type="button" class="btn small" data-do="add-web"${t.actions.length >= 5 ? ' disabled' : ''}>+ Web request</button><button type="button" class="btn small" data-do="add-command"${t.actions.length >= 5 ? ' disabled' : ''}>+ Command</button></div>
-    <p class="small muted hint">A watch with a web request or a command fires at most every 5 seconds and 30 times an hour. Every change is still recorded, and History shows what each action did.</p>
-    <div class="bottom"><button type="button" class="btn primary" data-do="back">Done</button></div>`;
+    <p class="small muted hint">Web requests and commands run at most once every 5 seconds and 30 times an hour. Every change is still recorded, and History shows what each one did. Nothing here is saved before Save on the watch's page.</p>
+    <div class="bottom"><button type="button" class="btn primary" data-do="back">Back to the watch</button></div>`;
+  for (const d of $$('#trigger details')) d.open = open.includes(d.dataset.k);
+  markExamples();
 }
 
 function readTrigger() {
@@ -673,11 +771,16 @@ function bodyOf(kind, was) {
 // The text box a value goes into: the one last typed in, in the same card.
 let lastBox = null;
 $('#trigger').addEventListener('focusin', (e) => { if (e.target.matches('[data-fill]')) lastBox = e.target; });
+$('#trigger').addEventListener('input', markExamples);
+$('#trigger').addEventListener('focusout', (e) => { if (e.target.matches('[data-f="url"]')) setTimeout(markExamples, 0); });
 
 $('#trigger').addEventListener('change', (e) => {
   if (['t-colour', 't-hours'].includes(e.target.id)) { readTrigger(); redraw(renderTrigger); }
   // an hour is written back the one way the app writes times; what is no time goes back to what it was
-  if (['t-from', 't-to'].includes(e.target.id)) { readTrigger(); e.target.value = clock(draft.trigger.hours[e.target.id === 't-from' ? 'from' : 'to']); }
+  if (['t-from', 't-to'].includes(e.target.id)) {
+    if (minutes(e.target.value, null) === null) fail('An hour is written like 07:30 or 19:45, from 00:00 to 23:59.');
+    readTrigger(); e.target.value = clock(draft.trigger.hours[e.target.id === 't-from' ? 'from' : 'to']);
+  }
   const card = e.target.closest('[data-action]');
   if (!card) return;
   const i = Number(card.dataset.action);
@@ -691,19 +794,6 @@ $('#trigger').addEventListener('change', (e) => {
     const at = box.selectionStart ?? box.value.length;
     box.setRangeText(`{{${name}}}`, at, box.selectionEnd ?? at, 'end');
     box.focus();
-    return;
-  }
-  if (what === 'start') {
-    const from = (t.actions[i].kind === 'web' ? help.requests : help.commands)[Number(e.target.value)];
-    if (!from) return;
-    t.actions[i] = JSON.parse(JSON.stringify(from.action));
-    started[i] = from.note;
-    delete tested[i];
-    // the address of what one starts from is an example to write over: in clear, and marked
-    revealed[i] = t.actions[i].kind === 'web';
-    renderTrigger();
-    const box = $(`[data-action="${i}"] [data-f="url"]`);
-    if (box) { box.focus(); box.select(); }
     return;
   }
   readTrigger();
@@ -732,9 +822,22 @@ $('#trigger').addEventListener('click', async (e) => {
   const i = Number(b.dataset.i);
   const t = draft.trigger;
   if (b.dataset.do === 'back') { tested = {}; show('edit'); }
+  if (b.dataset.do === 'menu') {
+    menu = menu === i ? null : i;
+    startAsk = null;
+    renderTrigger();
+    $(menu === i ? `[data-action="${i}"] .menu button` : `[data-action="${i}"] [data-do="menu"]`)?.focus();
+  }
+  if (b.dataset.do === 'start') {
+    const n = Number(b.dataset.n);
+    if (blank(t.actions[i])) startWith(i, n);
+    else { startAsk = { i, n }; menu = null; renderTrigger(); $('#trigger [data-do="start-no"]').focus(); }
+  }
+  if (b.dataset.do === 'start-yes' && startAsk) startWith(startAsk.i, startAsk.n);
+  if (b.dataset.do === 'start-no' && startAsk) { const at = startAsk.i; startAsk = null; renderTrigger(); $(`[data-action="${at}"] [data-do="menu"]`)?.focus(); }
   if (b.dataset.do === 'add-web') { t.actions.push(newWeb()); renderTrigger(); }
   if (b.dataset.do === 'add-command') { t.actions.push(newCommand()); renderTrigger(); }
-  if (b.dataset.do === 'remove') { t.actions.splice(i, 1); tested = {}; started = {}; revealed = {}; renderTrigger(); $('#trigger [data-do="add-web"]').focus(); }
+  if (b.dataset.do === 'remove') { t.actions.splice(i, 1); tested = {}; started = {}; revealed = {}; menu = null; startAsk = null; renderTrigger(); $('#trigger [data-do="add-web"]').focus(); }
   if (b.dataset.do === 'row-add' || b.dataset.do === 'row-drop') {
     const a = t.actions[Number(b.closest('[data-action]').dataset.action)];
     const list = b.dataset.list;
@@ -742,7 +845,7 @@ $('#trigger').addEventListener('click', async (e) => {
     if (b.dataset.do === 'row-drop') rows.splice(Number(b.dataset.n), 1);
     else rows.push(list === 'args' ? '' : { name: '', value: '', secret: false });
     renderTrigger();
-    if (b.dataset.do === 'row-drop') $(`[data-action="${b.closest('[data-action]').dataset.action}"] [data-rows="${list}"] .add`)?.focus(); // the row took the focus with it
+    if (b.dataset.do === 'row-drop') $(`[data-action="${b.closest('[data-action]').dataset.action}"] [data-do="row-add"][data-list="${list}"]`)?.focus(); // the row took the focus with it
     if (b.dataset.do === 'row-add') $(`[data-action="${b.closest('[data-action]').dataset.action}"] [data-rows="${list}"] [data-row]:last-of-type input`)?.focus();
   }
   if (b.dataset.do === 'browse' || b.dataset.do === 'browse-folder') {
@@ -752,12 +855,18 @@ $('#trigger').addEventListener('click', async (e) => {
   }
   if (b.dataset.do === 'reveal') {
     const box = $('[data-f="url"]', b.closest('.card'));
-    revealed[i] = !revealed[i];
+    revealed[i] = box.type !== 'text';
     box.type = revealed[i] ? 'text' : 'password';
     b.textContent = revealed[i] ? 'Hide' : 'Show';
   }
   if (b.dataset.do === 'test') {
     const line = $(`[data-result="${i}"]`);
+    // nothing is sent to an address that is still the example
+    if (t.actions[i].kind === 'web' && t.actions[i].url.match(EXAMPLE)) {
+      tested[i] = { ok: false, result: 'Not sent: the address is still the example. Put your own address in first.' };
+      renderTrigger();
+      return;
+    }
     b.disabled = true;
     line.className = 'result';
     line.textContent = 'Running…';
@@ -795,13 +904,14 @@ async function loadHistory(id, selectTime) {
   const picked = same && hist.picked ? new Set(events.map((e) => e.time).filter((t) => hist.picked.has(t))) : null;
   hist = { ...hist, id, events, done, time: keep ? keep.time : events[0] ? events[0].time : null, picked, ask: same && events.length ? hist.ask : null };
   if (hist.ask === 'picked' && !(picked && picked.size)) hist.ask = null;
+  if (hist.ask === 'one' && !events.some((e) => e.time === hist.askTime)) hist.ask = null;
   if (view === 'history') renderHistory();
 }
 
 function renderHistory() {
   const el = $('#history');
   if (!state.watches.length) {
-    el.innerHTML = '<h1>History</h1><p class="empty"><b>No changes yet</b>Changes show up here once a watch is running.</p>';
+    el.innerHTML = '<div class="head"><h1>History</h1></div><p class="empty"><b>No changes yet</b>Changes show up here once a watch is running.</p>';
     return;
   }
   if (!hist.id || !state.watches.some((i) => i.watch.id === hist.id)) {
@@ -820,37 +930,37 @@ function renderHistory() {
     const head = day !== lastDay ? `<h2>${day} · ${hist.events.filter((x) => dayLabel(x.time) === day).length} changes</h2>` : '';
     lastDay = day;
     const ran = (hist.done || []).filter((d) => d.change === e.time);
-    const mark = [e.notified ? 'Notified' : e.skipped || (e.quiet ? 'Quiet time' : ''), ran.length ? (ran.every((d) => d.ok) ? `${ran.length} done` : 'Action failed') : ''].filter(Boolean).join(' · ');
+    const mark = [e.notified ? 'Notified' : e.skipped || (e.quiet ? 'Quiet after an alert' : ''), ran.length ? (ran.every((d) => d.ok) ? `${ran.length} done` : 'Action failed') : ''].filter(Boolean).join(' · ');
+    const inside = `<span class="time">${time(e.time)}</span><span class="mark">${mark}</span><span class="pct">${pct(e.percent)}</span>`;
     if (hist.picked) {
       const on = hist.picked.has(e.time);
-      return `${head}<button type="button" class="row pick${on ? ' on' : ''}" data-time="${e.time}" role="checkbox" aria-checked="${on}">
-      <span class="tick" aria-hidden="true">${on ? '✓' : ''}</span><span class="time">${time(e.time)}</span><span class="mark">${mark}</span><span class="pct">${pct(e.percent)}</span></button>`;
+      return `${head}<button type="button" class="row pick${on ? ' on' : ''}" data-time="${e.time}" role="checkbox" aria-checked="${on}"><span class="tick" aria-hidden="true"></span>${inside}</button>`;
     }
-    return `${head}<button type="button" class="row${e.time === sel.time ? ' on' : ''}" data-time="${e.time}"${e.time === sel.time ? ' aria-current="true"' : ''}>
-      <span class="time">${time(e.time)}</span><span class="mark">${mark}</span><span class="pct">${pct(e.percent)}</span></button>`;
+    if (hist.ask === 'one' && hist.askTime === e.time) return head + ask(`Delete the change at ${time(e.time)} and its pictures? ${GONE}`, 'delete');
+    return `${head}<div class="pair"><button type="button" class="row${e.time === sel.time ? ' on' : ''}" data-time="${e.time}"${e.time === sel.time ? ' aria-current="true"' : ''}>${inside}</button>
+      <button type="button" class="icon bin" data-do="ask-one" data-time="${e.time}" aria-label="Delete the change at ${time(e.time)}" title="Delete this change">${BIN}</button></div>`;
   }).join('');
   const scroll = $('.scroll', el) ? $('.scroll', el).scrollTop : 0;
   const count = hist.picked ? hist.picked.size : 0;
-  const name = esc((state.watches.find((i) => i.watch.id === hist.id) || { watch: { name: '' } }).watch.name);
-  const question = { one: `Delete the change of ${time(sel.time)} and its pictures?`, picked: `Delete ${count} ${count === 1 ? 'change' : 'changes'} and their pictures?`, all: `Delete all ${hist.events.length} changes of ${name} and their pictures? The watch itself stays.` }[hist.ask];
-  const asking = question ? `<div class="banner bad ask"><span>${question} This cannot be undone.</span><button type="button" class="link danger" data-do="delete-yes">Delete</button><button type="button" class="link" data-do="delete-no">Cancel</button></div>` : '';
+  const name = (state.watches.find((i) => i.watch.id === hist.id) || { watch: { name: '' } }).watch.name;
+  const question = { picked: `Delete ${count === 1 ? '1 change and its pictures' : count + ' changes and their pictures'}? ${GONE}`, all: `Delete all ${hist.events.length} changes of ${name} and their pictures? ${GONE} The watch itself stays.` }[hist.ask];
   const tools = hist.picked
     ? `<div class="tools"><span>${count} selected</span><button type="button" class="link push" data-do="pick-all">${count === hist.events.length ? 'None' : 'All'}</button><button type="button" class="link danger" data-do="ask-picked"${count ? '' : ' disabled'}>Delete</button><button type="button" class="link" data-do="pick-stop">Done</button></div>`
     : `<div class="tools"><button type="button" class="link push" data-do="pick-start">Select</button><button type="button" class="link danger" data-do="ask-all">Clear history</button></div>`;
+  // what each action did at this change: how it went, what it was, what it said
   const did = (hist.done || []).filter((d) => d.change === sel.time).reverse()
-    .map((d) => `<p class="result ${d.ok ? 'ok' : 'bad'}">${esc(d.word)} · ${esc(d.label)}: ${esc(d.result)}${d.ms >= 1000 ? ` (${(d.ms / 1000).toFixed(1)} s)` : ''}</p>`).join('');
+    .map((d) => `<div class="did ${d.ok ? 'ok' : 'bad'}"><i></i><span class="what">${d.ok ? 'Done' : 'Failed'} · ${esc(d.word)} · ${esc(d.label)}</span><span class="said">${esc(d.result)}${d.ms >= 1000 ? ` <span class="nowrap">(${(d.ms / 1000).toFixed(1)} s)</span>` : ''}</span></div>`).join('');
   el.innerHTML = `${picker}
     <div class="shots">
       <div class="shot"><span class="cap">Before</span><div class="stage"><span class="frame"><img alt="Before the change" data-pic="${esc(hist.id)}/${esc(sel.before)}"></span></div></div>
-      <div class="shot after"><span class="cap">After · ${time(sel.time)}</span><div class="stage"><span class="frame"><img alt="After the change" data-pic="${esc(hist.id)}/${esc(sel.after)}"><span class="mark-box" hidden></span></span></div></div>
+      <div class="shot after"><span class="cap">After</span><div class="stage"><span class="frame"><img alt="After the change" data-pic="${esc(hist.id)}/${esc(sel.after)}"><span class="mark-box" hidden></span></span></div></div>
     </div>
     <div class="buttons">
       <button type="button" class="btn small" data-do="diff" aria-pressed="${hist.showDiff}">Show what changed</button>
       <button type="button" class="btn small" data-do="folder">Open folder</button>
-      <button type="button" class="btn small danger narrow" data-do="ask-one" aria-label="Delete this change" title="Delete this change">${BIN}</button>
     </div>
     ${did ? `<div class="done">${did}</div>` : ''}
-    ${asking || tools}
+    ${question ? ask(question, 'delete') : tools}
     <div class="scroll">${rows}</div>`;
   $('.scroll', el).scrollTop = scroll;
   const box = $('.mark-box', el);
@@ -887,7 +997,7 @@ $('#history').addEventListener('click', (e) => {
   if (act === 'pick-start') { hist.picked = new Set(); hist.ask = null; renderHistory(); }
   if (act === 'pick-stop') { hist.picked = null; hist.ask = null; renderHistory(); }
   if (act === 'pick-all') { hist.picked = new Set(hist.picked.size === hist.events.length ? [] : hist.events.map((x) => x.time)); hist.ask = null; renderHistory(); }
-  if (act === 'ask-one' || act === 'ask-picked' || act === 'ask-all') { hist.ask = act.slice(4); renderHistory(); $('#history [data-do="delete-no"]')?.focus(); }
+  if (act === 'ask-one' || act === 'ask-picked' || act === 'ask-all') { hist.ask = act.slice(4); hist.askTime = Number(b.dataset.time); renderHistory(); $('#history [data-do="delete-no"]')?.focus(); }
   if (act === 'delete-no') { hist.ask = null; renderHistory(); }
   if (act === 'delete-yes') deleteAsked(b);
 });
@@ -898,10 +1008,10 @@ async function deleteAsked(button) {
   button.disabled = true;
   // after one change is deleted, the one that was next to it is shown
   const at = hist.events.findIndex((e) => e.time === hist.time);
-  const next = ask === 'one' ? (hist.events[at + 1] || hist.events[at - 1] || {}).time : hist.time;
+  const next = ask === 'one' && hist.askTime === hist.time ? (hist.events[at + 1] || hist.events[at - 1] || {}).time : hist.time;
   try {
     if (ask === 'all') await call('clear_history', { id });
-    else await call('delete_changes', { id, times: ask === 'one' ? [hist.time] : [...hist.picked] });
+    else await call('delete_changes', { id, times: ask === 'one' ? [hist.askTime] : [...hist.picked] });
     for (const path of [...pictures.keys()]) if (path.startsWith(id + '/')) pictures.delete(path);
     if (ask !== 'one') hist.picked = null;
   } catch { /* said in the toast; show what is really there */ }
@@ -916,25 +1026,33 @@ $('#history').addEventListener('change', (e) => {
 
 function renderSettings() {
   const s = state.settings;
-  $('#settings').innerHTML = `<h1>Settings</h1>
+  // a path the way this system writes it, whatever it was put together from
+  const folder = state.platform === 'windows' ? s.folder.replace(/\//g, '\\') : s.folder;
+  $('#settings').innerHTML = `<div class="head"><h1>Settings</h1></div>
+    <h2>General</h2>
     <div class="checks">
       <label class="check"><input type="checkbox" data-key="autostart"${s.autostart ? ' checked' : ''}> Start when I sign in</label>
       <label class="check"><input type="checkbox" data-key="keepInTray"${s.keepInTray ? ' checked' : ''}> Keep watching in the ${state.platform === 'macos' ? 'menu bar' : 'tray'} when the window is closed</label>
       <label class="check"><input type="checkbox" data-key="notifications"${s.notifications ? ' checked' : ''}> Desktop notifications</label>
+    </div>
+    <h2>Phone and other devices</h2>
+    <div class="checks">
       <label class="check"><input type="checkbox" data-key="remote" id="s-remote"${s.remote ? ' checked' : ''} disabled> Show on my other devices over Tailscale</label>
       <p class="small muted hint under" id="remote-note">Looking for Tailscale…</p>
       <div class="folder under" id="remote-url" hidden><span class="path"><bdi></bdi></span>
         <button type="button" class="btn small" data-do="copy">Copy</button><button type="button" class="btn small" data-do="test">Test</button></div>
       <div class="qr under" id="remote-qr" hidden><img alt="The address as a QR code" width="132" height="132"><p class="small muted hint">On your phone: be signed in to Tailscale, point the camera here, then press <b>Turn on notifications</b> at the top of the page. On an iPhone or iPad first add the page to the Home Screen (Share, then Add to Home Screen) and open it from there.</p></div>
-      <label class="check"><input type="checkbox" data-key="updates"${s.updates ? ' checked' : ''}> Look for updates</label>
     </div>
+    <h2>Pictures</h2>
     <div class="field"><label for="s-keep">Keep changes for</label><select id="s-keep" data-key="keepDays">${options(KEEP, s.keepDays)}</select></div>
     <div class="field"><span>Pictures folder</span>
-      <div class="folder"><span class="path" title="${esc(s.folder)}"><bdi>${esc(s.folder)}</bdi></span>
+      <div class="folder"><span class="path" title="${esc(folder)}"><bdi>${esc(folder)}</bdi></span>
         <button type="button" class="btn small" data-do="open">Open</button><button type="button" class="btn small" data-do="change">Change</button></div></div>
-    <div class="field"><span>Version ${esc(state.version)}</span>
-      <div class="line">${state.update ? '<button type="button" class="btn small" data-do="update">Update now</button>' : '<button type="button" class="btn small" data-do="check">Check for updates</button>'}<span class="small muted" id="update-note">${state.update ? `Version ${esc(state.update)} is ready.` : ''}</span></div></div>
-    <div class="line small muted push-down"><span>Pictures stay on this computer. Region Watch is made by Nando Sangenetto.</span><button type="button" class="link push" data-do="site">Project page</button></div>`;
+    <h2>Updates</h2>
+    <label class="check"><input type="checkbox" data-key="updates"${s.updates ? ' checked' : ''}> Look for updates</label>
+    <div class="line">${state.update ? '<button type="button" class="btn small" data-do="update">Update now</button>' : '<button type="button" class="btn small" data-do="check">Check for updates</button>'}<span class="small muted" id="update-note">${state.update ? `Version ${esc(state.update)} is ready. This is version ${esc(state.version)}.` : `This is version ${esc(state.version)}.`}</span></div>
+    <h2>About</h2>
+    <div class="line small muted"><span>Pictures stay on this computer. Region Watch is made by Nando Sangenetto.</span><button type="button" class="link push" data-do="site">Project page</button></div>`;
   if (remoteInfo && Date.now() - remoteInfo.at < 10000) showRemote(remoteInfo);
   else invoke('remote_status').then((info) => { remoteInfo = { ...info, at: Date.now() }; if (view === 'settings') showRemote(remoteInfo); }).catch(() => {});
 }
@@ -1003,7 +1121,10 @@ window.addEventListener('keydown', (e) => {
     if (view === 'watches') press('#watches [data-do="drop-no"]');
     if (view === 'pick') press('#pick [data-do="cancel"]');
     if (view === 'edit') press(deleteAsk ? '#edit [data-do="delete-no"]' : '#edit [data-do="cancel"]');
-    if (view === 'trigger') press('#trigger [data-do="back"]');
+    if (view === 'trigger') {
+      // first the list or the question that is open, then the page
+      if (menu !== null || startAsk) { e.preventDefault(); const at = startAsk ? startAsk.i : menu; readTrigger(); menu = null; startAsk = null; renderTrigger(); $(`[data-action="${at}"] [data-do="menu"]`)?.focus(); } else press('#trigger [data-do="back"]');
+    }
     if (view === 'history') press(hist.ask ? '#history [data-do="delete-no"]' : '#history [data-do="pick-stop"]');
   }
   if (e.key === 'Enter' && view === 'edit' && e.target.matches('#edit input[type=text], #edit input[type=number]')) press('#edit [data-do="save"]');

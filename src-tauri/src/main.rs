@@ -212,9 +212,18 @@ fn own_window(app: &AppHandle) -> Option<Rect> {
         // a region is kept in points there (see `Rect`)
         let scale = w.scale_factor().ok()?;
         let (at, size) = (at.to_logical::<f64>(scale), size.to_logical::<f64>(scale));
-        return Some(Rect { x: at.x.floor() as i32, y: at.y.floor() as i32, w: size.width.ceil() as u32, h: size.height.ceil() as u32 });
+        return Some(with_shadow(Rect { x: at.x.floor() as i32, y: at.y.floor() as i32, w: size.width.ceil() as u32, h: size.height.ceil() as u32 }));
     }
-    Some(Rect { x: at.x, y: at.y, w: size.width, h: size.height })
+    Some(if cfg!(windows) { Rect { x: at.x, y: at.y, w: size.width, h: size.height } } else { with_shadow(Rect { x: at.x, y: at.y, w: size.width, h: size.height }) })
+}
+
+/// A window with the shadow the desktop draws around it, which darkens what lies next to
+/// the window and would be recorded as a change: about 30 at the sides and above, more
+/// below (measured on macOS). Windows needs none: there the question is what is on top.
+fn with_shadow(r: Rect) -> Rect {
+    const SIDE: u32 = 32;
+    const BELOW: u32 = 52;
+    Rect { x: r.x.saturating_sub(SIDE as i32), y: r.y.saturating_sub(SIDE as i32), w: r.w.saturating_add(2 * SIDE), h: r.h.saturating_add(SIDE + BELOW) }
 }
 
 /// The part two rectangles share, if any.
@@ -820,6 +829,14 @@ fn share_again(app: AppHandle) {
 #[tauri::command]
 fn open_site(app: AppHandle) -> Result<(), String> {
     app.opener().open_url("https://snibtech.github.io/region-watch/", None::<&str>).map_err(|e| e.to_string())
+}
+
+/// The folder the settings file is in, opened in the file manager: where a settings file
+/// that could not be read was set aside.
+#[tauri::command]
+fn open_settings_folder(app: AppHandle, shared: State<App>) -> Result<(), String> {
+    let dir = shared.config_file.parent().ok_or("The settings file has no folder.")?;
+    app.opener().open_path(dir.to_string_lossy(), None::<&str>).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1449,7 +1466,7 @@ fn main() {
             check_update,
             install_update,
             choose_folder,
-            open_folder, open_site, share_again, picker_backdrop, delete_changes, clear_history,
+            open_folder, open_settings_folder, open_site, share_again, picker_backdrop, delete_changes, clear_history,
             request_screen_access,
             list_windows,
             window_preview,
@@ -1593,6 +1610,15 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_window_counts_with_its_shadow() {
+        let r = with_shadow(Rect { x: 100, y: 100, w: 440, h: 640 });
+        assert_eq!((r.x, r.y, r.w, r.h), (68, 68, 504, 724));
+        // at the edge of what a number can hold it stays a rectangle
+        let far = with_shadow(Rect { x: i32::MIN, y: i32::MAX, w: u32::MAX, h: 1 });
+        assert_eq!((far.x, far.w), (i32::MIN, u32::MAX));
+    }
+
     #[test]
     fn the_part_two_rectangles_share() {
         use super::{overlap, Rect};
