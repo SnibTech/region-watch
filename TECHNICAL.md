@@ -277,6 +277,7 @@ A Wayland desktop does not let a program take pictures of the screen. The app as
 - **No watch, no share.** About 20 seconds after the last watch is paused or deleted the share is closed and the indicator goes away. It starts again with the next enabled watch.
 - **Units.** A region is kept in the desktop's units, not the screen's pixels, and the picture is cut by the ratio between the two, so a scaled screen works without the region moving. (Tried at 100% only so far.)
 - **Windows.** Watching one window is not possible on Wayland: the desktop does not let a program list or picture other programs' windows. The window says so and points to a region watch or the X11 session.
+- **Notifications on KDE.** Plasma in a Wayland session goes into "Do not disturb" for as long as a program is shown the screen, which is all the time Region Watch watches there, and then only lists notifications without showing them. Urgent ones are still shown, so on KDE with Wayland the app sends its notifications as urgent. Plasma keeps an urgent one on the screen until it is closed; a newer one for the same watch takes its place, so there is one per watch at most. GNOME, and KDE with X11, get ordinary notifications.
 
 ### X11
 

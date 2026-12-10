@@ -1277,16 +1277,34 @@ pub(crate) fn notify(app: &AppHandle, title: &str, body: &str) {
 /// unsaid, it reads "region-watch". And GNOME takes an installed app's notifications away
 /// again the moment the connection that sent them closes, so all of them go over one
 /// connection that is kept for as long as the app runs.
+///
+/// KDE in a Wayland session goes into "do not disturb" for as long as a program is shown
+/// the screen, which is all the time this app watches there: its notifications would only
+/// ever land in the list. Urgent ones are still shown, so there they are sent as urgent.
+/// KDE keeps an urgent one up until it is closed, so each title has one at a time: the
+/// next for the same watch takes its place.
 #[cfg(target_os = "linux")]
 pub(crate) fn notify(_app: &AppHandle, title: &str, body: &str) {
     use std::sync::OnceLock;
     use zbus::zvariant::Value;
     static BUS: OnceLock<Option<zbus::Connection>> = OnceLock::new();
+    static SHOWN: Mutex<Option<HashMap<String, u32>>> = Mutex::new(None);
     let Some(bus) = BUS.get_or_init(|| pollster::block_on(zbus::Connection::session()).ok()) else { return };
+    let urgent = wayland::active() && std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.to_uppercase().contains("KDE"));
     let mut hints: HashMap<&str, Value> = HashMap::new();
     hints.insert("desktop-entry", Value::from("Region Watch"));
-    let what = ("Region Watch", 0u32, "region-watch", title, body, Vec::<&str>::new(), hints, -1i32);
-    let _ = pollster::block_on(bus.call_method(Some("org.freedesktop.Notifications"), "/org/freedesktop/Notifications", Some("org.freedesktop.Notifications"), "Notify", &what));
+    let mut replaces = 0u32;
+    if urgent {
+        hints.insert("urgency", Value::U8(2));
+        replaces = SHOWN.held().get_or_insert_with(HashMap::new).get(title).copied().unwrap_or(0);
+    }
+    let what = ("Region Watch", replaces, "region-watch", title, body, Vec::<&str>::new(), hints, -1i32);
+    let sent = pollster::block_on(bus.call_method(Some("org.freedesktop.Notifications"), "/org/freedesktop/Notifications", Some("org.freedesktop.Notifications"), "Notify", &what));
+    if urgent {
+        if let Some(id) = sent.ok().and_then(|answer| answer.body().deserialize::<u32>().ok()) {
+            SHOWN.held().get_or_insert_with(HashMap::new).insert(title.to_string(), id);
+        }
+    }
 }
 
 /// Linux: what was on each screen when the picker opened, shown on its sheet. A see-through
