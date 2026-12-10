@@ -211,7 +211,7 @@ fn load(file: &Path, default_folder: &str, pause: std::time::Duration) -> Loaded
             Ok(cfg) => (cfg, None, true),
             Err(_) => {
                 let aside = file.with_extension(format!("json.bad-{}", now_ms()));
-                match std::fs::rename(file, &aside) {
+                match std::fs::rename(file, &aside).map(|()| private::tighten(&aside)) {
                     Ok(()) => (fresh(), Some(format!("The settings file could not be read, so Region Watch started with fresh settings. Your old settings and watches were not deleted: they are in {}.", aside.display())), true),
                     Err(e) => (fresh(), Some(format!("The settings file {} could not be read and could not be set aside ({e}). Region Watch is running with empty settings and saves nothing, so that file stays as it is.", file.display())), false),
                 }
@@ -278,11 +278,18 @@ pub mod private {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
-            if let Ok(meta) = std::fs::symlink_metadata(path) {
-                let mode = if meta.is_dir() { 0o700 } else { 0o600 };
-                if !meta.file_type().is_symlink() && meta.permissions().mode() & 0o777 != mode {
-                    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
-                }
+            use std::os::unix::fs::MetadataExt as _;
+            let Ok(link) = std::fs::symlink_metadata(path) else { return };
+            // a link (a settings folder kept on another disk) is followed to what it names,
+            // but only to something of the same owner: never to somebody else's file
+            let Ok(meta) = std::fs::metadata(path) else { return };
+            if link.file_type().is_symlink() && link.uid() != meta.uid() {
+                return;
+            }
+            let mode = if meta.is_dir() { 0o700 } else { 0o600 };
+            if meta.permissions().mode() & 0o777 != mode {
+                // set_permissions follows the link
+                let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
             }
         }
     }
@@ -295,6 +302,13 @@ pub mod private {
             tighten(dir);
             for name in ["push-key.json", "push-browsers.json", "push-browsers.json.tmp", "web-path"] {
                 tighten(&dir.join(name));
+            }
+            // settings files that could not be read and were set aside: they hold the same secrets
+            let stem = config_file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                if entry.file_name().to_string_lossy().strip_prefix(&stem).is_some_and(|rest| rest.starts_with(".bad-")) {
+                    tighten(&entry.path());
+                }
             }
         }
         tighten(config_file);
@@ -568,6 +582,37 @@ mod tests {
         open(&dir, 0o755);
         save_config(&file, &cfg).unwrap();
         assert_eq!((mode(&dir), mode(&file)), (0o700, 0o600));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_settings_folder_and_a_settings_file_set_aside_are_tightened_too() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let open = |p: &Path, m: u32| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+        let root = temp("private-link");
+        let (real, link) = (root.join("elsewhere"), root.join("settings"));
+        std::fs::create_dir_all(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let file = link.join("config.json");
+        // an earlier version's leftovers, readable by everybody, one of them set aside before
+        let old = real.join("config.json.bad-123");
+        for p in [&file, &old] {
+            std::fs::write(p, b"not json, but with a key in it").unwrap();
+            open(p, 0o644);
+        }
+        open(&real, 0o755);
+        private::at_start(&file, &root.join("pictures"), &[]);
+        assert_eq!(mode(&real), 0o700, "the folder the link names");
+        assert_eq!(mode(&old), 0o600, "a settings file set aside earlier");
+        // the unreadable settings file is set aside now: the copy is for the user alone
+        open(&file, 0o644);
+        let loaded = load_config(&file, "pictures");
+        assert!(loaded.1.is_some_and(|n| n.contains("were not deleted")));
+        let aside: Vec<_> = std::fs::read_dir(&real).unwrap().flatten().map(|e| e.path()).filter(|p| p != &old).collect();
+        assert_eq!(aside.len(), 1, "{aside:?}");
+        assert_eq!(mode(&aside[0]), 0o600);
         std::fs::remove_dir_all(root).unwrap();
     }
 
