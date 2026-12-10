@@ -680,8 +680,17 @@ fn get_state(app: AppHandle, shared: State<App>) -> serde_json::Value {
         "sharingTrouble": sharing_trouble(),
         "version": app.package_info().version.to_string(),
         "update": app.state::<update::Found>().version(),
+        "updating": app.state::<update::Progress>().now(),
+        "updated": app.state::<update::Outcome>().0.held().as_ref().map(|(text, ok)| json!({ "text": text, "ok": ok })),
         "notice": shared.notice.held().clone(),
     })
+}
+
+/// The user has read how the update went.
+#[tauri::command]
+fn dismiss_updated(app: AppHandle) {
+    *app.state::<update::Outcome>().0.held() = None;
+    let _ = app.emit("state", ());
 }
 
 /// The user has read the notice at the top of the window.
@@ -961,8 +970,9 @@ async fn check_update(app: AppHandle) -> Result<Option<String>, String> {
 
 /// Installs the version that was found. Only ever called from the "Update now" button.
 #[tauri::command]
-async fn install_update(app: AppHandle) -> Result<(), String> {
-    update::install(&app).await
+async fn install_update(app: AppHandle, shared: State<'_, App>) -> Result<(), String> {
+    let dir = shared.config_file.parent().map(PathBuf::from).unwrap_or_default();
+    update::install(&app, &dir).await
 }
 
 /// Lets the user pick where new pictures go. Pictures already saved stay where they are.
@@ -1681,6 +1691,7 @@ fn main() {
             get_state,
             action_warnings,
             dismiss_notice,
+            dismiss_updated,
             save_watch,
             delete_watch,
             set_enabled,
@@ -1749,6 +1760,8 @@ fn main() {
                 }
             }
             app.manage(update::Found::default());
+            app.manage(update::Progress::default());
+            app.manage(update::Outcome::default());
             settle_serve(shared.clone());
             let (for_updates, for_telling) = (shared.clone(), shared.clone());
             update::watch(handle.clone(), move || for_updates.config.held().settings.updates, move || for_telling.config.held().settings.notifications);
@@ -1791,7 +1804,11 @@ fn main() {
                 })
                 .build(app)?;
 
-            if !std::env::args().any(|a| a == "--hidden") {
+            // the start after "Update now": says how it went, with the window open, also when
+            // the app had been started to the tray
+            let updated = update::after_restart(shared.config_file.parent().unwrap_or(std::path::Path::new(".")), &handle.package_info().version.to_string());
+            *app.state::<update::Outcome>().0.held() = updated.clone();
+            if updated.is_some() || !std::env::args().any(|a| a == "--hidden") {
                 show_main(&handle);
             } else if cfg!(target_os = "linux") {
                 // Started with the sign-in, to the tray. Where the desktop shows no tray

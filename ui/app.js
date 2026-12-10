@@ -183,15 +183,38 @@ function accessBanner() {
 }
 
 // A newer version was found. Nothing is installed until the button is pressed.
+// "Update now" at work: a bar and a line under it. Without a known size the bar only moves.
+function updateBar() {
+  const u = state.updating;
+  const value = u.total ? ` max="${u.total}" value="${Math.min(u.done, u.total)}"` : '';
+  return `<div class="updating" role="group" aria-label="Updating Region Watch"><progress${value} aria-label="Update progress"></progress><span class="small" aria-live="polite">${esc(u.text)}</span></div>`;
+}
 function updateBanner() {
+  // the start after an update says how it went, once
+  if (state.updated) return `<div class="banner long${state.updated.ok ? ' good' : ' bad'}" role="status"><span>${esc(state.updated.text)}</span><div class="acts"><button type="button" class="btn small" data-do="updated-ok">OK</button></div></div>`;
+  if (state.updating) return `<div class="banner long"><span>Updating to version ${esc(state.update || '')}</span>${updateBar()}</div>`;
   if (!state.update) return '';
-  return `<div class="banner"><span>Version ${esc(state.update)} is ready. Region Watch closes, updates and opens again.</span><button type="button" class="btn small" data-do="update">Update now</button></div>`;
+  return `<div class="banner"><span>Version ${esc(state.update)} is ready. It is downloaded and installed here, then Region Watch starts again.</span><button type="button" class="btn small" data-do="update">Update now</button></div>`;
+}
+
+// The bar and its line are changed where they stand: the page is not drawn again for every step.
+function showUpdating(step) {
+  const was = state.updating;
+  state.updating = step;
+  const bars = $$('.updating');
+  if (!step || !was || !bars.length) return render();
+  for (const el of bars) {
+    const bar = $('progress', el);
+    if (step.total) { bar.max = step.total; bar.value = Math.min(step.done, step.total); } else bar.removeAttribute('value');
+    const line = $('span', el);
+    if (line.textContent !== step.text) line.textContent = step.text;
+  }
 }
 
 async function installUpdate(b) {
   b.disabled = true;
-  b.textContent = 'Updating…';
-  try { await call('install_update'); } finally { if (b.isConnected) { b.disabled = false; b.textContent = 'Update now'; } }
+  // a failure is said by `call`; the button comes back with the next drawing
+  try { await call('install_update'); } finally { if (b.isConnected) b.disabled = false; }
 }
 
 function renderWatches() {
@@ -270,6 +293,7 @@ $('#watches').addEventListener('click', (e) => {
   if (b.dataset.do === 'toggle') call('set_enabled', { id, enabled: b.checked });
   if (b.dataset.do === 'resume') call('set_paused_all', { paused: false });
   if (b.dataset.do === 'notice') call('dismiss_notice');
+  if (b.dataset.do === 'updated-ok') call('dismiss_updated');
   if (b.dataset.do === 'notice-folder') call('open_settings_folder');
   if (b.dataset.do === 'access') call('request_screen_access');
   if (b.dataset.do === 'share') call('share_again');
@@ -1136,7 +1160,8 @@ function renderSettings() {
         <button type="button" class="btn small" data-do="open">Open</button><button type="button" class="btn small" data-do="change">Change</button></div></div>
     <h2>Updates</h2>
     <label class="check"><input type="checkbox" data-key="updates"${s.updates ? ' checked' : ''}> Look for updates</label>
-    <div class="line">${state.update ? '<button type="button" class="btn small" data-do="update">Update now</button>' : '<button type="button" class="btn small" data-do="check">Check for updates</button>'}<span class="small muted" id="update-note">${state.update ? `Version ${esc(state.update)} is ready. This is version ${esc(state.version)}.` : `This is version ${esc(state.version)}.`}</span></div>
+    ${state.updating ? `<p class="small muted">Updating to version ${esc(state.update || '')}. This is version ${esc(state.version)}.</p>${updateBar()}` : ''}
+    <div class="line"${state.updating ? ' hidden' : ''}>${state.update ? '<button type="button" class="btn small" data-do="update">Update now</button>' : '<button type="button" class="btn small" data-do="check">Check for updates</button>'}<span class="small muted" id="update-note">${state.update ? `Version ${esc(state.update)} is ready. This is version ${esc(state.version)}.` : `This is version ${esc(state.version)}.`}</span></div>
     <h2>About</h2>
     <div class="line small muted"><span>Pictures stay on this computer. Region Watch is made by Nando Sangenetto.</span><button type="button" class="link push" data-do="site">Project page</button></div>`;
   for (const d of $$('#settings details')) d.open = open.includes(d.dataset.k);
@@ -1270,4 +1295,5 @@ function leaveBy(tab) {
 for (const b of $$('.tabs button')) b.addEventListener('click', () => leaveBy(b.dataset.tab));
 window.addEventListener('contextmenu', (e) => e.preventDefault());
 listen('state', () => refresh().catch(() => {}));
+listen('updating', ({ payload }) => { if (state) showUpdating(payload); });
 refresh().then(() => show('watches'));

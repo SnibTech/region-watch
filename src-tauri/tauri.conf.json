@@ -28,7 +28,8 @@
   "plugins": {
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IENGNEU5NkMzREZENzc0NTQKUldSVWROZmZ3NVpPejJGZm9xeWJQS2sralBneHBwNVBaODJMUzNMYTZWQStVRTRxbnFWTEZMUWwK",
-      "endpoints": ["https://github.com/SnibTech/region-watch/releases/latest/download/latest.json"]
+      "endpoints": ["https://github.com/SnibTech/region-watch/releases/latest/download/latest.json"],
+      "windows": { "installMode": "quiet" }
     }
   },
   "bundle": {
