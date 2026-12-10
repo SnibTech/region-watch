@@ -32,6 +32,9 @@ const WAIT_S: u64 = 50;
 const MAX_WAIT_S: u64 = 600;
 /// Tool calls answered at once; one more is told to try again.
 const MAX_CALLS: usize = 32;
+/// A wait is asked of the app in pieces of this many seconds, each from where the last one
+/// ended, so that one the client took back is over within a piece.
+const WAIT_STEP_S: u64 = 1;
 
 /// Said where a watch is made: why it may record nothing.
 pub const UNSEEN: &str = "An area that lies under Region Watch's own window is not watched while that window is open: the watch's state is then \"waiting\", with the reason in its note. Check the state in the answer and in list_watches.";
@@ -201,14 +204,42 @@ pub struct Server<A: Fn(&Value) -> Value> {
 }
 
 impl<A: Fn(&Value) -> Value> Server<A> {
-    fn call(&self, tool: &str, args: &Map<String, Value>) -> Result<Value, String> {
+    /// A wait, asked in short pieces: each timed-out piece says from when the next one goes
+    /// on, so no change falls between two. None when the client took the request back
+    /// (`gone`): the wait ends there, and its place here and in the app is free again.
+    fn wait(&self, mut ask: Value, gone: &dyn Fn() -> bool) -> Option<Value> {
+        let mut left = ask["timeout_s"].as_u64().unwrap_or(WAIT_S);
+        loop {
+            if gone() {
+                return None;
+            }
+            let step = left.min(WAIT_STEP_S);
+            ask["timeout_s"] = json!(step);
+            let answer = (self.ask)(&ask);
+            left -= step;
+            if left == 0 || answer["timeout"] != true || answer["ok"] != true {
+                return Some(answer);
+            }
+            if !answer["since"].is_null() {
+                ask["since"] = answer["since"].clone();
+            }
+        }
+    }
+
+    /// Ok(Null) when the client took the request back while it waited: nothing is answered.
+    fn call(&self, tool: &str, args: &Map<String, Value>, gone: &dyn Fn() -> bool) -> Result<Value, String> {
         let wrong = |why: String| json!({ "content": [text(&json!({ "ok": false, "code": "bad_request", "error": why }))], "isError": true });
         let ask = match request(tool, args) {
             Ok(ask) => ask,
             Err(why) if why.starts_with("Unknown tool") => return Err(why),
             Err(why) => return Ok(wrong(why)),
         };
-        let answer = (self.ask)(&ask);
+        let answer = if tool == "wait_for_change" {
+            let Some(answer) = self.wait(ask, gone) else { return Ok(Value::Null) };
+            answer
+        } else {
+            (self.ask)(&ask)
+        };
         if answer["ok"] != true {
             return Ok(json!({ "content": [text(&answer)], "isError": true }));
         }
@@ -223,6 +254,11 @@ impl<A: Fn(&Value) -> Value> Server<A> {
 
     /// Answers one message. None for a notification, an answer of the client's, or nothing to say.
     pub fn handle(&self, message: &Value) -> Option<Value> {
+        self.handle_with(message, &|| false)
+    }
+
+    /// `gone` says whether the client has taken this request back meanwhile.
+    pub fn handle_with(&self, message: &Value, gone: &dyn Fn() -> bool) -> Option<Value> {
         let Some(m) = message.as_object() else {
             return Some(json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32600, "message": "A message is a JSON object." } }));
         };
@@ -277,7 +313,8 @@ impl<A: Fn(&Value) -> Value> Server<A> {
                     Some(Value::Object(args)) => args,
                     Some(_) => return fail(-32602, "The arguments are a JSON object.".into(), None),
                 };
-                match self.call(tool, args) {
+                match self.call(tool, args, gone) {
+                    Ok(Value::Null) => return None,
                     Ok(result) => result,
                     Err(why) => return fail(-32602, why, None),
                 }
@@ -372,7 +409,8 @@ pub fn serve<A: Fn(&Value) -> Value + Send + Sync + 'static>(ask: A, mut input: 
                 }
                 let (server, output, calls, cancelled) = (server.clone(), output.clone(), calls.clone(), cancelled.clone());
                 std::thread::spawn(move || {
-                    let answer = server.handle(&message);
+                    let id = message["id"].to_string();
+                    let answer = server.handle_with(&message, &|| cancelled.lock().unwrap_or_else(|p| p.into_inner()).contains(&id));
                     calls.fetch_sub(1, Ordering::SeqCst);
                     if !cancelled.lock().unwrap_or_else(|p| p.into_inner()).remove(&message["id"].to_string()) {
                         if let Some(answer) = answer {
@@ -459,8 +497,8 @@ mod tests {
             ("pause_watch", json!({ "watch": "w1" }), json!({ "cmd": "pause", "watch": "w1" })),
             ("pause_watch", json!({ "watch": "w1", "paused": true }), json!({ "cmd": "pause", "watch": "w1" })),
             ("pause_watch", json!({ "watch": "w1", "paused": false }), json!({ "cmd": "resume", "watch": "w1" })),
-            ("wait_for_change", json!({ "watch": "Door" }), json!({ "cmd": "wait", "watch": "Door", "timeout_s": 50 })),
-            ("wait_for_change", json!({ "watch": "Door", "timeout_s": 100000, "since": 123 }), json!({ "cmd": "wait", "watch": "Door", "timeout_s": 600, "since": 123 })),
+            ("wait_for_change", json!({ "watch": "Door" }), json!({ "cmd": "wait", "watch": "Door", "timeout_s": 1 })), // asked in pieces of a second
+            ("wait_for_change", json!({ "watch": "Door", "timeout_s": 100000, "since": 123 }), json!({ "cmd": "wait", "watch": "Door", "timeout_s": 1, "since": 123 })),
             ("get_change", json!({ "watch": "Door", "pictures": "none" }), json!({ "cmd": "history", "watch": "Door", "limit": 200 })),
         ];
         let mut tools_used = std::collections::HashSet::new();
@@ -694,6 +732,57 @@ mod tests {
         assert_eq!(serve(slow, std::io::Cursor::new(input.as_bytes().to_vec()), out.clone()), 0);
         assert!(began.elapsed() < std::time::Duration::from_secs(2), "it did not wait for the wait");
         assert_eq!(out.lines(), [json!({ "jsonrpc": "2.0", "id": 2, "result": {} })], "the ping behind the wait was answered meanwhile");
+    }
+
+    #[test]
+    fn a_wait_the_client_took_back_gives_its_place_back_at_once() {
+        use std::sync::atomic::AtomicBool;
+        // the app, slowed down: a second of waiting takes 20 ms here
+        let asked: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let open = Arc::new(AtomicUsize::new(0));
+        let (seen, held) = (asked.clone(), open.clone());
+        let s = Arc::new(Server {
+            ask: move |request: &Value| {
+                held.fetch_add(1, Ordering::SeqCst);
+                seen.lock().unwrap().push(request.clone());
+                let n = seen.lock().unwrap().len() as i64;
+                std::thread::sleep(std::time::Duration::from_millis(20 * request["timeout_s"].as_u64().unwrap()));
+                held.fetch_sub(1, Ordering::SeqCst);
+                json!({ "ok": true, "change": null, "timeout": true, "since": 1000 + n })
+            },
+        });
+        let wait = |timeout: u64| json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": "wait_for_change", "arguments": { "watch": "w1", "timeout_s": timeout, "since": 5 } } });
+        // not taken back: the whole time, in pieces, each going on where the last one ended
+        let answer = s.handle(&wait(3)).unwrap();
+        assert_eq!(said(&answer), json!({ "ok": true, "change": null, "timeout": true, "since": 1003 }));
+        let pieces: Vec<(u64, i64)> = asked.lock().unwrap().drain(..).map(|r| (r["timeout_s"].as_u64().unwrap(), r["since"].as_i64().unwrap())).collect();
+        assert_eq!(pieces, [(1, 5), (1, 1001), (1, 1002)]);
+        // taken back after a moment: over within a piece, not after the ten minutes asked for
+        let gone = Arc::new(AtomicBool::new(false));
+        let (server, flag) = (s.clone(), gone.clone());
+        let began = std::time::Instant::now();
+        let call = std::thread::spawn(move || server.handle_with(&wait(600), &|| flag.load(Ordering::SeqCst)));
+        std::thread::sleep(std::time::Duration::from_millis(90));
+        gone.store(true, Ordering::SeqCst);
+        assert_eq!(call.join().unwrap(), None, "and nothing is answered");
+        assert!(began.elapsed() < std::time::Duration::from_secs(2), "{:?}", began.elapsed());
+        assert_eq!(open.load(Ordering::SeqCst), 0, "nothing is still asked of the app");
+        let n = asked.lock().unwrap().len();
+        assert!((1..20).contains(&n), "{n} pieces were asked, not all 600");
+    }
+
+    #[test]
+    fn a_change_or_a_refusal_ends_a_wait_in_its_first_piece() {
+        for answer in [json!({ "ok": true, "change": { "time": 9 } }), json!({ "ok": false, "code": "refused", "error": "16 waits are already open." }), json!({ "ok": false, "code": "not_running", "error": "x" })] {
+            let asked: Arc<Mutex<Vec<Value>>> = Arc::default();
+            let got = call(&server(asked.clone(), answer.clone()), "wait_for_change", json!({ "watch": "w1", "timeout_s": 600 }));
+            assert_eq!(said(&got), answer);
+            assert_eq!(asked.lock().unwrap().len(), 1);
+        }
+        // no time at all is one look, as before
+        let asked: Arc<Mutex<Vec<Value>>> = Arc::default();
+        call(&server(asked.clone(), json!({ "ok": true, "change": null, "timeout": true, "since": 1 })), "wait_for_change", json!({ "watch": "w1", "timeout_s": 0 }));
+        assert_eq!(asked.lock().unwrap().as_slice(), [json!({ "cmd": "wait", "watch": "w1", "timeout_s": 0 })]);
     }
 
     #[test]
