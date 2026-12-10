@@ -18,7 +18,7 @@ use std::sync::Arc;
 use serde_json::json;
 use tiny_http::{Header, Method, Request, Response, Server};
 
-use crate::store::{self, Event};
+use crate::store;
 use crate::pair::Refused;
 use crate::{pair, push, Shared};
 
@@ -511,6 +511,7 @@ fn answer(mut request: Request, shared: &Shared, path: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::Event;
 
     #[test]
     fn only_the_owner_looks() {
@@ -611,7 +612,9 @@ mod tests {
         }
         let secret = "0123456789abcdef0123456789abcdef";
         let shared = shared_in(&dir, config);
-        let _web = Web::start_on(shared.clone(), Some("someone@example.com".into()), secret.into(), port).unwrap();
+        // behind a real Tailscale, `REGION_WATCH_PAGE_OWNER` is the login it names for the owner
+        let owner = std::env::var("REGION_WATCH_PAGE_OWNER").unwrap_or_else(|_| "someone@example.com".into());
+        let _web = Web::start_on(shared.clone(), Some(owner), secret.into(), port).unwrap();
         std::fs::write(dir.join("serving"), format!("http://127.0.0.1:{port}/{secret}")).unwrap();
         // What "Pair a device", "Remove" and "Forget all devices" in Settings do, asked for
         // with files: `want-code` gets a new code written to `code`, `want-forget` holds the

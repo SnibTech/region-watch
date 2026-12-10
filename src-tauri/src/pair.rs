@@ -192,6 +192,7 @@ impl Pairing {
 
     /// Makes a new code and gives it back, for the window to show. A code made before is no
     /// good from now on. The code is kept in memory only, and only as a hash.
+    #[cfg(test)]
     pub fn new_code(&self, now: i64) -> Result<String, String> {
         self.new_code_for(now, None)
     }
