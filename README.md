@@ -44,6 +44,8 @@ cd src-tauri && cargo test
 cd src-tauri && cargo test -- --ignored --nocapture   # captures the real screen: needs the permission below
 ```
 
+Making the `.dmg` asks Finder to lay out the disk image's window. That needs someone at the desktop to allow the terminal to control Finder the first time; over a remote session or with nobody signed in it stops with "Finder got an error: AppleEvent timed out (-1712)". `CI=true npm run tauri build` skips the layout and makes a plain `.dmg`.
+
 One Mac builds for its own chip. For one app that runs on both Apple Silicon and Intel: `rustup target add aarch64-apple-darwin x86_64-apple-darwin`, then `npm run tauri build -- --target universal-apple-darwin`.
 
 ### The Screen Recording permission
@@ -67,6 +69,10 @@ With `npm run tauri dev` the app runs inside your terminal, so macOS asks for (a
 - "Start when I sign in" adds a launch agent in `~/Library/LaunchAgents`.
 - Notifications: macOS asks once whether Region Watch may show them. In `tauri dev` they come from the terminal.
 - Signing: `tauri.macos.conf.json` signs the app ad hoc (`"signingIdentity": "-"`), which is enough to run it on the Mac that built it. To give it to other people it must be signed with a Developer ID certificate and notarized, or macOS blocks it on first open. Put the identity in the `APPLE_SIGNING_IDENTITY` environment variable for that build, never in a file here.
+
+### Opening a downloaded copy
+
+The `.dmg` on the releases page is signed ad hoc, so macOS does not know who made it and says "Apple could not verify Region Watch is free of malware". To open it anyway: try to open the app once, then go to **System Settings → Privacy & Security**, scroll to the line about Region Watch and press **Open Anyway**. This goes away for everyone once the build is signed with a Developer ID and notarized.
 
 ### Checking the Mac code from Windows
 
