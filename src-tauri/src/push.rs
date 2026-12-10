@@ -75,8 +75,9 @@ impl Push {
             return ES256KeyPair::from_bytes(&bytes).map_err(|e| e.to_string());
         }
         let pair = ES256KeyPair::generate();
-        std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
-        std::fs::write(&file, serde_json::to_string(&B64.encode(pair.to_bytes())).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        crate::store::private::folder(&self.dir).map_err(|e| e.to_string())?;
+        let text = serde_json::to_string(&B64.encode(pair.to_bytes())).map_err(|e| e.to_string())?;
+        std::io::Write::write_all(&mut crate::store::private::create(&file).map_err(|e| e.to_string())?, text.as_bytes()).map_err(|e| e.to_string())?;
         Ok(pair)
     }
 
@@ -90,9 +91,9 @@ impl Push {
     }
 
     fn write(&self, list: &[Subscription]) {
-        let _ = std::fs::create_dir_all(&self.dir);
+        let _ = crate::store::private::folder(&self.dir);
         let tmp = self.dir.join("push-browsers.json.tmp");
-        if std::fs::write(&tmp, serde_json::to_vec(list).unwrap_or_default()).is_ok() {
+        if crate::store::private::create(&tmp).and_then(|mut f| std::io::Write::write_all(&mut f, &serde_json::to_vec(list).unwrap_or_default())).is_ok() {
             let _ = std::fs::rename(tmp, self.dir.join("push-browsers.json"));
         }
     }
@@ -155,6 +156,24 @@ mod tests {
     fn browser(endpoint: &str) -> Subscription {
         let key = ES256KeyPair::generate().public_key().public_key().to_bytes_uncompressed();
         Subscription { endpoint: endpoint.into(), keys: Keys { p256dh: B64.encode(key), auth: B64.encode([7u8; 16]) } }
+    }
+
+    /// The private key and the browsers' addresses and keys are nobody else's to read.
+    #[cfg(unix)]
+    #[test]
+    fn the_key_and_the_browsers_are_kept_for_the_user_alone() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let dir = temp("private").join("made-by-the-app");
+        let push = Push::new(dir.clone());
+        push.public_key().unwrap();
+        assert!(push.add(browser("https://fcm.googleapis.com/fcm/send/abc")));
+        assert_eq!((mode(&dir), mode(&dir.join("push-key.json")), mode(&dir.join("push-browsers.json"))), (0o700, 0o600, 0o600));
+        // a list an earlier version left open is tightened when it is next written
+        std::fs::set_permissions(dir.join("push-browsers.json"), std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(push.add(browser("https://fcm.googleapis.com/fcm/send/def")));
+        assert_eq!(mode(&dir.join("push-browsers.json")), 0o600);
+        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
     }
 
     #[test]

@@ -274,6 +274,7 @@ Set `REGION_WATCH_DATA` to a folder to keep a test run's settings and pictures a
 ## Where things are kept
 
 - Settings: the system's app-config folder for `games.snib.regionwatch`, file `config.json`.
+- What holds secrets is kept for your user alone on macOS and Linux: the settings folder (mode 0700) and in it the settings file, which carries the headers and keys of your web requests, the push key and the list of browsers to push to; and in each watch's folder the log of what its actions answered (all 0600). Files an earlier version left readable by others are tightened when the app starts. Pictures keep the rights of the folder you chose for them. On Windows your profile's own rights do the same.
 - Pictures: `Pictures/Region Watch/<watch id>/` with `log.jsonl`, by default. Changes older than the keep time are removed, and so are the oldest of a watch once it has more than 5,000 changes or more than 2 GB of pictures.
 - A settings file that cannot be opened at all (another program holds it) is left as it is: the app says so, runs with empty settings and saves nothing until it is started again.
 - A settings file that cannot be read (damaged, or written by a newer version) is not overwritten: it is renamed to `config.json.bad-<time>` beside it, the app starts with fresh settings and says so at the top of the window.

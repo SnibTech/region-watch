@@ -224,13 +224,90 @@ fn load(file: &Path, default_folder: &str, pause: std::time::Duration) -> Loaded
     Loaded { config: cfg, notice, can_save }
 }
 
+/// The files that hold secrets (the settings with their headers and keys, the push key, the
+/// browsers to push to, what an action answered) are for their user alone on macOS and
+/// Linux: mode 0600, the settings folder 0700. On Windows a profile's own rights do that.
+pub mod private {
+    use std::path::Path;
+
+    /// Opens a file to write it anew, made for its user alone, and tightened if it was there.
+    pub fn create(file: &Path) -> std::io::Result<std::fs::File> {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        open(file, options)
+    }
+
+    /// Opens a file to add to its end, the same way.
+    pub fn append(file: &Path) -> std::io::Result<std::fs::File> {
+        let mut options = std::fs::OpenOptions::new();
+        options.create(true).append(true);
+        open(file, options)
+    }
+
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    fn open(file: &Path, mut options: std::fs::OpenOptions) -> std::io::Result<std::fs::File> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        let f = options.open(file)?;
+        // the mode above counts only for a new file: one from an earlier version is tightened here
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let _ = f.set_permissions(std::fs::Permissions::from_mode(0o600));
+        }
+        Ok(f)
+    }
+
+    /// Makes the folder, for its user alone.
+    pub fn folder(dir: &Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(dir)?;
+        tighten(dir);
+        Ok(())
+    }
+
+    /// Takes everybody else's rights off a file or folder that is there. Nothing when it is not.
+    #[cfg_attr(not(unix), allow(unused_variables))]
+    pub fn tighten(path: &Path) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            if let Ok(meta) = std::fs::symlink_metadata(path) {
+                let mode = if meta.is_dir() { 0o700 } else { 0o600 };
+                if !meta.file_type().is_symlink() && meta.permissions().mode() & 0o777 != mode {
+                    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
+                }
+            }
+        }
+    }
+
+    /// At start: what an earlier version left readable by others is tightened. The settings
+    /// folder and the files in it that hold secrets, and each watch's log of what its
+    /// actions answered.
+    pub fn at_start(config_file: &Path, pictures: &Path, watches: &[String]) {
+        if let Some(dir) = config_file.parent() {
+            tighten(dir);
+            for name in ["push-key.json", "push-browsers.json", "push-browsers.json.tmp", "web-path"] {
+                tighten(&dir.join(name));
+            }
+        }
+        tighten(config_file);
+        tighten(&config_file.with_extension("json.tmp"));
+        for id in watches {
+            tighten(&pictures.join(id).join("triggers.jsonl"));
+        }
+    }
+}
+
 pub fn save_config(file: &Path, cfg: &Config) -> Result<(), String> {
     let e = |e: std::io::Error| format!("Could not save the settings: {e}");
     if let Some(dir) = file.parent() {
-        std::fs::create_dir_all(dir).map_err(e)?;
+        private::folder(dir).map_err(e)?;
     }
     let tmp = file.with_extension("json.tmp");
-    let mut f = std::fs::File::create(&tmp).map_err(e)?;
+    let mut f = private::create(&tmp).map_err(e)?;
     f.write_all(&serde_json::to_vec_pretty(cfg).map_err(|e| e.to_string())?).map_err(e)?;
     // On the disk before it takes the old file's place: a power cut leaves one of the two whole.
     f.sync_all().map_err(e)?;
@@ -271,7 +348,7 @@ pub fn rewrite(file: &Path, lines: &[&str]) -> Result<(), String> {
     {
         // on the disk before it takes the old log's place, or a power cut could leave an empty one
         use std::io::Write as _;
-        let mut new = std::fs::File::create(&tmp).map_err(e)?;
+        let mut new = private::create(Path::new(&tmp)).map_err(e)?;
         new.write_all(text.as_bytes()).map_err(e)?;
         new.sync_all().map_err(e)?;
     }
@@ -413,6 +490,51 @@ fn sweep_to(folder: &Path, keep_days: u32, most_events: usize, most_bytes: u64) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn what_holds_secrets_is_for_the_user_alone_and_older_files_are_tightened_at_start() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let open = |p: &Path, m: u32| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+        let root = std::env::temp_dir().join(format!("region-watch-private-{}", now_ms()));
+        let (dir, pictures) = (root.join("settings"), root.join("pictures"));
+        let file = dir.join("config.json");
+        let cfg = load_config(&file, &pictures.to_string_lossy()).0;
+
+        // made new: the folder, the settings and what a log is rewritten into
+        save_config(&file, &cfg).unwrap();
+        assert_eq!((mode(&dir), mode(&file)), (0o700, 0o600));
+        let log = pictures.join("w1").join("triggers.jsonl");
+        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+        writeln!(private::append(&log).unwrap(), "one").unwrap();
+        assert_eq!(mode(&log), 0o600);
+        rewrite(&log, &["one", "two"]).unwrap();
+        assert_eq!((mode(&log), std::fs::read_to_string(&log).unwrap().as_str()), (0o600, "one\ntwo\n"));
+
+        // as an earlier version left them: readable by everybody
+        open(&dir, 0o755);
+        for name in ["config.json", "push-key.json", "push-browsers.json"] {
+            std::fs::write(dir.join(name), std::fs::read(&file).unwrap()).unwrap();
+            open(&dir.join(name), 0o644);
+        }
+        open(&log, 0o644);
+        std::fs::write(pictures.join("w1").join("1_after.png"), b"png").unwrap();
+        open(&pictures.join("w1").join("1_after.png"), 0o644);
+        private::at_start(&file, &pictures, &["w1".to_string(), "gone".to_string()]);
+        assert_eq!(mode(&dir), 0o700);
+        for name in ["config.json", "push-key.json", "push-browsers.json"] {
+            assert_eq!(mode(&dir.join(name)), 0o600, "{name}");
+        }
+        assert_eq!(mode(&log), 0o600);
+        assert_eq!(mode(&pictures.join("w1").join("1_after.png")), 0o644, "pictures are left as they are");
+        // and a save over an open file tightens it too
+        open(&file, 0o644);
+        open(&dir, 0o755);
+        save_config(&file, &cfg).unwrap();
+        assert_eq!((mode(&dir), mode(&file)), (0o700, 0o600));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     fn event(time: i64) -> Event {
         Event { time, watch: "w1".into(), name: "Build status".into(), percent: 4.5, before: format!("{time}_before.png"), after: format!("{time}_after.png"), bbox: Some([1, 2, 3, 4]), w: 10, h: 10, notified: true, quiet: false, skipped: None }

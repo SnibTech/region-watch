@@ -1020,7 +1020,8 @@ pub fn append(dir: &Path, done: &Done) {
     use std::io::Write as _;
     let _one = LOG_LOCK.held();
     let _ = std::fs::create_dir_all(dir);
-    if let (Ok(mut f), Ok(line)) = (std::fs::OpenOptions::new().create(true).append(true).open(dir.join(LOG)), serde_json::to_string(done)) {
+    // what a server or a command answered can hold what is nobody else's
+    if let (Ok(mut f), Ok(line)) = (crate::store::private::append(&dir.join(LOG)), serde_json::to_string(done)) {
         let _ = writeln!(f, "{line}");
     }
 }

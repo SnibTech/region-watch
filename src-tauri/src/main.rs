@@ -1634,6 +1634,7 @@ fn main() {
             }
             let (config, notice, can_save) = store::load_config(&config_file, &default_folder.to_string_lossy());
             let remote = config.settings.remote;
+            store::private::at_start(&config_file, std::path::Path::new(&config.settings.folder), &config.watches.iter().map(|w| w.id.clone()).collect::<Vec<_>>());
             let shared: App = Arc::new(Shared {
                 push: push::Push::new(config_file.parent().map(PathBuf::from).unwrap_or_default()),
                 web: Mutex::new(None),
