@@ -5,6 +5,7 @@ mod compare;
 mod push;
 mod store;
 mod tailnet;
+mod update;
 mod web;
 
 use std::collections::{HashMap, HashSet};
@@ -258,6 +259,7 @@ fn get_state(app: AppHandle, shared: State<App>) -> serde_json::Value {
         "platform": std::env::consts::OS,
         "screenAccess": access::allowed(),
         "version": app.package_info().version.to_string(),
+        "update": app.state::<update::Found>().version(),
     })
 }
 
@@ -420,6 +422,18 @@ fn save_settings(app: AppHandle, shared: State<App>, settings: Settings) -> Resu
     shared.save()?;
     let _ = app.emit("state", ());
     Ok(())
+}
+
+/// Asks GitHub for a newer version now. Answers with its number, or nothing when this is the newest.
+#[tauri::command]
+async fn check_update(app: AppHandle) -> Result<Option<String>, String> {
+    update::check(&app).await
+}
+
+/// Installs the version that was found. Only ever called from the "Update now" button.
+#[tauri::command]
+async fn install_update(app: AppHandle) -> Result<(), String> {
+    update::install(&app).await
 }
 
 /// Lets the user pick where new pictures go. Pictures already saved stay where they are.
@@ -623,6 +637,7 @@ fn main() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             get_state,
             save_watch,
@@ -634,6 +649,8 @@ fn main() {
             save_settings,
             remote_status,
             remote_test,
+            check_update,
+            install_update,
             choose_folder,
             open_folder,
             request_screen_access,
@@ -663,6 +680,9 @@ fn main() {
                 paused_all: AtomicBool::new(false),
             });
             app.manage(shared.clone());
+            app.manage(update::Found::default());
+            let for_updates = shared.clone();
+            update::watch(handle.clone(), move || for_updates.config.lock().unwrap().settings.updates);
 
             let open = MenuItemBuilder::with_id("open", "Open Region Watch").build(app)?;
             let pause = CheckMenuItemBuilder::with_id("pause", "Pause all watches").checked(false).build(app)?;

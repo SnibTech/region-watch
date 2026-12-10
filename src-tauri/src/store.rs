@@ -58,6 +58,13 @@ pub struct Settings {
     /// Show the web page to the owner's other devices over Tailscale, with notifications there.
     #[serde(default)]
     pub remote: bool,
+    /// Look for a newer version on GitHub now and then. Installing is always the user's choice.
+    #[serde(default = "yes")]
+    pub updates: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -91,7 +98,7 @@ pub fn now_ms() -> i64 {
 pub fn load_config(file: &Path, default_folder: &str) -> Config {
     let mut cfg = std::fs::read_to_string(file).ok().and_then(|s| serde_json::from_str::<Config>(&s).ok()).unwrap_or(Config {
         watches: Vec::new(),
-        settings: Settings { autostart: false, keep_in_tray: true, notifications: true, keep_days: 7, folder: String::new(), remote: false },
+        settings: Settings { autostart: false, keep_in_tray: true, notifications: true, keep_days: 7, folder: String::new(), remote: false, updates: true },
     });
     if cfg.settings.folder.is_empty() {
         cfg.settings.folder = default_folder.to_string();
@@ -203,6 +210,12 @@ mod tests {
     fn a_watch_saved_before_window_watches_still_loads() {
         let old = r#"{"id":"w1","name":"Chart","x":1,"y":2,"w":30,"h":40,"intervalMs":2000,"threshold":1.5,"ignoreFaint":true,"quietS":30,"notify":true,"enabled":true}"#;
         assert_eq!(serde_json::from_str::<Watch>(old).unwrap().window, None);
+    }
+
+    #[test]
+    fn settings_saved_before_the_updater_look_for_updates() {
+        let old = r#"{"keepInTray":true,"notifications":true,"keepDays":7}"#;
+        assert!(serde_json::from_str::<Settings>(old).unwrap().updates);
     }
 
     #[test]

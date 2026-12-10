@@ -1,6 +1,6 @@
 [package]
 name = "region-watch"
-version = "0.2.0"
+version = "0.3.0"
 description = "Watches parts of the screen and tells you when they change"
 edition = "2021"
 
@@ -23,6 +23,7 @@ tiny_http = "0.12"
 web-push-native = "0.6"
 ureq = { version = "3", default-features = false, features = ["native-tls"] }
 http = "1"
+tauri-plugin-updater = "2"
 
 [profile.release]
 opt-level = "s"

@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Region Watch",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "identifier": "games.snib.regionwatch",
   "build": { "frontendDist": "../ui" },
   "app": {
@@ -23,6 +23,12 @@
     ],
     "security": {
       "csp": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IENGNEU5NkMzREZENzc0NTQKUldSVWROZmZ3NVpPejJGZm9xeWJQS2sralBneHBwNVBaODJMUzNMYTZWQStVRTRxbnFWTEZMUWwK",
+      "endpoints": ["https://github.com/SnibTech/region-watch/releases/latest/download/latest.json"]
     }
   },
   "bundle": {

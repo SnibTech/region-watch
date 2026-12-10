@@ -26,12 +26,32 @@ When [Tailscale](https://tailscale.com) is installed and connected on the comput
 
 How it is put together: the page listens on `127.0.0.1:8766` only. Switching it on runs `tailscale serve --bg --https=8443 http://127.0.0.1:8766`; switching it off runs `tailscale serve --https=8443 off`. Port 443 of the computer's name is left alone, and if something else is already served on 8443 the app says so and changes nothing. The key pair that signs the notifications and the list of browsers are kept beside the settings file (`push-key.json`, `push-browsers.json`), outside what the page can read. While the switch is on and the app is closed, the address answers with an error from Tailscale until the app runs again.
 
+## Updates
+
+Region Watch looks for a newer version among the [GitHub releases](https://github.com/SnibTech/region-watch/releases): half a minute after it starts, then every six hours, and when you press **Settings → Check for updates**. **Settings → Look for updates** turns the automatic look off.
+
+- **Nothing installs by itself.** A found version shows a notification once and an "Update now" line in the window. Pressing it downloads the file, checks its signature, closes the app, installs and opens it again. On Windows the installer shows a small progress window.
+- **Offline, or GitHub not reachable:** the automatic look fails silently and comes again later. The button answers "Could not check for updates. Is this computer online?".
+- **Only signed updates.** Every update file is signed with a private key; the app carries the public half (`plugins.updater.pubkey` in `src-tauri/tauri.conf.json`) and refuses anything else.
+- **macOS:** the app is replaced where it is, so it has to sit in a folder you may write to (Applications is fine for an administrator). The app is signed ad hoc, not notarized: an update does not go through Gatekeeper again, so there is no second "Open Anyway", but macOS asks for the Screen Recording permission again after every update.
+- **Versions before 0.3.0** have no updater: install 0.3.0 or later by hand once.
+
+### Making a release the updater can find
+
+1. Set the version in `package.json`, `package-lock.json`, `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json`.
+2. Windows: `npm run build`. Mac: `CI=true npm run tauri build`, then pack the app for the updater: `COPYFILE_DISABLE=1 tar -czf region-watch.app.tar.gz -C src-tauri/target/release/bundle/macos "Region Watch.app"`.
+3. On the computer that holds the key: `node tools/latest.mjs <out folder> <setup.exe> <region-watch.app.tar.gz>`. It copies both under their release names, signs them and writes `latest.json`.
+4. Publish release `v<version>` as a **full release** (the app reads `releases/latest/download/latest.json`, which skips pre-releases) with everything from the out folder, plus the `.dmg` for first installs.
+
+The private key is not in this repository. `tools/latest.mjs` reads it from `~/.tauri/region-watch-updater.key`, or from the file named by `REGION_WATCH_UPDATER_KEY`. Keep a copy somewhere safe: if it is lost, installed copies can never be updated again and everyone has to install a new build by hand.
+
 ## Layout
 
 - `src-tauri/src/compare.rs`: captures a region or a window and measures how much of it changed.
 - `src-tauri/src/tailnet.rs`: finds Tailscale and puts the web page on the tailnet.
 - `src-tauri/src/web.rs` and `src-tauri/remote/`: the web page for other devices and the small server behind it.
 - `src-tauri/src/push.rs`: notifications in those browsers (web push).
+- `src-tauri/src/update.rs`: looks for a newer version on GitHub and installs it when asked. `tools/latest.mjs` signs a release's files.
 - `src-tauri/src/access.rs`: the macOS Screen Recording permission (always allowed on Windows).
 - `src-tauri/src/store.rs`: the settings file, the per-watch change log and the clean-up of old changes.
 - `src-tauri/src/main.rs`: the watching loop, the tray, the region picker, the window list and the commands the window calls.
@@ -97,6 +117,25 @@ With `npm run tauri dev` the app runs inside your terminal, so macOS asks for (a
 ### Opening a downloaded copy
 
 The `.dmg` on the releases page is signed ad hoc, so macOS does not know who made it and says "Apple could not verify Region Watch is free of malware". To open it anyway: try to open the app once, then go to **System Settings → Privacy & Security**, scroll to the line about Region Watch and press **Open Anyway**. This goes away for everyone once the build is signed with a Developer ID and notarized.
+
+### Signing with a Developer ID and notarizing
+
+Needs, on the Mac that builds: a "Developer ID Application" certificate with its private key in the keychain (an Apple Development or Apple Distribution certificate cannot sign a `.dmg` for download), and sign-in details for Apple's notary service stored once with `xcrun notarytool store-credentials region-watch-notary`. Neither is in this repository.
+
+```
+export APPLE_SIGNING_IDENTITY="Developer ID Application: <name> (<team id>)"
+CI=true npm run tauri build
+APP="src-tauri/target/release/bundle/macos/Region Watch.app"
+DMG=$(ls src-tauri/target/release/bundle/dmg/*.dmg)
+codesign -dv --verbose=2 "$APP"                # Authority=Developer ID Application, flags=runtime
+xcrun notarytool submit "$DMG" --keychain-profile region-watch-notary --wait
+xcrun stapler staple "$DMG"
+xcrun stapler staple "$APP"                    # the app in the .dmg was notarized with it
+spctl -a -vv "$APP"                            # accepted, source=Notarized Developer ID
+spctl -a -vv -t open --context context:primary-signature "$DMG"
+```
+
+Pack the app for the updater only after it is stapled. The environment variable wins over the ad-hoc `"-"` in `tauri.macos.conf.json`, and Tauri turns the hardened runtime on by itself. The app needs no entitlements file: it is not sandboxed, and Screen Recording is a permission the user gives, not an entitlement. The first build signed this way makes macOS ask for Screen Recording once more; after that the permission survives updates, because the signature then names the same developer every time.
 
 ### Checking the Mac code from Windows
 

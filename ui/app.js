@@ -98,10 +98,23 @@ function accessBanner() {
   return '<div class="banner bad"><span>Region Watch is not allowed to see the screen. Turn it on under Privacy &amp; Security → Screen Recording, then quit and open Region Watch again.</span><button type="button" class="link push" data-do="access">Open settings</button></div>';
 }
 
+// A newer version was found. Nothing is installed until the button is pressed.
+function updateBanner() {
+  if (!state.update) return '';
+  const after = state.platform === 'macos' ? ' macOS asks for the Screen Recording permission again afterwards.' : '';
+  return `<div class="banner"><span>Version ${esc(state.update)} is ready. Region Watch closes, updates and opens again.${after}</span><button type="button" class="link push" data-do="update">Update now</button></div>`;
+}
+
+async function installUpdate(b) {
+  b.disabled = true;
+  b.textContent = 'Updating…';
+  try { await call('install_update'); } finally { if (b.isConnected) { b.disabled = false; b.textContent = 'Update now'; } }
+}
+
 function renderWatches() {
   const el = $('#watches');
   if (!state.watches.length) {
-    el.innerHTML = `<h1>Watches</h1>${accessBanner()}
+    el.innerHTML = `<h1>Watches</h1>${updateBanner()}${accessBanner()}
       <p class="empty"><b>Nothing is being watched yet</b>Pick a part of the screen and Region Watch tells you when it changes.</p>
       <div class="bottom"><button type="button" class="btn primary" data-do="new">+ New watch</button></div>`;
     return;
@@ -123,7 +136,7 @@ function renderWatches() {
   const recent = state.recent.map((e) => `<button type="button" class="row recent" data-do="history" data-id="${esc(e.watch)}" data-time="${e.time}">
       <span class="time muted">${shortTime(e.time)}</span><span>${esc(e.name)}</span><span class="pct">${pct(e.percent)}</span></button>`).join('');
   el.innerHTML = `<h1>Watches</h1>
-    ${accessBanner()}${state.pausedAll ? '<div class="banner"><span>All watches are paused.</span><button type="button" class="link push" data-do="resume">Resume</button></div>' : ''}
+    ${updateBanner()}${accessBanner()}${state.pausedAll ? '<div class="banner"><span>All watches are paused.</span><button type="button" class="link push" data-do="resume">Resume</button></div>' : ''}
     <div class="list">${rows}</div>
     ${recent ? `<h2>Recent changes</h2><div class="list">${recent}</div>` : ''}
     <div class="bottom"><button type="button" class="btn primary" data-do="new">+ New watch</button></div>`;
@@ -147,6 +160,7 @@ $('#watches').addEventListener('click', (e) => {
   if (b.dataset.do === 'toggle') call('set_enabled', { id, enabled: b.checked });
   if (b.dataset.do === 'resume') call('set_paused_all', { paused: false });
   if (b.dataset.do === 'access') call('request_screen_access');
+  if (b.dataset.do === 'update') installUpdate(b);
 });
 
 // ---------- What to watch: a part of the screen, or one window ----------
@@ -410,12 +424,15 @@ function renderSettings() {
       <p class="small muted hint" id="remote-note">Looking for Tailscale…</p>
       <div class="folder" id="remote-url" hidden><span class="path"><bdi></bdi></span>
         <button type="button" class="btn small" data-do="copy">Copy</button><button type="button" class="btn small" data-do="test">Test</button></div>
+      <label class="check"><input type="checkbox" data-key="updates"${s.updates ? ' checked' : ''}> Look for updates</label>
     </div>
     <div class="field"><label for="s-keep">Keep changes for</label><select id="s-keep" data-key="keepDays">${options(KEEP, s.keepDays)}</select></div>
     <div class="field"><span>Pictures folder</span>
       <div class="folder"><span class="path" title="${esc(s.folder)}"><bdi>${esc(s.folder)}</bdi></span>
         <button type="button" class="btn small" data-do="open">Open</button><button type="button" class="btn small" data-do="change">Change</button></div></div>
-    <p class="small muted push-down">Version ${esc(state.version)} · Pictures stay on this computer.</p>`;
+    <p class="small muted push-down">Version ${esc(state.version)} · Pictures stay on this computer.</p>
+    <div class="folder"><span class="path small muted" id="update-note">${state.update ? `Version ${esc(state.update)} is ready.` : ''}</span>
+      ${state.update ? '<button type="button" class="btn small" data-do="update">Update now</button>' : '<button type="button" class="btn small" data-do="check">Check for updates</button>'}</div>`;
   if (remoteInfo && Date.now() - remoteInfo.at < 10000) showRemote(remoteInfo);
   else invoke('remote_status').then((info) => { remoteInfo = { ...info, at: Date.now() }; if (view === 'settings') showRemote(remoteInfo); }).catch(() => {});
 }
@@ -453,6 +470,14 @@ $('#settings').addEventListener('click', async (e) => {
     await navigator.clipboard.writeText($('#remote-url bdi').textContent).catch(() => fail('Could not copy the address.'));
     b.textContent = 'Copied';
     setTimeout(() => { if (b.isConnected) b.textContent = 'Copy'; }, 2000);
+  }
+  if (b.dataset.do === 'update') await installUpdate(b);
+  if (b.dataset.do === 'check') {
+    b.disabled = true;
+    $('#update-note').textContent = 'Checking…';
+    // a found version redraws this page with the "Update now" button
+    const say = await invoke('check_update').then((v) => (v ? null : 'This is the newest version.'), (e) => String(e));
+    if (say && b.isConnected) { b.disabled = false; $('#update-note').textContent = say; }
   }
   if (b.dataset.do === 'test') {
     b.disabled = true;
