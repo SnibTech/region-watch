@@ -363,8 +363,7 @@ pub fn serve<A: Fn(&Value) -> Value + Send + Sync + 'static>(ask: A, wait: Optio
     let server = Arc::new(Server { ask, wait });
     let output = Arc::new(Mutex::new(output));
     let calls = Arc::new(AtomicUsize::new(0));
-    // requests the client took back: their answers are not sent
-    let cancelled: Arc<Mutex<std::collections::HashSet<String>>> = Default::default();
+    let running = Arc::new(Running::default());
     loop {
         let message: Value = match read_line(&mut input) {
             Line::End => return 0,
@@ -383,7 +382,7 @@ pub fn serve<A: Fn(&Value) -> Value + Send + Sync + 'static>(ask: A, wait: Optio
         };
         match message["method"].as_str() {
             Some("notifications/cancelled") => {
-                cancelled.lock().unwrap_or_else(|p| p.into_inner()).insert(message["params"]["requestId"].to_string());
+                running.cancel(&message["params"]["requestId"].to_string());
             }
             Some("tools/call") if message.get("id").is_some_and(|id| !id.is_null()) => {
                 if calls.fetch_add(1, Ordering::SeqCst) >= MAX_CALLS {
@@ -391,12 +390,13 @@ pub fn serve<A: Fn(&Value) -> Value + Send + Sync + 'static>(ask: A, wait: Optio
                     say(&output, &json!({ "jsonrpc": "2.0", "id": message["id"], "error": { "code": -32603, "message": "Too many tool calls at once. Try again." } }));
                     continue;
                 }
-                let (server, output, calls, cancelled) = (server.clone(), output.clone(), calls.clone(), cancelled.clone());
+                let (server, output, calls, running) = (server.clone(), output.clone(), calls.clone(), running.clone());
+                let id = message["id"].to_string();
+                running.begin(&id);
                 std::thread::spawn(move || {
-                    let id = message["id"].to_string();
-                    let answer = server.handle_with(&message, &|| cancelled.lock().unwrap_or_else(|p| p.into_inner()).contains(&id));
+                    let answer = server.handle_with(&message, &|| running.gone(&id));
                     calls.fetch_sub(1, Ordering::SeqCst);
-                    if !cancelled.lock().unwrap_or_else(|p| p.into_inner()).remove(&message["id"].to_string()) {
+                    if !running.end(&id) {
                         if let Some(answer) = answer {
                             say(&output, &answer);
                         }
@@ -412,9 +412,53 @@ pub fn serve<A: Fn(&Value) -> Value + Send + Sync + 'static>(ask: A, wait: Optio
     }
 }
 
+/// The tool calls that are running, and which of them the client took back: the answer of
+/// one taken back is not sent. A call is forgotten when it ends, and taking back one that is
+/// not running (it has answered already, or never was) is kept nowhere.
+#[derive(Default)]
+struct Running(Mutex<std::collections::HashMap<String, bool>>);
+
+impl Running {
+    fn held(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, bool>> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+    fn begin(&self, id: &str) {
+        self.held().insert(id.to_string(), false);
+    }
+    fn cancel(&self, id: &str) {
+        if let Some(taken_back) = self.held().get_mut(id) {
+            *taken_back = true;
+        }
+    }
+    fn gone(&self, id: &str) -> bool {
+        self.held().get(id).copied().unwrap_or(false)
+    }
+    /// The call has ended. Was it taken back?
+    fn end(&self, id: &str) -> bool {
+        self.held().remove(id).unwrap_or(false)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_call_taken_back_is_remembered_only_while_it_runs() {
+        let running = Running::default();
+        // taken back after it answered, or never asked: kept nowhere
+        running.cancel("7");
+        assert!(running.held().is_empty());
+        running.begin("1");
+        running.begin("2");
+        running.cancel("2");
+        assert!(!running.gone("1") && running.gone("2"));
+        assert!(running.end("2") && !running.end("1"));
+        assert!(running.held().is_empty());
+        // the same id asked again later starts clean
+        running.begin("2");
+        assert!(!running.gone("2"));
+    }
     use crate::cli::Request;
 
     /// A stand-in for the channel: notes what was asked and answers as told.
