@@ -22,7 +22,8 @@ const shot = document.getElementById('shot');
 const frame = document.getElementById('frame');
 const place = (el, r) => Object.assign(el.style, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' });
 // where the box may be: the window's part, or all of the sheet
-const limits = () => (win ? { left: win.bounds.left, top: win.bounds.top, right: win.bounds.left + win.bounds.width, bottom: win.bounds.top + win.bounds.height } : { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight });
+// (a window whose picture is not laid out yet has nothing that can be picked)
+const limits = () => (win && !win.bounds ? { left: 0, top: 0, right: -1, bottom: -1 } : win ? { left: win.bounds.left, top: win.bounds.top, right: win.bounds.left + win.bounds.width, bottom: win.bounds.top + win.bounds.height } : { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight });
 // the box as shares of the whole window, and back
 const share = (r) => [(r.left - win.full.left) / win.full.width, (r.top - win.full.top) / win.full.height, r.width / win.full.width, r.height / win.full.height];
 const unshare = (a) => ({ left: win.full.left + a[0] * win.full.width, top: win.full.top + a[1] * win.full.height, width: a[2] * win.full.width, height: a[3] * win.full.height });

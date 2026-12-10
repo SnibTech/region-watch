@@ -199,15 +199,29 @@ pub fn window_for_pick(app: &str, title: &str) -> Result<(Rect, RgbaImage), Stri
     };
     #[cfg(windows)]
     {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, ShowWindow, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowPlacement, IsIconic, SetForegroundWindow, SetWindowPlacement, ShowWindow, SW_SHOWMAXIMIZED, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, WINDOWPLACEMENT, WPF_RESTORETOMAXIMIZED};
         let all = xcap::Window::all().map_err(|e| e.to_string())?;
         let own = std::process::id();
         let open: Vec<_> = all.iter().filter(|w| w.pid().ok() != Some(own)).filter_map(|w| Some((w.id().ok()?, w.app_name().ok()?, w.title().unwrap_or_default()))).collect();
         let handle = match_window(&open, app, title).map(|id| id as usize as windows_sys::Win32::Foundation::HWND);
         // SAFETY: plain calls on a window handle the system just listed; a handle that
-        // has gone meanwhile makes them fail and nothing else.
+        // has gone meanwhile makes them fail and nothing else. The placement is a plain
+        // struct of numbers, filled by the system.
         if let Some(handle) = handle.filter(|h| unsafe { IsIconic(*h) } != 0) {
-            unsafe { ShowWindow(handle, SW_SHOWNOACTIVATE) };
+            // How the window was kept: where it goes when it is opened again, and whether
+            // that is maximised. It is opened the same way for the picture, so the picture
+            // has the size the watch will see, and afterwards it is put back exactly.
+            let mut kept: WINDOWPLACEMENT = unsafe { std::mem::zeroed() };
+            kept.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+            let known = unsafe { GetWindowPlacement(handle, &mut kept) } != 0;
+            let maximised = known && kept.flags & WPF_RESTORETOMAXIMIZED != 0;
+            let front = unsafe { GetForegroundWindow() };
+            // a maximised window cannot be shown without it taking the keyboard: it is
+            // given back at once to whoever had it
+            unsafe { ShowWindow(handle, if maximised { SW_SHOWMAXIMIZED } else { SW_SHOWNOACTIVATE }) };
+            if maximised && !front.is_null() {
+                unsafe { SetForegroundWindow(front) };
+            }
             // the window is drawn again a moment after it is back
             let mut got = Err(Miss::Waiting("The window is minimised right now.".into()));
             for _ in 0..10 {
@@ -218,6 +232,14 @@ pub fn window_for_pick(app: &str, title: &str) -> Result<(Rect, RgbaImage), Stri
                 }
             }
             unsafe { ShowWindow(handle, SW_SHOWMINNOACTIVE) };
+            if known {
+                // minimised as it was, with the place and the "maximised" it had before
+                kept.showCmd = SW_SHOWMINNOACTIVE as u32;
+                unsafe { SetWindowPlacement(handle, &kept) };
+            }
+            if !front.is_null() {
+                unsafe { SetForegroundWindow(front) };
+            }
             return got.map_err(why);
         }
     }
@@ -271,6 +293,25 @@ pub fn crop(img: &RgbaImage, area: [f32; 4]) -> RgbaImage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// By hand, on Windows: `REGION_WATCH_PICK_APP` and `REGION_WATCH_PICK_TITLE` name a
+    /// window; says where it is and how large its picture is, as the picker would get it.
+    /// With no title it lists the open windows instead.
+    #[test]
+    #[ignore]
+    fn picks_a_window_for_a_look() {
+        let Ok(app) = std::env::var("REGION_WATCH_PICK_APP") else { return };
+        let Ok(title) = std::env::var("REGION_WATCH_PICK_TITLE") else {
+            for w in xcap::Window::all().unwrap() {
+                println!("WINDOW {:?} | {:?}", w.app_name().unwrap_or_default(), w.title().unwrap_or_default());
+            }
+            return;
+        };
+        match window_for_pick(&app, &title) {
+            Ok((place, img)) => println!("PICKED place {}x{} at {},{} picture {}x{}", place.w, place.h, place.x, place.y, img.width(), img.height()),
+            Err(e) => println!("PICKED nothing: {e}"),
+        }
+    }
     use image::Rgba;
 
     fn solid(w: u32, h: u32, c: [u8; 4]) -> RgbaImage {

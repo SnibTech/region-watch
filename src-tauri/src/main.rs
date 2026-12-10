@@ -84,8 +84,8 @@ struct Shared {
     read_only: AtomicBool,
     /// Set when the page for other devices changed something the window shows.
     stale: AtomicBool,
-    /// When the page for other devices last deleted changes, to hold it to a few a minute.
-    page_deletes: Mutex<std::collections::VecDeque<Instant>>,
+    /// When the page for other devices deleted changes lately, for each paired browser.
+    page_deletes: Mutex<std::collections::HashMap<String, std::collections::VecDeque<Instant>>>,
     /// The channel of the command line, while its switch in Settings is on.
     cli: Mutex<Option<cli::Server>>,
 }
@@ -606,10 +606,7 @@ fn look(app: &AppHandle, shared: &App, cfg: &Config, folder: &std::path::Path, w
             let (shared, url) = (shared.clone(), format!("./?watch={}&t={time}", w.id));
             let watch = w.id.clone();
             std::thread::spawn(move || {
-                // to the paired browsers that may see this watch and did not switch it off
-                let devices = shared.pairing.devices(store::now_ms());
-                let ids: Vec<String> = devices.iter().map(|d| d.id.clone()).collect();
-                shared.push.send_for(&watch, &title, &body, &url, &ids, &|device| devices.iter().any(|d| d.id == device && d.sees(&watch)))
+                shared.tell_devices(&watch, Some((&title, &body, &url)));
             });
         }
     }
@@ -886,12 +883,26 @@ const SERVE_OWED: &str = "serve-owed";
 
 /// Takes the page's entry off Tailscale, or notes that this is still owed. An entry that is
 /// not ours is never touched, now or later.
-fn take_off(dir: &std::path::Path) {
-    take_off_with(dir, tailnet::status(), |net, secret| tailnet::unserve(net, web::PORT, secret));
+fn take_off(dir: &std::path::Path) -> bool {
+    take_off_with(dir, tailnet::status(), |net, secret| tailnet::unserve(net, web::PORT, secret))
 }
 
-/// `take_off` with Tailscale's answer and the removing handed in.
-fn take_off_with(dir: &std::path::Path, state: tailnet::State, unserve: impl FnOnce(&tailnet::Tailnet, &str) -> bool) {
+/// The page could not be put on this computer's port (`why`), so nothing of this app
+/// answers there. Its entry in Tailscale, from this run or left by one that ended without
+/// tidying up, must not stay: it would send the owner's devices, with the secret path and
+/// their cookies, to whatever else takes the port. It comes off, or is owed. Gives back
+/// what Settings says.
+fn port_not_ours(dir: &std::path::Path, why: &str, state: tailnet::State, unserve: impl FnOnce(&tailnet::Tailnet, &str) -> bool) -> String {
+    if take_off_with(dir, state, unserve) {
+        format!("{why} The page is off, and it is not on Tailscale either, until the port is free. Then switch it on again.")
+    } else {
+        format!("{why} The page is off. Its entry in Tailscale could not be taken off yet, because Tailscale did not answer: Region Watch keeps trying. Until then, do not open the page's address.")
+    }
+}
+
+/// `take_off` with Tailscale's answer and the removing handed in. True when nothing of
+/// this app is left on Tailscale; false when that is still owed.
+fn take_off_with(dir: &std::path::Path, state: tailnet::State, unserve: impl FnOnce(&tailnet::Tailnet, &str) -> bool) -> bool {
     let done = match state {
         // without a secret path this copy never served anything: there is no entry of its
         // own to find, and none is made here just to look for it
@@ -905,9 +916,10 @@ fn take_off_with(dir: &std::path::Path, state: tailnet::State, unserve: impl FnO
     } else {
         let _ = std::fs::write(mark, b"");
     }
+    done
 }
 
-/// Now and then: when taking the entry off is owed and the page is still switched off, tries
+/// Now and then: when taking the entry off is owed and the page is still not up, tries
 /// again. Tailscale may have been started since.
 fn settle_serve(shared: App) {
     std::thread::spawn(move || {
@@ -917,7 +929,8 @@ fn settle_serve(shared: App) {
             if dir.join(SERVE_OWED).is_file() {
                 // not while the page is being switched: it may be on its way up
                 let _turn = shared.switching.held();
-                if !shared.config.held().settings.remote && shared.web.held().is_none() {
+                // whenever nothing of this app answers on the port: switched off, or could not come up
+                if shared.web.held().is_none() {
                     take_off(&dir);
                 }
             }
@@ -938,23 +951,37 @@ fn set_remote(shared: &App, on: bool) -> Result<(), String> {
         *shared.remote.held() = Remote::default();
         return Ok(());
     }
+    let no_port = std::cell::Cell::new(false);
     let up = || -> Result<String, String> {
-        let net = match tailnet::status() {
-            tailnet::State::Ready(net) => net,
+        let state = tailnet::status();
+        let net = match &state {
+            tailnet::State::Ready(net) => net.clone(),
             other => return Err(other.describe().1),
         };
         let secret = web::secret(&dir)?;
         {
             let mut web = shared.web.held();
             if web.is_none() {
-                *web = Some(web::Web::start(shared.clone(), net.login.clone(), secret.clone())?);
+                match web::Web::start(shared.clone(), net.login.clone(), secret.clone()) {
+                    Ok(started) => *web = Some(started),
+                    // never serve to a port this app does not hold
+                    Err(why) => {
+                        no_port.set(true);
+                        return Err(port_not_ours(&dir, &why, state, |net, secret| tailnet::unserve(net, web::PORT, secret)));
+                    }
+                }
             }
         }
         tailnet::serve(&net, web::PORT, &secret)
     };
     let result = up();
     if result.is_err() {
+        // Nothing answers on the port from here on. Whatever else went wrong, an entry of
+        // this app must not outlive that (the port's own case is settled above).
         shared.web.held().take();
+        if !no_port.get() {
+            take_off(&dir);
+        }
     } else {
         // the entry is wanted again
         let _ = std::fs::remove_file(dir.join(SERVE_OWED));
@@ -979,9 +1006,12 @@ fn remote_status(shared: State<App>) -> serde_json::Value {
 #[tauri::command]
 fn pair_start(shared: State<App>, watches: Option<Vec<String>>) -> Result<serde_json::Value, String> {
     let url = shared.remote.held().url.clone().ok_or("The page is not on.")?;
-    let code = shared.pairing.new_code_for(store::now_ms(), watches.map(|list| existing(&shared, list)))?;
+    // what the code gives is settled here, before there is a code: the window shows what
+    // comes back, which is what was applied
+    let watches = watches.map(|list| existing(&shared, list));
+    let code = shared.pairing.new_code_for(store::now_ms(), watches.clone())?;
     let (url, qr) = pair_address(&url, &code)?;
-    Ok(json!({ "url": url, "qr": qr, "left": pair::CODE_LIFE_MS }))
+    Ok(json!({ "url": url, "qr": qr, "left": pair::CODE_LIFE_MS, "watches": watches }))
 }
 
 /// The page's address with a pairing code, and the same as a QR code. The code goes after
@@ -998,15 +1028,13 @@ fn existing(shared: &App, list: Vec<String>) -> Vec<String> {
     cfg.watches.iter().map(|w| w.id.clone()).filter(|id| list.contains(id)).collect()
 }
 
-/// Changes which watches a browser sees: the paired browser `id`, or with no `id` the one
-/// that will take the code that is showing. `watches` none means all of them.
+/// Changes which watches the paired browser `id` sees. `watches` none means all of them.
+/// False when it is not paired (any more): nothing was changed. What a code gives is
+/// fixed when the code is made, by `pair_start`.
 #[tauri::command]
-fn pair_access(shared: State<App>, id: Option<String>, watches: Option<Vec<String>>) -> bool {
+fn pair_access(shared: State<App>, id: String, watches: Option<Vec<String>>) -> bool {
     let watches = watches.map(|list| existing(&shared, list));
-    match id {
-        Some(id) => shared.pairing.set_access(&id, watches, store::now_ms()),
-        None => shared.pairing.code_access(watches),
-    }
+    shared.pairing.set_access(&id, watches, store::now_ms())
 }
 
 /// Takes the code back that "Pair a device" is showing.
@@ -1021,7 +1049,7 @@ fn pair_stop(shared: State<App>) {
 fn pair_state(shared: State<App>) -> serde_json::Value {
     let now = store::now_ms();
     let devices: Vec<_> = shared.pairing.devices(now).iter().map(|d| json!({ "id": d.id, "name": d.name, "paired": d.paired, "seen": d.seen, "watches": d.watches })).collect();
-    json!({ "left": shared.pairing.code_left(now), "devices": devices })
+    json!({ "left": shared.pairing.code_left(now), "wrong": shared.pairing.code_wrong(), "devices": devices })
 }
 
 /// Takes the pairing of one browser away, or of all with no `id`, and with it the
@@ -1207,16 +1235,32 @@ fn window_preview(id: u32) -> Result<serde_json::Value, String> {
 /// that goes any other way (closed with the keyboard, by the desktop) ends the pick too.
 static PICKING: AtomicBool = AtomicBool::new(false);
 
+impl Shared {
+    /// A change of `watch` goes to the paired browsers that may see this watch and did
+    /// not switch it off: with a message it is sent, and how many were told comes back;
+    /// without one nothing is sent, and the addresses it would go to come back.
+    fn tell_devices(&self, watch: &str, message: Option<(&str, &str, &str)>) -> (usize, Vec<String>) {
+        let devices = self.pairing.devices(store::now_ms());
+        let ids: Vec<String> = devices.iter().map(|d| d.id.clone()).collect();
+        let sees = |device: &str| devices.iter().any(|d| d.id == device && d.sees(watch));
+        match message {
+            Some((title, body, url)) => (self.push.send_for(watch, title, body, url, &ids, &sees), Vec::new()),
+            None => (0, self.push.would_tell(watch, &ids, &sees)),
+        }
+    }
+}
+
 /// Takes every picker sheet down. Always ends the long cover the picker holds, whether or
 /// not a sheet was ever up: no path out of the picker may leave the watches not looking.
 fn close_pickers(app: &AppHandle) {
+    // before the windows go: their going must not be taken for a pick that was given up
     PICKING.store(false, Ordering::SeqCst);
+    end_window_pick();
     for (label, w) in app.webview_windows() {
         if label.starts_with("picker-") {
             let _ = w.destroy();
         }
     }
-    *WINDOW_PICK.held() = None;
     #[cfg(target_os = "linux")]
     BACKDROPS.held().clear(); // full-screen pictures: not kept once the sheets are gone
     cover(app, AFTER_SHEET); // until the sheets are off the screen
@@ -1236,7 +1280,7 @@ fn picker_gave_up(app: &AppHandle) {
 /// itself, the pick is over: without this the other sheets, the hidden main window and the
 /// cover over the watches would all stay as they are.
 fn window_gone(app: &AppHandle, label: &str) {
-    if label.starts_with("picker-") && PICKING.load(Ordering::SeqCst) {
+    if label.starts_with("picker-") && pick_in_progress() {
         picker_gave_up(app);
     }
 }
@@ -1318,8 +1362,13 @@ fn under_menu_bar(app: &AppHandle, x: i32, y: i32) -> i32 {
 }
 
 fn screens(app: &AppHandle) -> Vec<(Rect, f64)> {
-    app.available_monitors()
-        .unwrap_or_default()
+    screens_of(&app.available_monitors().unwrap_or_default())
+}
+
+/// Where each of `monitors` is, in the units of a region, and its scale: one for one, in
+/// their order, so a place in this list is the same place in `monitors`.
+fn screens_of(monitors: &[tauri::Monitor]) -> Vec<(Rect, f64)> {
+    monitors
         .iter()
         .map(|m| {
             let scale = m.scale_factor();
@@ -1689,6 +1738,29 @@ struct WindowPick {
 }
 static WINDOW_PICK: Mutex<Option<WindowPick>> = Mutex::new(None);
 
+/// A part of a window is being picked from now on. Says nothing to the engine: whether
+/// the watches wait is `PICKING`'s business, which only sheets over the screen set.
+fn begin_window_pick(pick: WindowPick) {
+    *WINDOW_PICK.held() = Some(pick);
+}
+
+/// The pick of a window's part is over, however it ended. True when one was going on.
+fn end_window_pick() -> bool {
+    WINDOW_PICK.held().take().is_some()
+}
+
+/// What the main window is told when the picker hands in `area` for a window: the part,
+/// brought inside the window. None when no window is being picked (nothing asked for
+/// it, or it ended already) and when nothing of the area is left.
+fn window_pick_result(area: [f32; 4]) -> Option<serde_json::Value> {
+    end_window_pick().then(|| share_within(area)).flatten().map(|area| json!({ "area": area }))
+}
+
+/// Is a picker of this app up: sheets over the screen, or the window with a large picture?
+fn pick_in_progress() -> bool {
+    PICKING.load(Ordering::SeqCst) || WINDOW_PICK.held().is_some()
+}
+
 /// For a picker sheet or the large picture: the window a part is picked of, or nothing when
 /// a part of the screen is picked. `full` is the whole window and `bounds` the part of it
 /// that can be picked, both in the pixels of this sheet; the large picture has neither and
@@ -1707,13 +1779,14 @@ fn picker_window(window: WebviewWindow) -> Option<serde_json::Value> {
 /// The picked part of the window, as shares of its width and height.
 #[tauri::command]
 async fn picker_done_window(app: AppHandle, area: [f32; 4]) -> Result<(), String> {
-    let area = share_within(area);
+    // only a pick that is going on has an answer: asked at any other time, nothing happens
+    if WINDOW_PICK.held().is_none() {
+        return Err("No window is being picked.".into());
+    }
+    let picked = window_pick_result(area);
     close_pickers(&app);
     show_main(&app);
-    let _ = app.emit_to("main", "picked", match area {
-        Some(area) => json!({ "area": area }),
-        None => serde_json::Value::Null,
-    });
+    let _ = app.emit_to("main", "picked", picked.unwrap_or(serde_json::Value::Null));
     Ok(())
 }
 
@@ -1738,19 +1811,24 @@ async fn start_window_picker(app: AppHandle, name: String, title: String, area: 
         tauri::async_runtime::spawn_blocking(move || compare::window_for_pick(&name, &title)).await.map_err(|e| e.to_string())??
     };
     let picture = data_url(&img).ok_or("The window gave no picture.")?;
-    let all = screens(&app);
-    let on = most_on(&place, &all.iter().map(|s| s.0).collect::<Vec<_>>());
+    // the screens and the monitors the sheet is put on are one list, asked for once: the
+    // screen most of the window is on is that very monitor
     let monitors = app.available_monitors().map_err(|e| e.to_string())?;
-    let Some((at, shows)) = on.filter(|(i, _)| !large && *i < monitors.len()) else {
+    let all = screens_of(&monitors);
+    let on = most_on(&place, &all.iter().map(|s| s.0).collect::<Vec<_>>());
+    // Wayland lets no program put a window at a place: there it is always the large picture
+    #[cfg(target_os = "linux")]
+    let large = large || wayland::active();
+    let Some((at, shows)) = on.filter(|_| !large) else {
         // the large picture: as large as the picture, as far as the screen has room
         let main = app.get_webview_window("main");
         let scale = main.as_ref().and_then(|w| w.scale_factor().ok()).unwrap_or(1.0);
         let room = main.as_ref().and_then(|w| w.current_monitor().ok().flatten()).map(|m| m.size().to_logical::<f64>(m.scale_factor()));
         let (room_w, room_h) = room.map(|s| (s.width * 0.9, s.height * 0.85)).unwrap_or((1100.0, 700.0));
         let (w, h) = large_size(img.width(), img.height(), scale, room_w, room_h);
-        *WINDOW_PICK.held() = Some(WindowPick { picture, place: None, shows: place, area });
-        cover(&app, PICKER_COVER);
-        PICKING.store(true, Ordering::SeqCst);
+        // An ordinary window with a picture that was taken already: nothing lies over the
+        // screen, so the watches go on looking however long it stays open.
+        begin_window_pick(WindowPick { picture, place: None, shows: place, area });
         let built = WebviewWindowBuilder::new(&app, "picker-large", WebviewUrl::App("picker.html".into())).title(format!("Pick a part of {name}")).inner_size(w, h).min_inner_size(320.0, 240.0).resizable(true).center().build();
         return match built {
             Ok(w) => {
@@ -1763,7 +1841,7 @@ async fn start_window_picker(app: AppHandle, name: String, title: String, area: 
             }
         };
     };
-    *WINDOW_PICK.held() = Some(WindowPick { picture, place: Some(place), shows, area });
+    begin_window_pick(WindowPick { picture, place: Some(place), shows, area });
     cover(&app, PICKER_COVER);
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.hide();
@@ -2278,6 +2356,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The port is held by another program when the page should come up: the entry in
+    /// Tailscale is taken off, or owed, and Settings says so. It is never left pointing
+    /// at a port this app does not hold.
+    #[test]
+    fn a_port_that_cannot_be_had_takes_the_page_off_tailscale() {
+        use super::{port_not_ours, tailnet, SERVE_OWED};
+        let dir = folder("noport");
+        std::fs::write(dir.join("web-path"), "0123456789abcdef0123456789abcdef").unwrap();
+        let net = || tailnet::State::Ready(tailnet::Tailnet { host: "pc.example.ts.net".into(), login: None });
+        let asked = std::cell::Cell::new(0);
+        let said = port_not_ours(&dir, "Could not open port 8766.", net(), |_, secret| {
+            asked.set(asked.get() + 1);
+            secret == "0123456789abcdef0123456789abcdef"
+        });
+        assert_eq!(asked.get(), 1, "the entry of this copy is taken off");
+        assert!(said.starts_with("Could not open port 8766.") && said.contains("not on Tailscale either"), "{said}");
+        assert!(!dir.join(SERVE_OWED).exists());
+        // Tailscale does not answer, or does not take it off: owed, tried again, and said
+        for state in [tailnet::State::Failed("no answer".into()), net()] {
+            let said = port_not_ours(&dir, "Could not open port 8766.", state, |_, _| false);
+            assert!(said.contains("keeps trying"), "{said}");
+            assert!(dir.join(SERVE_OWED).is_file());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn taking_the_entry_off_makes_no_secret_path() {
         use super::{take_off_with, tailnet, SERVE_OWED};
@@ -2369,4 +2473,31 @@ mod tests {
         assert!(lock.lock().is_err(), "the panic left the lock marked");
         assert_eq!(*lock.held(), 1, "and it can be taken all the same");
     }
+    /// The pick of a window's part: it has an answer only while it is going on, it ends
+    /// once, and the window with the large picture never makes the watches wait.
+    #[test]
+    fn a_window_pick_is_answered_once_and_the_large_picture_pauses_nothing() {
+        let pick = || WindowPick { picture: String::new(), place: None, shows: Rect { x: 0, y: 0, w: 800, h: 600 }, area: None };
+        // nothing is being picked: handing in an area gives nothing, and changes nothing
+        assert!(!end_window_pick());
+        assert_eq!(window_pick_result([0.1, 0.1, 0.5, 0.5]), None);
+        assert!(!pick_in_progress());
+        // the large picture is up: a pick is going on, and the engine is not told to wait
+        begin_window_pick(pick());
+        assert!(pick_in_progress(), "closing its window ends the pick");
+        assert!(!PICKING.load(Ordering::SeqCst), "the watches of a part of the screen go on looking");
+        // its answer, once
+        assert_eq!(window_pick_result([0.25, 0.5, 0.5, 0.25]), Some(json!({ "area": [0.25, 0.5, 0.5, 0.25] })));
+        assert_eq!(window_pick_result([0.25, 0.5, 0.5, 0.25]), None, "handed in again: there is no pick any more");
+        assert!(!pick_in_progress());
+        // an area with nothing left inside the window ends the pick with nothing picked
+        begin_window_pick(pick());
+        assert_eq!(window_pick_result([2.0, 2.0, 0.5, 0.5]), None);
+        assert!(!pick_in_progress());
+        // cancelled or closed: over, and a late answer is not taken
+        begin_window_pick(pick());
+        assert!(end_window_pick() && !end_window_pick());
+        assert_eq!(window_pick_result([0.1, 0.1, 0.5, 0.5]), None);
+    }
+
 }

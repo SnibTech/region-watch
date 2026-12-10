@@ -187,13 +187,13 @@ static DELETED_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// notifications. The request is a list of at most `MOST_AT_ONCE` pairs of a watch's id and
 /// the time of one change, and nothing but those ids is used of it. A pair counts only when
 /// the watch exists and the change is in its log; the others are answered as not found.
-/// `sees` says which watches the asking browser may see; the others do not exist for it.
+/// `device` is the paired browser that asks, and `sees` says which watches it may see; the others do not exist for it.
 /// Each deletion is written down with its time. A request that would go over what a minute
 /// allows is refused whole: nothing of it is deleted.
 ///
 /// Answers the status and, for 200 and 500, JSON: how many were deleted, which were not
 /// found, and which could not be deleted.
-fn delete_some(shared: &Shared, body: &str, sees: &dyn Fn(&str) -> bool) -> (u16, String) {
+fn delete_some(shared: &Shared, device: &str, body: &str, sees: &dyn Fn(&str) -> bool) -> (u16, String) {
     let bad = || (400, "Bad request".to_string());
     let Ok(asked) = serde_json::from_str::<serde_json::Value>(body) else { return bad() };
     let Some(list) = asked["changes"].as_array().filter(|l| !l.is_empty() && l.len() <= MOST_AT_ONCE) else { return bad() };
@@ -216,11 +216,16 @@ fn delete_some(shared: &Shared, body: &str, sees: &dyn Fn(&str) -> bool) -> (u16
         return (200, json!({ "deleted": 0, "notFound": said(&missing), "failed": [] }).to_string());
     }
     {
-        let mut recent = shared.page_deletes.held();
+        // each browser has its own minute: one that deletes a lot holds up no other
+        let mut all = shared.page_deletes.held();
         let now = std::time::Instant::now();
-        while recent.front().is_some_and(|t| now.duration_since(*t) > std::time::Duration::from_secs(60)) {
-            recent.pop_front();
-        }
+        all.retain(|_, times| {
+            while times.front().is_some_and(|t| now.duration_since(*t) > std::time::Duration::from_secs(60)) {
+                times.pop_front();
+            }
+            !times.is_empty()
+        });
+        let recent = all.entry(device.to_string()).or_default();
         if recent.len() + found.len() > CHANGES_A_MINUTE {
             return (429, "Too many at once, try again in a minute".into());
         }
@@ -394,7 +399,11 @@ fn unpaired(mut request: Request, shared: &Shared, parts: &[&str]) {
             let agent = header(&request, "User-Agent").unwrap_or_default().to_string();
             // the code is never written down or put in an answer, right or wrong
             match shared.pairing.exchange(code, &agent, store::now_ms()) {
-                Ok(token) => reply_with(request, 200, "text/plain; charset=utf-8", b"ok".to_vec(), "no-store", Some(cookie_line(&token))),
+                Ok(token) => {
+                    // a browser that had to make room for this one is not notified any more
+                    shared.push.keep_only(&shared.pairing.ids(store::now_ms()));
+                    reply_with(request, 200, "text/plain; charset=utf-8", b"ok".to_vec(), "no-store", Some(cookie_line(&token)))
+                }
                 Err(Refused::Wrong) => text(request, 403, "This code is not good"),
                 Err(Refused::TooMany) => text(request, 429, "Too many tries, wait a minute"),
             }
@@ -416,7 +425,13 @@ fn answer(mut request: Request, shared: &Shared, path: &str) {
     let sees = |watch: &str| known.sees(watch);
     let before = request.url().split_once('?').and_then(|(_, query)| query.split('&').find_map(|pair| pair.strip_prefix("before="))).and_then(|t| t.parse::<i64>().ok());
     // a cookie that is a day old is sent again, so a browser that keeps coming stays paired
-    let again = |renew: bool| token.as_deref().filter(|_| renew).map(cookie_line);
+    let again = |renew: bool| {
+        let line = token.as_deref().filter(|_| renew).map(cookie_line);
+        if line.is_some() {
+            shared.pairing.cookie_sent(&device, store::now_ms());
+        }
+        line
+    };
     let page = "no-cache";
     match (request.method(), parts.as_slice()) {
         (Method::Get, []) => reply_with(request, 200, "text/html; charset=utf-8", INDEX.into(), page, again(renew)),
@@ -468,7 +483,8 @@ fn answer(mut request: Request, shared: &Shared, path: &str) {
             let sub = serde_json::from_str::<serde_json::Value>(&body).ok().filter(|_| read);
             let done = match (what.as_str(), sub) {
                 ("subscribe", Some(sub)) => serde_json::from_value::<push::Subscription>(sub).is_ok_and(|s| shared.push.add(s, &device)),
-                ("unsubscribe", Some(sub)) => sub["endpoint"].as_str().map(|e| shared.push.remove(e)).is_some(),
+                // its own and nobody else's, whatever address it names; the answer does not say which it was
+                ("unsubscribe", Some(sub)) => sub["endpoint"].as_str().map(|e| shared.push.remove(e, &device)).is_some(),
                 _ => false,
             };
             if done { text(request, 200, "ok") } else { text(request, 400, "Bad request") }
@@ -483,7 +499,7 @@ fn answer(mut request: Request, shared: &Shared, path: &str) {
             if request.as_reader().take(8192).read_to_string(&mut body).is_err() {
                 return text(request, 400, "Bad request");
             }
-            match delete_some(shared, &body, &sees) {
+            match delete_some(shared, &device, &body, &sees) {
                 (code @ (200 | 500), said) => reply(request, code, "application/json", said.into_bytes(), "no-store"),
                 (code, said) => text(request, code, &said),
             }
@@ -952,8 +968,11 @@ mod tests {
             assert_eq!(code_of(&hand_in(&format!("{n:032x}"), MINE)), 403, "{n}");
         }
         assert_eq!(code_of(&hand_in("ffffffffffffffffffffffffffffffff", MINE)), 429);
-        assert_eq!(code_of(&hand_in(&good, MINE)), 429, "within the minute not even the right one");
         assert_eq!(shared.pairing.devices(store::now_ms()).len(), 2, "nobody was paired by guessing");
+        // the right code is taken all the same, also typed in capitals: wrong tries stop no pairing
+        let third = given(&hand_in(&good.to_uppercase(), MINE)).map(|line| token_in(&line)).expect("paired");
+        let third = shared.pairing.known(&third, store::now_ms()).unwrap().id;
+        assert!(shared.pairing.remove(&third, store::now_ms()));
 
         // ---- removed in Settings: that browser is out with its notifications, the other stays
         assert!(shared.pairing.remove(&first, store::now_ms()));
@@ -961,6 +980,17 @@ mod tests {
         unpaired(&token, "a removed browser");
         assert_eq!(get("/api/state", &second).0, 200);
         assert_eq!(std::fs::read_to_string(dir.join("push-browsers.json")).unwrap(), "[]");
+        // ---- a browser that had to make room for newer ones is out, with its notifications
+        let sub = json!({ "endpoint": "https://fcm.googleapis.com/fcm/send/second", "keys": { "p256dh": key, "auth": "BwcHBwcHBwcHBwcHBwcHBw" } }).to_string();
+        assert_eq!(code_of(&send("POST", "/api/subscribe", &format!("{MINE}Content-Type: application/json\r\n{}", with(&second)), &sub)), 200);
+        assert!(std::fs::read_to_string(dir.join("push-browsers.json")).unwrap().contains("/send/second"));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        for n in 0..30 {
+            assert!(given(&hand_in(&shared.pairing.new_code(store::now_ms()).unwrap(), MINE)).is_some(), "{n}");
+        }
+        assert_eq!(shared.pairing.devices(store::now_ms()).len(), 30);
+        unpaired(&second, "the browser unused for longest, past thirty");
+        assert_eq!(std::fs::read_to_string(dir.join("push-browsers.json")).unwrap(), "[]", "its notifications went with it");
         // ---- forget all
         shared.pairing.forget_all();
         unpaired(&second, "after Forget all devices");
@@ -1041,6 +1071,16 @@ mod tests {
         assert!(store::has_event(&pictures.join("w2"), 100) && pictures.join("w2").join("100_after.png").exists() && !store::has_event(&pictures.join("w1"), 100));
         assert!(!std::fs::read_to_string(dir.join(DELETED_LOG)).unwrap().contains("w2"));
 
+        // what a minute allows is each browser's own: one that used its all up stops no other
+        for t in 5000..5102i64 {
+            store::append_event(&pictures.join("w1"), &Event { time: t, watch: "w1".into(), name: "Build status".into(), percent: 1.0, before: format!("{t}_before.png"), after: format!("{t}_after.png"), bbox: None, w: 1, h: 1, notified: false, quiet: false, skipped: None }).unwrap();
+        }
+        let list = |from: i64, n: i64| format!(r#"{{"changes":[{}]}}"#, (from..from + n).map(|t| format!(r#"{{"watch":"w1","time":{t}}}"#)).collect::<Vec<_>>().join(","));
+        assert_eq!(json_of(delete(&one, &list(5000, 50)))["deleted"].as_i64(), Some(50));
+        assert_eq!(json_of(delete(&one, &list(5050, 49)))["deleted"].as_i64(), Some(49), "with the one before, its hundred");
+        assert_eq!(delete(&one, &list(5099, 1)).0, 429);
+        assert_eq!(json_of(delete(&all, &list(5099, 1)))["deleted"].as_i64(), Some(1), "the other browser is not held up by it");
+
         // ---- B. which watches notify this browser
         let notify = |token: &str, watch: &str, on: bool, extra: &str| send("POST", "/api/notify", token, extra, &json!({ "watch": watch, "on": on }).to_string());
         assert_eq!(front["notifications"], false);
@@ -1054,6 +1094,14 @@ mod tests {
             send("POST", "/api/subscribe", token, MINE, &json!({ "endpoint": format!("https://fcm.googleapis.com/fcm/send/{name}"), "keys": { "p256dh": key, "auth": "BwcHBwcHBwcHBwcHBwcHBw" }, "off": ["w1", "w2"] }).to_string()).0
         };
         assert_eq!((subscribe(&all, "all"), subscribe(&one, "one")), (200, 200));
+        // a browser turns off its own notifications and nobody else's, whatever address it names
+        let subscribed = || std::fs::read_to_string(dir.join("push-browsers.json")).unwrap();
+        let unsubscribe = |token: &str, name: &str| send("POST", "/api/unsubscribe", token, MINE, &json!({ "endpoint": format!("https://fcm.googleapis.com/fcm/send/{name}") }).to_string());
+        assert_eq!(unsubscribe(&one, "all"), unsubscribe(&one, "nobody-has-this"), "and it is not told whether there was one");
+        assert!(subscribed().contains("/send/all") && subscribed().contains("/send/one"));
+        assert_eq!(unsubscribe(&one, "one").0, 200);
+        assert!(subscribed().contains("/send/all") && !subscribed().contains("/send/one"));
+        assert_eq!(subscribe(&one, "one"), 200);
         let choice = |token: &str| json_of(get("/api/state", token))["watches"].as_array().unwrap().iter().map(|w| (w["id"].as_str().unwrap().to_string(), w["notify"].as_bool())).collect::<Vec<_>>();
         assert_eq!(choice(&all), [("w1".to_string(), Some(true)), ("w2".to_string(), Some(true))], "all on to begin with, whatever the page sent along");
         assert_eq!(notify(&all, "w1", false, "").0, 403, "only the page's own script");
@@ -1067,17 +1115,16 @@ mod tests {
         assert_eq!(notify(&all, "nobody", false, MINE), nothing);
         assert_eq!(send("POST", "/api/notify", &all, MINE, r#"{"watch":"w1"}"#).0, 400);
         // who would be told about a change of each watch
-        let devices = shared.pairing.devices(now);
+        // (asked of the very function the engine sends a change's notification with)
         let told = |watch: &str| {
-            let list: Vec<push::Subscription> = serde_json::from_str(&std::fs::read_to_string(dir.join("push-browsers.json")).unwrap()).unwrap();
-            let mut to: Vec<String> = list.iter().filter(|s| devices.iter().any(|d| d.id == s.device && d.sees(watch)) && !s.off.iter().any(|w| w == watch)).map(|s| s.endpoint.rsplit('/').next().unwrap().to_string()).collect();
+            let mut to: Vec<String> = shared.tell_devices(watch, None).1.iter().map(|address| address.rsplit('/').next().unwrap().to_string()).collect();
             to.sort();
             to
         };
         assert_eq!((told("w1"), told("w2"), told("made-later")), (vec!["one".to_string()], vec!["all".to_string()], vec!["all".to_string()]));
 
         // ---- C. changed in Settings: the same browser now sees w2 too, and then nothing
-        let id = devices.iter().find(|d| d.watches.is_some()).unwrap().id.clone();
+        let id = shared.pairing.devices(now).iter().find(|d| d.watches.is_some()).unwrap().id.clone();
         assert!(shared.pairing.set_access(&id, None, now));
         assert_eq!(get("/pic/w2/thumb.png", &one), (200, "thumb-w2".into()));
         assert_eq!(listed(&json_of(get("/api/state", &one))).len(), 2);

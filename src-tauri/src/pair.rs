@@ -18,10 +18,10 @@ use crate::Held as _;
 
 /// How long a code can be used after it was made, in milliseconds.
 pub const CODE_LIFE_MS: i64 = 10 * 60 * 1000;
-/// Wrong codes that are looked at within one minute. More are turned away unread.
+/// Wrong codes that are answered as wrong within one minute. More are told to wait. The
+/// right code is taken whatever came before it: a code of 128 random bits is not found by
+/// trying, so the limit only slows a guesser down and is no way to stop the owner pairing.
 pub const WRONG_A_MINUTE: usize = 5;
-/// Wrong codes after which the code that was made is no good any more.
-pub const WRONG_IN_ALL: usize = 10;
 /// How long a browser stays paired without opening the page, and the life of its cookie.
 pub const DEVICE_LIFE_MS: i64 = 400 * 24 * 3600 * 1000;
 /// A cookie is sent again when the last one is older than this.
@@ -203,9 +203,20 @@ impl Pairing {
         Ok(code)
     }
 
-    /// Changes what the browser that takes the code that is out will see. False when none is out.
-    pub fn code_access(&self, watches: Option<Vec<String>>) -> bool {
-        self.inner.held().code.as_mut().map(|c| c.watches = watches).is_some()
+    /// How many wrong codes were handed in while the code that is out was out, for Settings to show.
+    pub fn code_wrong(&self) -> usize {
+        self.inner.held().code.as_ref().map_or(0, |c| c.wrong)
+    }
+
+    /// The cookie of this browser was sent again just now: it is not due for another day.
+    pub fn cookie_sent(&self, id: &str, now: i64) {
+        let mut inner = self.inner.held();
+        self.load(&mut inner, now);
+        let list = inner.devices.as_mut().expect("loaded");
+        if let Some(device) = list.iter_mut().find(|d| d.id == id) {
+            device.renewed = now;
+            self.write(list);
+        }
     }
 
     /// Changes what a paired browser may see. False when it is not paired.
@@ -258,18 +269,17 @@ impl Pairing {
             inner.code = None;
             return Err(Refused::Wrong);
         }
-        while out.lately.front().is_some_and(|t| now - *t > 60_000) {
-            out.lately.pop_front();
-        }
-        if out.lately.len() >= WRONG_A_MINUTE {
-            return Err(Refused::TooMany);
-        }
-        if !same(&sha(code), &out.hash) {
-            out.wrong += 1;
-            out.lately.push_back(now);
-            if out.wrong >= WRONG_IN_ALL {
-                inner.code = None;
+        // as it is shown, whatever the hand or the keyboard made of it on the way
+        let code = code.trim().to_ascii_lowercase();
+        if !same(&sha(&code), &out.hash) {
+            out.wrong = out.wrong.saturating_add(1);
+            while out.lately.front().is_some_and(|t| now - *t > 60_000) {
+                out.lately.pop_front();
             }
+            if out.lately.len() >= WRONG_A_MINUTE {
+                return Err(Refused::TooMany);
+            }
+            out.lately.push_back(now);
             return Err(Refused::Wrong);
         }
         let watches = inner.code.take().and_then(|c| c.watches);
@@ -303,12 +313,10 @@ impl Pairing {
             self.write(list);
             return None;
         }
+        // due until `cookie_sent` says it went out: not every answer carries a cookie
         let renew = now - list[at].renewed >= RENEW_AFTER_MS;
-        let save = renew || now - list[at].seen >= SEEN_STEP_MS;
+        let save = now - list[at].seen >= SEEN_STEP_MS;
         list[at].seen = now;
-        if renew {
-            list[at].renewed = now;
-        }
         let known = Known { id: list[at].id.clone(), renew, watches: list[at].watches.clone() };
         if save {
             self.write(list);
@@ -414,26 +422,62 @@ mod tests {
     }
 
     #[test]
-    fn wrong_codes_are_held_to_a_few_a_minute_and_end_the_code() {
+    fn wrong_codes_are_counted_and_slowed_and_never_stop_the_right_one() {
         let pairing = Pairing::new(temp("wrong"));
         let code = pairing.new_code(T0).unwrap();
         let wrong = "ffffffffffffffffffffffffffffffff";
         for n in 0..WRONG_A_MINUTE as i64 {
             assert_eq!(pairing.exchange(wrong, PHONE, T0 + n), Err(Refused::Wrong));
         }
-        // within the minute nothing more is looked at, not even the right code
+        // within the minute more wrong ones are told to wait
         assert_eq!(pairing.exchange(wrong, PHONE, T0 + 100), Err(Refused::TooMany));
-        assert_eq!(pairing.exchange(&code, PHONE, T0 + 200), Err(Refused::TooMany));
-        // a minute on, the right code still works
-        assert!(pairing.exchange(&code, PHONE, T0 + 61_000).is_ok());
+        // the right code works all the same: nobody who can reach the page can stop a pairing
+        assert!(pairing.exchange(&code, PHONE, T0 + 200).is_ok());
 
-        // ten wrong ones in all end the code, however slowly they come
+        // however many wrong ones come, the code lives its ten minutes
         let code = pairing.new_code(T0).unwrap();
-        for n in 0..WRONG_IN_ALL as i64 {
-            assert_eq!(pairing.exchange(wrong, PHONE, T0 + n * 20_000), Err(Refused::Wrong), "{n}");
+        for n in 0..40 {
+            assert!(pairing.exchange(wrong, PHONE, T0 + n * 10_000).is_err(), "{n}");
         }
-        assert_eq!(pairing.code_left(T0 + 200_000), None);
-        assert_eq!(pairing.exchange(&code, PHONE, T0 + 400_000), Err(Refused::Wrong), "the code is dead: a new one has to be made");
+        assert!(pairing.code_left(T0 + 400_000).is_some());
+        assert_eq!(pairing.code_wrong(), 40, "and Settings can say how many there were");
+        assert!(pairing.exchange(&code, PHONE, T0 + 400_001).is_ok());
+    }
+
+    #[test]
+    fn a_code_typed_in_capitals_or_with_spaces_around_it_is_the_same_code() {
+        let pairing = Pairing::new(temp("capitals"));
+        let code = pairing.new_code(T0).unwrap();
+        assert!(pairing.exchange(&format!(" {}\n", code.to_uppercase()), PHONE, T0).is_ok());
+    }
+
+    #[test]
+    fn two_browsers_handing_in_one_code_at_once_pair_one() {
+        let pairing = std::sync::Arc::new(Pairing::new(temp("at-once")));
+        for _ in 0..20 {
+            let code = pairing.new_code(T0).unwrap();
+            let gate = std::sync::Arc::new(std::sync::Barrier::new(2));
+            let tries: Vec<_> = (0..2).map(|_| { let (p, c, g) = (pairing.clone(), code.clone(), gate.clone()); std::thread::spawn(move || { g.wait(); p.exchange(&c, PHONE, T0).is_ok() }) }).collect();
+            let took: Vec<bool> = tries.into_iter().map(|t| t.join().unwrap()).collect();
+            assert_eq!(took.iter().filter(|ok| **ok).count(), 1, "{took:?}");
+            pairing.forget_all();
+        }
+    }
+
+    #[test]
+    fn a_list_of_browsers_that_cannot_be_read_pairs_nobody() {
+        let dir = temp("corrupt");
+        let token = { let p = Pairing::new(dir.clone()); p.exchange(&p.new_code(T0).unwrap(), PHONE, T0).unwrap() };
+        for junk in ["", "{", "[{\"id\":1}]", "null", "\u{1}not json"] {
+            std::fs::write(dir.join(FILE), junk).unwrap();
+            let pairing = Pairing::new(dir.clone());
+            assert!(pairing.known(&token, T0 + 1).is_none(), "{junk:?}");
+            assert_eq!(pairing.devices(T0 + 1).len(), 0);
+            // and pairing works again from there
+            let fresh = pairing.exchange(&pairing.new_code(T0 + 2).unwrap(), PHONE, T0 + 2).unwrap();
+            assert!(Pairing::new(dir.clone()).known(&fresh, T0 + 3).is_some());
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -472,8 +516,13 @@ mod tests {
         let token = pairing.exchange(&pairing.new_code(T0).unwrap(), PHONE, T0).unwrap();
         // seen again the next day: the cookie is due once, not on every request
         assert_eq!(pairing.known(&token, T0 + RENEW_AFTER_MS).map(|k| k.renew), Some(true));
+        // an answer that carried no cookie does not count as having sent it
+        let due = pairing.known(&token, T0 + RENEW_AFTER_MS + 1000).unwrap();
+        assert!(due.renew);
+        pairing.cookie_sent(&due.id, T0 + RENEW_AFTER_MS + 1000);
         assert_eq!(pairing.known(&token, T0 + RENEW_AFTER_MS + 5000).map(|k| k.renew), Some(false));
-        assert_eq!(Pairing::new(dir.clone()).devices(T0).first().map(|d| d.seen), Some(T0 + RENEW_AFTER_MS), "last seen is written down, now and then");
+        assert_eq!(pairing.known(&token, T0 + 2 * RENEW_AFTER_MS + 1000).map(|k| k.renew), Some(true), "and again a day later");
+        assert_eq!(Pairing::new(dir.clone()).devices(T0).first().map(|d| d.seen), Some(T0 + 2 * RENEW_AFTER_MS + 1000), "last seen is written down, now and then");
         // coming back within the life keeps it; staying away for all of it ends it
         let almost = T0 + RENEW_AFTER_MS + 5000 + DEVICE_LIFE_MS - 1;
         assert!(pairing.known(&token, almost).is_some());
@@ -490,11 +539,12 @@ mod tests {
         // paired for all: also a watch made later
         let all = pairing.exchange(&pairing.new_code(T0).unwrap(), PHONE, T0).unwrap();
         assert!(pairing.known(&all, T0).is_some_and(|k| k.sees("w1") && k.sees("made-later")));
-        // paired for a list: only those, and the list can still be changed while the code is out
-        let code = pairing.new_code_for(T0, some(&["w1"])).unwrap();
-        assert!(pairing.code_access(some(&["w1", "w2"])));
+        // paired for a list: only those. What a code gives is fixed when it is made: another
+        // choice is another code, and the first is worth nothing from then on
+        let narrow = pairing.new_code_for(T0, some(&["w1"])).unwrap();
+        let code = pairing.new_code_for(T0, some(&["w1", "w2"])).unwrap();
+        assert_eq!(pairing.exchange(&narrow, PHONE, T0 + 1), Err(Refused::Wrong));
         let two = pairing.exchange(&code, PHONE, T0 + 1).unwrap();
-        assert!(!pairing.code_access(None), "no code is out any more");
         let sees = |token: &str| { let k = pairing.known(token, T0 + 2).unwrap(); ["w1", "w2", "w3", ""].map(|w| k.sees(w)) };
         assert_eq!(sees(&two), [true, true, false, false]);
         // an empty list sees nothing at all

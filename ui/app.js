@@ -1251,7 +1251,7 @@ function showRemote(info) {
   $('#remote-url').hidden = !on;
   $('#remote-url bdi').textContent = info.url || '';
   $('#pairing').hidden = !on;
-  if (!on) pairUp = null;
+  if (!on) { pairUp = null; pairChoosing = false; }
   else { drawPairing(); loadPairing(); }
 }
 
@@ -1263,6 +1263,7 @@ let pairSaid = '';     // what happened last, under the button
 let forgetAsk = false; // the question about forgetting all is showing
 
 let pairAccess = null;  // the watches the device being paired will see, by id; null: all
+let pairChoosing = false; // "Pair a device" was pressed: what it will see is chosen first, then the code is made
 let accessOpen = null;  // the paired device whose watches are being chosen
 
 // Which watches a device sees: all of them, or the ticked ones. `key` is the paired
@@ -1286,11 +1287,11 @@ function drawPairing() {
       <button type="button" class="link" data-do="access" data-id="${esc(d.id)}" aria-expanded="${accessOpen === d.id}" aria-label="${esc(d.name)} sees: ${accessWords(d.watches)}. Change">${accessWords(d.watches)}</button></span>
     <button type="button" class="btn small" data-do="forget" data-id="${esc(d.id)}" aria-label="Remove ${esc(d.name)}, paired ${esc(when(d.paired))}">Remove</button></div>
     ${accessOpen === d.id ? accessPicker(d.id, d.watches === undefined ? null : d.watches) : ''}</li>`).join('');
-  box.innerHTML = `<div class="with-info"><div class="pair-top"><button type="button" class="btn small" data-do="pair">${pairUp ? 'New code' : 'Pair a device'}</button>${pairUp ? '<button type="button" class="btn small" data-do="pair-stop">Done</button>' : ''}</div>${info('pair', 'pairing a device')}</div>
+  box.innerHTML = `<div class="with-info"><div class="pair-top">${pairChoosing && !pairUp ? '<button type="button" class="btn small primary" data-do="pair-code">Show the code</button><button type="button" class="btn small" data-do="pair-stop">Cancel</button>' : `<button type="button" class="btn small" data-do="${pairUp ? 'pair-code' : 'pair'}">${pairUp ? 'New code' : 'Pair a device'}</button>${pairUp ? '<button type="button" class="btn small" data-do="pair-stop">Done</button>' : ''}`}</div>${info('pair', 'pairing a device')}</div>
     ${infoText('pair', 'Each browser is paired once. The code works one time, for 10 minutes. A browser that is not paired sees nothing of your watches, also when it is signed in to Tailscale as you. A device can be given all watches or only some: one it was not given does not exist for it, and that can be changed later in the list below. After pairing, press <b>Turn on notifications</b> at the top of the page. On an iPhone or iPad first add the page to the Home Screen (Share, then Add to Home Screen) and open it from there.')}
-    ${pairUp ? `<div class="qr"><img alt="The pairing address as a QR code" width="132" height="132" src="${pairUp.qr}"><p class="small muted hint">Point the device's camera here. The code works once, until ${esc(time(pairUp.until).slice(0, 5))}.</p></div>
+    ${pairUp ? `<div class="qr"><img alt="The pairing address as a QR code" width="132" height="132" src="${pairUp.qr}"><p class="small muted hint">Point the device's camera here. The code works once, until ${esc(time(pairUp.until).slice(0, 5))}.${pairUp.wrong ? ` ${pairUp.wrong === 1 ? '1 wrong try' : pairUp.wrong + ' wrong tries'} on this code.` : ''}</p></div>
     <div class="folder"><span class="path"><bdi>${esc(pairUp.url)}</bdi></span><button type="button" class="btn small" data-do="copy-pair">Copy</button></div>
-    ${accessPicker('code', pairAccess)}` : ''}
+    ${accessPicker('code', pairAccess)}` : pairChoosing ? accessPicker('code', pairAccess) : ''}
     <p class="small muted hint" id="pair-said" role="status"${pairSaid ? '' : ' hidden'}>${esc(pairSaid)}</p>
     <p class="small muted pair-head">Paired devices</p>
     ${rows ? `<ul class="devices">${rows}</ul>` : '<p class="small muted hint">No device is paired yet.</p>'}
@@ -1299,19 +1300,30 @@ function drawPairing() {
   if (infoOpen.has('pair')) setInfo('pair', true);
 }
 
+// Makes a code for the access that is chosen, and shows it. A code that was showing is
+// no good from then on. The access shown beside it is the one the app says it applied.
+async function makeCode() {
+  const made = await call('pair_start', { watches: pairAccess }).catch(() => null);
+  pairUp = made ? { url: made.url, qr: made.qr, until: Date.now() + made.left, wrong: 0 } : null;
+  if (made) pairAccess = made.watches;
+  pairSaid = made ? '' : 'No code could be made. Is the page on?';
+  drawPairing();
+}
+
 // Asks the app which browsers are paired and whether the code that is showing was used.
 async function loadPairing() {
   const now = await invoke('pair_state').catch(() => null);
   if (!now || !$('#pairing')) return;
   const known = devices.map((d) => d.id);
   const fresh = now.devices.find((d) => !known.includes(d.id));
-  const before = JSON.stringify([devices, !!pairUp]);
+  const before = JSON.stringify([devices, pairUp && pairUp.wrong, !!pairUp]);
   if (pairUp && now.left == null) {
-    pairSaid = fresh ? `Paired: ${fresh.name}.` : 'The code is no longer good. Press Pair a device for a new one.';
+    pairSaid = fresh ? `Paired: ${fresh.name}, for ${accessWords(fresh.watches).toLowerCase()}.` : 'The code is no longer good. Press Pair a device for a new one.';
     pairUp = null;
-  }
+    pairChoosing = false;
+  } else if (pairUp) pairUp.wrong = now.wrong;
   devices = now.devices;
-  if (JSON.stringify([devices, !!pairUp]) !== before) drawPairing();
+  if (JSON.stringify([devices, pairUp && pairUp.wrong, !!pairUp]) !== before) drawPairing();
 }
 // while a code is showing, Settings sees within two seconds that a device took it
 setInterval(() => { if (pairUp && view === 'settings') loadPairing(); }, 2000);
@@ -1332,8 +1344,19 @@ $('#settings').addEventListener('change', async (e) => {
     const was = who === 'code' ? pairAccess : (devices.find((d) => d.id === who) || {}).watches;
     // "Only these" starts from every watch ticked, so nothing is taken away by choosing it
     const watches = e.target.type === 'radio' ? (e.target.value === 'all' ? null : (was || state.watches.map((i) => i.watch.id))) : ticked;
-    await call('pair_access', { id: who === 'code' ? null : who, watches });
-    if (who === 'code') { pairAccess = watches; drawPairing(); } else await loadPairing();
+    if (who === 'code') {
+      // What a code gives is fixed when it is made. Before there is one this is only a
+      // choice; once one is showing, another choice is another code, and the one that
+      // was showing is worth nothing.
+      pairAccess = watches;
+      if (pairUp) await makeCode(); else drawPairing();
+    } else {
+      // only what the app says it changed is shown: the list is read again either way
+      const done = await call('pair_access', { id: who, watches }).catch(() => false);
+      pairSaid = done ? '' : 'That device is not paired any more, so nothing was changed.';
+      await loadPairing();
+      drawPairing();
+    }
     $(`#pairing input[data-access="${CSS.escape(who)}"]${e.target.type === 'radio' ? ':checked' : `[value="${CSS.escape(e.target.value)}"]`}`)?.focus();
     return;
   }
@@ -1361,15 +1384,10 @@ $('#settings').addEventListener('click', async (e) => {
   if (b.dataset.do === 'copy') {
     await copied(b, $('#remote-url bdi').textContent);
   }
-  if (b.dataset.do === 'pair') {
-    b.disabled = true;
-    pairAccess = null; // each pairing starts with all watches
-    const made = await call('pair_start', { watches: null }).catch(() => null);
-    pairUp = made ? { url: made.url, qr: made.qr, until: Date.now() + made.left } : null;
-    pairSaid = '';
-    drawPairing();
-  }
-  if (b.dataset.do === 'pair-stop') { await invoke('pair_stop'); pairUp = null; drawPairing(); }
+  // first what the device will see, then the code: no code is out before that is settled
+  if (b.dataset.do === 'pair') { pairChoosing = true; pairAccess = null; pairSaid = ''; drawPairing(); $('#pairing [data-do="pair-code"]')?.focus(); }
+  if (b.dataset.do === 'pair-code') { b.disabled = true; await makeCode(); $('#pairing [data-do="pair-code"]')?.focus(); }
+  if (b.dataset.do === 'pair-stop') { await invoke('pair_stop'); pairUp = null; pairChoosing = false; drawPairing(); $('#pairing [data-do="pair"]')?.focus(); }
   if (b.dataset.do === 'copy-pair' && pairUp) await copied(b, pairUp.url);
   if (b.dataset.do === 'access') { accessOpen = accessOpen === b.dataset.id ? null : b.dataset.id; drawPairing(); $(`#pairing [data-do="access"][data-id="${CSS.escape(b.dataset.id)}"]`)?.focus(); }
   if (b.dataset.do === 'forget') { await call('pair_forget', { id: b.dataset.id }); pairSaid = ''; await loadPairing(); }

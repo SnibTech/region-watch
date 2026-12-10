@@ -129,9 +129,10 @@ impl Push {
         true
     }
 
-    pub fn remove(&self, endpoint: &str) {
+    /// The paired browser `device` turns its notifications off. Another browser's are not its to remove.
+    pub fn remove(&self, endpoint: &str, device: &str) {
         let _guard = self.lock.held();
-        let list: Vec<_> = self.list().into_iter().filter(|s| s.endpoint != endpoint).collect();
+        let list: Vec<_> = self.list().into_iter().filter(|s| !(s.endpoint == endpoint && s.device == device)).collect();
         self.write(&list);
     }
 
@@ -188,9 +189,19 @@ impl Push {
         self.send(title, body, url, paired, &|sub| wanted(sub, watch, sees))
     }
 
-    fn send(&self, title: &str, body: &str, url: &str, paired: &[String], to: &dyn Fn(&Subscription) -> bool) -> usize {
+    /// The addresses `send_for` would send to, without sending.
+    pub fn would_tell(&self, watch: &str, paired: &[String], sees: &dyn Fn(&str) -> bool) -> Vec<String> {
+        self.to(paired, &|sub| wanted(sub, watch, sees)).into_iter().map(|s| s.endpoint).collect()
+    }
+
+    /// The browsers a message goes to: those still paired (the others are forgotten here) that `to` picks.
+    fn to(&self, paired: &[String], to: &dyn Fn(&Subscription) -> bool) -> Vec<Subscription> {
         self.keep_only(paired);
-        let list: Vec<Subscription> = self.list().into_iter().filter(|s| to(s)).collect();
+        self.list().into_iter().filter(|s| to(s)).collect()
+    }
+
+    fn send(&self, title: &str, body: &str, url: &str, paired: &[String], to: &dyn Fn(&Subscription) -> bool) -> usize {
+        let list = self.to(paired, to);
         if list.is_empty() {
             return 0;
         }
@@ -204,7 +215,7 @@ impl Push {
                 // only a plain yes counts: an answer that points elsewhere told nobody
                 Ok(answer) if answer.status().is_success() => told += 1,
                 Ok(_) => {}
-                Err(ureq::Error::StatusCode(404 | 410)) => self.remove(&sub.endpoint),
+                Err(ureq::Error::StatusCode(404 | 410)) => self.remove(&sub.endpoint, &sub.device),
                 Err(_) => {}
             }
         }
@@ -248,7 +259,9 @@ mod tests {
         assert_eq!(push.off_for("phone"), Some(vec![]));
         // notifications switched off and on again start with every watch on
         push.set_watch("phone", "w2", false);
-        push.remove("https://fcm.googleapis.com/fcm/send/phone-new");
+        push.remove("https://fcm.googleapis.com/fcm/send/phone-new", "tablet");
+        assert_eq!(push.off_for("phone"), Some(vec!["w2".to_string()]), "another browser cannot remove it");
+        push.remove("https://fcm.googleapis.com/fcm/send/phone-new", "phone");
         assert!(push.add(browser("https://fcm.googleapis.com/fcm/send/phone-3"), "phone"));
         assert_eq!(push.off_for("phone"), Some(vec![]));
         std::fs::remove_dir_all(dir).unwrap();
@@ -302,7 +315,7 @@ mod tests {
         assert!(push.add(browser("https://fcm.googleapis.com/fcm/send/def"), "https://fcm.googleapis.com/fcm/send/def"));
         assert!(push.add(browser("https://updates.push.services.mozilla.com/wpush/v2/x"), "https://updates.push.services.mozilla.com/wpush/v2/x") && push.add(browser("https://db5p.notify.windows.com/w/?token=x"), "https://db5p.notify.windows.com/w/?token=x") && push.add(browser("https://web.push.apple.com/x"), "https://web.push.apple.com/x"));
         for known in ["https://updates.push.services.mozilla.com/wpush/v2/x", "https://db5p.notify.windows.com/w/?token=x", "https://web.push.apple.com/x"] {
-            push.remove(known);
+            push.remove(known, known);
         }
         // a name of one's own can point anywhere, also back into the home network
         for bad in ["http://fcm.googleapis.com/fcm/send/x", "https://127.0.0.1/x", "https://localhost/x", "https://[::1]/x", "nonsense", "https://push.example.com/x", "https://fcm.googleapis.com.example.com/x", "https://evilnotify.windows.com/x", "https://notify.windows.com/x", "https://fcm.googleapis.com:8443/x", "https://router.lan/x"] {
@@ -312,7 +325,7 @@ mod tests {
         broken.keys.auth = "short".into();
         assert!(!push.add(broken, "d1"));
         assert_eq!(push.list().iter().map(|s| s.endpoint.as_str()).collect::<Vec<_>>(), ["https://fcm.googleapis.com/fcm/send/abc", "https://fcm.googleapis.com/fcm/send/def"]);
-        push.remove("https://fcm.googleapis.com/fcm/send/abc");
+        push.remove("https://fcm.googleapis.com/fcm/send/abc", "https://fcm.googleapis.com/fcm/send/abc");
         assert_eq!(push.list().len(), 1);
         std::fs::remove_dir_all(dir).unwrap();
     }
