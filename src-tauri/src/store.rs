@@ -34,6 +34,30 @@ pub struct Watch {
     pub trigger: crate::trigger::Trigger,
 }
 
+impl Watch {
+    /// Brings the numbers into the range the watching loop can work with. Done when a watch
+    /// is saved and again when the settings file is read, which a person may have edited.
+    pub fn tidy(&mut self) {
+        self.interval_ms = self.interval_ms.clamp(250, 3_600_000);
+        self.threshold = if self.threshold.is_finite() { self.threshold.clamp(0.1, 100.0) } else { 1.0 };
+        self.quiet_s = self.quiet_s.min(86_400);
+        self.trigger.hold_s = self.trigger.hold_s.min(3600);
+        if let Some(t) = &mut self.window {
+            match &mut t.area {
+                Some(a) if a.iter().all(|v| v.is_finite()) => {
+                    a[0] = a[0].clamp(0.0, 0.99);
+                    a[1] = a[1].clamp(0.0, 0.99);
+                    // `.max`: 1.0 - 0.99 is a hair under 0.01 in f32, and clamp panics on min > max
+                    a[2] = a[2].clamp(0.01, (1.0 - a[0]).max(0.01));
+                    a[3] = a[3].clamp(0.01, (1.0 - a[1]).max(0.01));
+                }
+                Some(_) => t.area = None,
+                None => {}
+            }
+        }
+    }
+}
+
 /// The window a watch follows. Window ids do not outlive the window, so it is found
 /// again by the app's name and the window's title.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -101,15 +125,36 @@ pub fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
-pub fn load_config(file: &Path, default_folder: &str) -> Config {
-    let mut cfg = std::fs::read_to_string(file).ok().and_then(|s| serde_json::from_str::<Config>(&s).ok()).unwrap_or(Config {
+/// Reads the settings. A file that is there but cannot be understood is never thrown away
+/// and never overwritten: it is set aside under a new name, the app starts with fresh
+/// settings, and the second value says so for the window to show.
+pub fn load_config(file: &Path, default_folder: &str) -> (Config, Option<String>) {
+    let fresh = || Config {
         watches: Vec::new(),
         settings: Settings { autostart: false, keep_in_tray: true, notifications: true, keep_days: 7, folder: String::new(), remote: false, updates: true },
-    });
+    };
+    let (mut cfg, notice) = match std::fs::read(file) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (fresh(), None),
+        read => match read.ok().and_then(|bytes| serde_json::from_slice::<Config>(&bytes).ok()) {
+            Some(cfg) => (cfg, None),
+            None => {
+                let aside = file.with_extension(format!("json.bad-{}", now_ms()));
+                let notice = match std::fs::rename(file, &aside) {
+                    Ok(()) => format!("The settings file could not be read, so Region Watch started with fresh settings. Your old settings and watches were not deleted: they are in {}.", aside.display()),
+                    Err(e) => format!("The settings file {} could not be read ({e}). Region Watch started with fresh settings; saving will replace that file.", file.display()),
+                };
+                (fresh(), Some(notice))
+            }
+        },
+    };
     if cfg.settings.folder.is_empty() {
         cfg.settings.folder = default_folder.to_string();
     }
-    cfg
+    cfg.settings.keep_days = cfg.settings.keep_days.clamp(1, 365);
+    for w in &mut cfg.watches {
+        w.tidy();
+    }
+    (cfg, notice)
 }
 
 pub fn save_config(file: &Path, cfg: &Config) -> Result<(), String> {
@@ -118,11 +163,20 @@ pub fn save_config(file: &Path, cfg: &Config) -> Result<(), String> {
         std::fs::create_dir_all(dir).map_err(e)?;
     }
     let tmp = file.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(cfg).map_err(|e| e.to_string())?).map_err(e)?;
+    let mut f = std::fs::File::create(&tmp).map_err(e)?;
+    f.write_all(&serde_json::to_vec_pretty(cfg).map_err(|e| e.to_string())?).map_err(e)?;
+    // On the disk before it takes the old file's place: a power cut leaves one of the two whole.
+    f.sync_all().map_err(e)?;
+    drop(f);
     std::fs::rename(&tmp, file).map_err(e)
 }
 
 const LOG: &str = "log.jsonl";
+
+/// A watch keeps at most this many changes, whatever the keep time. The oldest go first.
+pub const MOST_EVENTS: usize = 5000;
+/// And at most this much in pictures.
+pub const MOST_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 pub fn append_event(dir: &Path, event: &Event) -> Result<(), String> {
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(dir.join(LOG)).map_err(|e| e.to_string())?;
@@ -135,27 +189,67 @@ fn all_events(dir: &Path) -> Vec<Event> {
     text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
 }
 
+/// The last `limit` lines of a file, newest first, read from its end: the window and the
+/// page for other devices ask for the newest few all the time, and the file can be long.
+pub fn last_lines(file: &Path, limit: usize) -> Vec<String> {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    const BLOCK: u64 = 64 * 1024;
+    let Ok(mut f) = std::fs::File::open(file) else { return Vec::new() };
+    let Ok(mut at) = f.seek(SeekFrom::End(0)) else { return Vec::new() };
+    let mut bytes: Vec<u8> = Vec::new();
+    // one line more than asked for, so the first one kept is whole
+    while at > 0 && bytes.iter().filter(|b| **b == b'\n').count() <= limit {
+        let take = BLOCK.min(at);
+        at -= take;
+        let mut block = vec![0u8; take as usize];
+        if f.seek(SeekFrom::Start(at)).is_err() || f.read_exact(&mut block).is_err() {
+            return Vec::new();
+        }
+        block.extend_from_slice(&bytes);
+        bytes = block;
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let mut lines: Vec<&str> = text.lines().collect();
+    if at > 0 && !lines.is_empty() {
+        lines.remove(0); // cut somewhere in the middle
+    }
+    lines.into_iter().rev().filter(|l| !l.trim().is_empty()).take(limit).map(str::to_string).collect()
+}
+
 /// The newest `limit` changes of the watch in `dir`, newest first.
 pub fn read_events(dir: &Path, limit: usize) -> Vec<Event> {
-    let mut events = all_events(dir);
-    events.reverse();
-    events.truncate(limit);
-    events
+    last_lines(&dir.join(LOG), limit).iter().filter_map(|l| serde_json::from_str(l).ok()).collect()
 }
 
 /// Removes changes older than `keep_days` from every watch folder under `folder`, with their
-/// pictures. Only files this app named in a log are deleted.
+/// pictures, and the oldest ones of a watch that has more than `MOST_EVENTS` changes or more
+/// than `MOST_BYTES` of pictures. Only files this app named in a log are deleted.
 pub fn sweep(folder: &Path, keep_days: u32) {
+    sweep_to(folder, keep_days, MOST_EVENTS, MOST_BYTES);
+}
+
+fn sweep_to(folder: &Path, keep_days: u32, most_events: usize, most_bytes: u64) {
     let cutoff = now_ms() - keep_days as i64 * 86_400_000;
     let Ok(dirs) = std::fs::read_dir(folder) else { return };
     for dir in dirs.flatten().map(|d| d.path()).filter(|p| p.join(LOG).is_file()) {
-        crate::trigger::sweep(&dir, cutoff);
         let events = all_events(&dir);
-        let (keep, old): (Vec<_>, Vec<_>) = events.into_iter().partition(|e| e.time >= cutoff);
+        let size = |e: &Event| [&e.before, &e.after].iter().filter_map(|n| std::fs::metadata(dir.join(n)).ok()).map(|m| m.len()).sum::<u64>();
+        // from the newest back: kept while young enough, few enough and small enough together
+        let (mut kept, mut bytes) = (0, 0u64);
+        for e in events.iter().rev() {
+            bytes += size(e);
+            if e.time < cutoff || kept == most_events || bytes > most_bytes {
+                break;
+            }
+            kept += 1;
+        }
+        let (old, keep) = events.split_at(events.len() - kept);
+        // the actions' log goes back as far as the changes do
+        crate::trigger::sweep(&dir, keep.first().map_or(cutoff, |e| e.time.max(cutoff)).min(if old.is_empty() { cutoff } else { i64::MAX }));
         if old.is_empty() {
             continue;
         }
-        for e in &old {
+        for e in old {
             for name in [&e.before, &e.after] {
                 if name.ends_with(".png") && !name.contains(['/', '\\']) {
                     let _ = std::fs::remove_file(dir.join(name));
@@ -229,17 +323,96 @@ mod tests {
     fn settings_survive_a_save_and_load() {
         let root = temp("config");
         let file = root.join("config.json");
-        let mut cfg = load_config(&file, "D:/pictures");
+        let (mut cfg, notice) = load_config(&file, "D:/pictures");
+        assert_eq!(notice, None, "no file yet is not a problem");
         assert_eq!(cfg.settings.folder, "D:/pictures");
         cfg.watches.push(Watch { id: "w1".into(), name: "Price chart".into(), x: -100, y: 5, w: 300, h: 200, interval_ms: 2000, threshold: 1.5, ignore_faint: true, quiet_s: 30, notify: true, enabled: true, window: None, trigger: Default::default() });
         let target = WindowTarget { app: "Notepad".into(), title: "notes.txt".into(), area: Some([0.5, 0.0, 0.5, 0.25]) };
         cfg.watches.push(Watch { id: "w2".into(), window: Some(target.clone()), ..cfg.watches[0].clone() });
         save_config(&file, &cfg).unwrap();
-        let back = load_config(&file, "elsewhere");
+        let (back, notice) = load_config(&file, "elsewhere");
+        assert_eq!(notice, None);
         assert_eq!(back.watches[0].x, -100);
         assert_eq!(back.watches[0].window, None);
         assert_eq!(back.watches[1].window, Some(target));
         assert_eq!(back.settings.folder, "D:/pictures");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_settings_file_that_cannot_be_read_is_set_aside_not_replaced() {
+        let root = temp("bad");
+        let file = root.join("config.json");
+        // as a newer version would write it: an action of a kind this version does not know
+        let newer = r#"{"watches":[{"id":"w1","name":"Chart","x":1,"y":2,"w":30,"h":40,"intervalMs":2000,"threshold":1.5,"ignoreFaint":true,"quietS":30,"notify":true,"trigger":{"actions":[{"kind":"sound","file":"ding.wav"}]}}],"settings":{"keepInTray":true,"notifications":true,"keepDays":7}}"#;
+        std::fs::write(&file, newer).unwrap();
+        let (cfg, notice) = load_config(&file, "D:/pictures");
+        assert!(cfg.watches.is_empty());
+        assert!(!file.exists(), "the file that could not be read is out of the way of the next save");
+        let aside: Vec<_> = std::fs::read_dir(&root).unwrap().flatten().map(|f| f.path()).filter(|p| p.to_string_lossy().contains("config.json.bad-")).collect();
+        assert_eq!(aside.len(), 1);
+        assert_eq!(std::fs::read_to_string(&aside[0]).unwrap(), newer, "kept as it was");
+        assert!(notice.unwrap().contains(&aside[0].display().to_string()), "and the window is told where");
+        save_config(&file, &cfg).unwrap();
+        assert_eq!(std::fs::read_to_string(&aside[0]).unwrap(), newer);
+        assert_eq!(load_config(&file, "D:/pictures").1, None);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn numbers_edited_by_hand_are_brought_back_into_range_on_load() {
+        let root = temp("clamp");
+        let file = root.join("config.json");
+        let wild = r#"{"watches":[{"id":"w1","name":"Chart","x":1,"y":2,"w":30,"h":40,"intervalMs":18446744073709551615,"threshold":-5,"ignoreFaint":true,"quietS":18446744073709551615,"notify":true,"window":{"app":"Notepad","title":"x","area":[5.0,-1.0,9.0,0.0]},"trigger":{"holdS":18446744073709551615}},{"id":"w2","name":"Fast","x":1,"y":2,"w":30,"h":40,"intervalMs":0,"threshold":1000,"ignoreFaint":true,"quietS":0,"notify":true}],"settings":{"keepInTray":true,"notifications":true,"keepDays":0}}"#;
+        std::fs::write(&file, wild).unwrap();
+        let (cfg, notice) = load_config(&file, "D:/pictures");
+        assert_eq!(notice, None);
+        let w = &cfg.watches[0];
+        assert_eq!((w.interval_ms, w.threshold, w.quiet_s, w.trigger.hold_s), (3_600_000, 0.1, 86_400, 3600));
+        assert_eq!(w.window.as_ref().unwrap().area, Some([0.99, 0.0, 0.01, 0.01]));
+        assert_eq!((cfg.watches[1].interval_ms, cfg.watches[1].threshold), (250, 100.0));
+        assert_eq!(cfg.settings.keep_days, 1);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_newest_lines_are_read_from_the_end_of_a_long_file() {
+        let dir = temp("tail");
+        assert!(read_events(&dir, 3).is_empty(), "no file");
+        for t in 1..=3000 {
+            append_event(&dir, &event(t)).unwrap();
+        }
+        assert!(std::fs::metadata(dir.join(LOG)).unwrap().len() > 3 * 64 * 1024, "longer than a few blocks");
+        assert_eq!(read_events(&dir, 3).iter().map(|e| e.time).collect::<Vec<_>>(), vec![3000, 2999, 2998]);
+        let many = read_events(&dir, 2500);
+        assert_eq!((many.len(), many[0].time, many[2499].time), (2500, 3000, 501));
+        assert_eq!(read_events(&dir, 9999).len(), 3000);
+        assert_eq!(read_events(&dir, 9999), { let mut all = all_events(&dir); all.reverse(); all });
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_watch_keeps_only_so_many_changes_and_so_much_in_pictures() {
+        let root = temp("cap");
+        let dir = root.join("w1");
+        std::fs::create_dir_all(&dir).unwrap();
+        let now = now_ms();
+        for i in 0..10 {
+            let e = event(now - 10 + i);
+            append_event(&dir, &e).unwrap();
+            std::fs::write(dir.join(&e.before), [0u8; 100]).unwrap();
+            std::fs::write(dir.join(&e.after), [0u8; 100]).unwrap();
+            crate::trigger::append(&dir, &crate::trigger::Done { time: e.time, change: e.time, word: "Command".into(), label: "x".into(), ok: true, result: "ok".into(), ms: 1, test: false });
+        }
+        let pictures = |dir: &Path| std::fs::read_dir(dir).unwrap().flatten().filter(|f| f.path().extension().is_some_and(|e| e == "png")).count();
+        sweep_to(&root, 7, 100, 1_000_000);
+        assert_eq!((read_events(&dir, 99).len(), pictures(&dir)), (10, 20), "under both limits nothing goes");
+        sweep_to(&root, 7, 6, 1_000_000);
+        let left = read_events(&dir, 99);
+        assert_eq!((left.len(), left[0].time, left[5].time, pictures(&dir)), (6, now - 1, now - 6, 12), "the newest six stay");
+        assert_eq!(crate::trigger::read(&dir, 99).len(), 6, "and what their actions did");
+        sweep_to(&root, 7, 100, 500);
+        assert_eq!((read_events(&dir, 99).len(), pictures(&dir)), (2, 4), "two changes are 400 bytes of pictures, three would be 600");
         std::fs::remove_dir_all(root).unwrap();
     }
 }

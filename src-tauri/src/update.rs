@@ -4,6 +4,7 @@
 //! its signature matches that key, so nobody else can hand the app an update. Nothing is ever
 //! installed without the user pressing the button.
 
+use crate::Held as _;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -13,6 +14,9 @@ use tauri_plugin_updater::{Update, UpdaterExt as _};
 
 /// Shown when the check itself fails: offline, GitHub not reachable, or no release published yet.
 pub const UNREACHABLE: &str = "Could not check for updates. Is this computer online?";
+
+/// Shown when the release has no file for this kind of computer (an Intel Mac, for now).
+pub const NOT_FOR_THIS: &str = "The newest release has no update for this kind of computer. Download it from the releases page instead.";
 
 /// The first look after the app starts, so starting stays quick.
 const FIRST: Duration = Duration::from_secs(30);
@@ -29,27 +33,36 @@ pub struct Found(Mutex<Option<Update>>);
 
 impl Found {
     pub fn version(&self) -> Option<String> {
-        self.0.lock().unwrap().as_ref().map(|u| u.version.clone())
+        self.0.held().as_ref().map(|u| u.version.clone())
     }
 }
 
 /// Asks GitHub. `Ok(None)` means this is the newest version.
 pub async fn check(app: &AppHandle) -> Result<Option<String>, String> {
     let asked = async { app.updater_builder().timeout(ASK).build()?.check().await };
-    let mut update = asked.await.map_err(|_| UNREACHABLE.to_string())?;
+    let mut update = asked.await.map_err(|e| said(&e).to_string())?;
     if let Some(u) = update.as_mut() {
         u.timeout = Some(FETCH);
     }
     let version = update.as_ref().map(|u| u.version.clone());
-    *app.state::<Found>().0.lock().unwrap() = update;
+    *app.state::<Found>().0.held() = update;
     let _ = app.emit("state", ());
     Ok(version)
+}
+
+/// What to tell the user when the question failed.
+fn said(e: &tauri_plugin_updater::Error) -> &'static str {
+    use tauri_plugin_updater::Error;
+    match e {
+        Error::TargetNotFound(_) | Error::TargetsNotFound(_) => NOT_FOR_THIS,
+        _ => UNREACHABLE,
+    }
 }
 
 /// Downloads the version that was found, checks its signature, installs it and starts it.
 /// On Windows the installer takes over and this never returns.
 pub async fn install(app: &AppHandle) -> Result<(), String> {
-    let update = app.state::<Found>().0.lock().unwrap().clone().ok_or("There is no update to install.")?;
+    let update = app.state::<Found>().0.held().clone().ok_or("There is no update to install.")?;
     update.download_and_install(|_, _| {}, || {}).await.map_err(|e| format!("The update could not be installed: {e}"))?;
     app.restart()
 }
@@ -73,4 +86,15 @@ pub fn watch(app: AppHandle, wanted: impl Fn() -> bool + Send + 'static) {
             std::thread::sleep(AGAIN);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_release_without_a_file_for_this_computer_is_not_called_offline() {
+        assert_eq!(said(&tauri_plugin_updater::Error::TargetNotFound("darwin-x86_64".into())), NOT_FOR_THIS);
+        assert_eq!(said(&tauri_plugin_updater::Error::ReleaseNotFound), UNREACHABLE);
+    }
 }

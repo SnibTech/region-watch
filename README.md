@@ -23,7 +23,7 @@ Each watch has a **When it changes** screen (Edit watch → Set up).
 - more than the watch's share of the area changed (as before);
 - **it stayed changed** for the chosen time. A change that goes back before that is not recorded at all;
 - **colour:** only when the area turns to a colour, or away from it. The colour has to cover the chosen share of the area, as close as chosen;
-- **hours:** only between two times of day, on the chosen days. From 22:00 to 06:00 runs through the night and belongs to the day it started on.
+- **hours:** only between two times of day, on the chosen days. From 22:00 to 06:00 runs through the night and belongs to the day it started on. The same time twice is the whole day.
 
 A change that fails the colour or the hours is still recorded, and History says why it did not fire ("Not the colour", "Outside the hours", "Quiet time", "Hourly limit").
 
@@ -31,14 +31,14 @@ A change that fails the colour or the hours is still recorded, and History says 
 
 - the desktop notification, as before;
 - **a web address is called:** a POST with JSON (`app`, `test`, `watch.id`, `watch.name`, `time`, `timeMs`, `percent`, `picture.width`, `picture.height`). With "Send the before and after pictures along" it is a multipart form instead: the same JSON as the field `event`, and the files `before` and `after` (PNG). It waits 10 seconds for an answer. No answer, a 5xx or a 429 is tried again after 5 and after 30 seconds, then given up; any other refusal is not tried again;
-- **a program is run:** the program and its arguments, one per line. It is started directly: no shell reads the line, so `;`, `&`, `|`, `$VAR` and `%VAR%` are plain text, and nothing from the screen or the network is ever put on the command line. The change comes in the environment: `REGION_WATCH_NAME`, `REGION_WATCH_ID`, `REGION_WATCH_TIME` (milliseconds since 1970), `REGION_WATCH_PERCENT`, `REGION_WATCH_BEFORE` and `REGION_WATCH_AFTER` (the picture files), `REGION_WATCH_TEST` (1 for the Test button). It is stopped after 60 seconds. To run a script, name its interpreter as the program and the script as the first argument.
+- **a program is run:** the program and its arguments, one per line, passed on exactly as typed (a line with only `""` is an empty argument). It is started directly: no shell reads the line, so `;`, `&`, `|`, `$VAR` and `%VAR%` are plain text, and nothing from the screen or the network is ever put on the command line. The change comes in the environment: `REGION_WATCH_NAME`, `REGION_WATCH_ID`, `REGION_WATCH_TIME` (milliseconds since 1970), `REGION_WATCH_PERCENT`, `REGION_WATCH_BEFORE` and `REGION_WATCH_AFTER` (the picture files), `REGION_WATCH_TEST` (1 for the Test button). After 60 seconds it is stopped, together with everything it started. A program that ends in time is left alone with what it started, so a command may open an app that stays; output that such a leftover still holds open is not waited for. On a Mac `/opt/homebrew/bin` and `/usr/local/bin` are added to `PATH`, which an app started from the Dock does not have. To run a script, name its interpreter as the program and the script as the first argument.
 
 Every action has a **Test** button that runs it once, marked as a test, with the watch's latest picture.
 
 Limits that cannot be switched off:
 
 - A watch with a web address or a program fires at most every 5 seconds, whatever its quiet time, and at most 30 times in an hour. A watch that only notifies behaves as before.
-- A watch runs one batch of actions at a time; a change that fires while the last batch is still running is noted as skipped.
+- A watch runs its actions one after the other, in the order on the screen, and one batch at a time; a change that fires while the last batch is still running is noted as skipped. A web address that does not answer can therefore hold the next action back for up to about a minute.
 - A program runs with your rights on this computer. The screen says so where you set it up.
 - A web address may hold a secret. It is kept in the settings file on this computer and typed in a hidden field; History, the log and the page for other devices only ever show `https://host/…`.
 - Only this window can create or change actions. The page for other devices is read-only and is told nothing but the words "Web address" and "Command".
@@ -55,7 +55,7 @@ When [Tailscale](https://tailscale.com) is installed and connected on the comput
 - **Notifications:** the browser asks for permission when you press "Turn on notifications". On iPhone and iPad, first use Share → "Add to Home Screen" and open Region Watch from there; Safari only allows notifications for a page that was added that way. A notification is sent when the computer shows one (so the watch's "Show a desktop notification" and its quiet time apply), and a tap opens that change.
 - **Without Tailscale** the switch is greyed out with the reason (not installed, not connected, or HTTPS certificates turned off for the tailnet) and nothing else about the app changes: no port is opened and nothing is sent.
 
-How it is put together: the page listens on `127.0.0.1:8766` only. Switching it on runs `tailscale serve --bg --https=8443 http://127.0.0.1:8766`; switching it off runs `tailscale serve --https=8443 off`. Port 443 of the computer's name is left alone, and if something else is already served on 8443 the app says so and changes nothing. The key pair that signs the notifications and the list of browsers are kept beside the settings file (`push-key.json`, `push-browsers.json`), outside what the page can read. While the switch is on and the app is closed, the address answers with an error from Tailscale until the app runs again.
+How it is put together: the page listens on `127.0.0.1:8766` only, and only under a path of 32 random characters that is made once and kept beside the settings (`web-path`). Switching it on runs `tailscale serve --bg --https=8443 http://127.0.0.1:8766/<that path>`; switching it off runs `tailscale serve --https=8443 off`. So a request has to come through Tailscale, which knows the path, and carry the owner's login, which Tailscale adds: a device without a login (a tagged one) gets no answer whatever it claims, and another program or user account on this computer finds only "Not found" on the port. Port 443 of the computer's name is left alone, and if something else is already served on 8443, or Tailscale does not say what is served, the app says so and changes nothing. Notifications are only ever sent to the push services of the browsers (Google, Mozilla, Microsoft, Apple). The key pair that signs the notifications and the list of browsers are kept beside the settings file (`push-key.json`, `push-browsers.json`), outside what the page can read. While the switch is on and the app is closed, the address answers with an error from Tailscale until the app runs again.
 
 ## Updates
 
@@ -82,6 +82,7 @@ The private key is not in this repository. `tools/latest.mjs` reads it from `~/.
 - `src-tauri/src/tailnet.rs`: finds Tailscale and puts the web page on the tailnet.
 - `src-tauri/src/web.rs` and `src-tauri/remote/`: the web page for other devices and the small server behind it.
 - `src-tauri/src/push.rs`: notifications in those browsers (web push).
+- `src-tauri/src/proc.rs`: runs another program with a time limit, stops it with everything it started, keeps the end of its output.
 - `src-tauri/src/trigger.rs`: when a change counts (stays, colour, hours, limits) and what it does (web address, program), with the log.
 - `src-tauri/src/update.rs`: looks for a newer version on GitHub and installs it when asked. `tools/latest.mjs` signs a release's files.
 - `src-tauri/src/access.rs`: the macOS Screen Recording permission (always allowed on Windows).
@@ -106,7 +107,8 @@ Set `REGION_WATCH_DATA` to a folder to keep a test run's settings and pictures a
 ## Where things are kept
 
 - Settings: the system's app-config folder for `games.snib.regionwatch`, file `config.json`.
-- Pictures: `Pictures/Region Watch/<watch id>/` with `log.jsonl`, by default. Changes older than the keep time are removed.
+- Pictures: `Pictures/Region Watch/<watch id>/` with `log.jsonl`, by default. Changes older than the keep time are removed, and so are the oldest of a watch once it has more than 5,000 changes or more than 2 GB of pictures.
+- A settings file that cannot be read (damaged, or written by a newer version) is not overwritten: it is renamed to `config.json.bad-<time>` beside it, the app starts with fresh settings and says so at the top of the window.
 
 ## macOS
 

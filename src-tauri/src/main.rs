@@ -2,6 +2,7 @@
 
 mod access;
 mod compare;
+mod proc;
 mod push;
 mod store;
 mod tailnet;
@@ -12,7 +13,7 @@ mod web;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -58,6 +59,11 @@ struct Shared {
     remote: Mutex<Remote>,
     /// Watches whose actions are running right now. A watch runs one batch at a time.
     acting: Mutex<HashSet<String>>,
+    /// Held while the page for other devices is switched on or off, with the setting itself:
+    /// the start-up and a click in Settings take turns and each sees what the other left.
+    switching: Mutex<()>,
+    /// Something the user has to be told once, shown at the top of the window until dismissed.
+    notice: Mutex<Option<String>>,
 }
 
 /// How the page for other devices is doing: its address on the tailnet, or why it is not up.
@@ -68,14 +74,27 @@ struct Remote {
 }
 
 type App = Arc<Shared>;
+
+/// Taking a lock that is still good after a thread panicked while holding it. What the locks
+/// guard here is plain data that is whole after every single step, so one thread's accident
+/// must not take every later look, save and click down with it.
+pub(crate) trait Held<T> {
+    fn held(&self) -> MutexGuard<'_, T>;
+}
+
+impl<T> Held<T> for Mutex<T> {
+    fn held(&self) -> MutexGuard<'_, T> {
+        self.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
 struct PauseItem(CheckMenuItem<Wry>);
 
 impl Shared {
     fn folder(&self) -> PathBuf {
-        PathBuf::from(&self.config.lock().unwrap().settings.folder)
+        PathBuf::from(&self.config.held().settings.folder)
     }
     fn save(&self) -> Result<(), String> {
-        store::save_config(&self.config_file, &self.config.lock().unwrap())
+        store::save_config(&self.config_file, &self.config.held())
     }
 }
 
@@ -86,30 +105,51 @@ struct Local {
     baseline: Option<RgbaImage>,
     pending: Option<RgbaImage>,
     next_due: Option<Instant>,
-    last_alert: Option<Instant>,
     /// The id the watched window had at the last look.
     window_id: Option<u32>,
     /// Since when the picture has been different from the baseline without a break.
     changed_since: Option<Instant>,
+}
+
+/// What limits a watch's alerts. Kept apart from `Local`, which starts over whenever the
+/// watch is saved, paused or loses its window: the quiet time and the hourly limit must
+/// not start over with it. (They do start over when the app is restarted.)
+#[derive(Default)]
+struct Alerts {
+    last: Option<Instant>,
     /// When the watch's actions fired, for the hourly limit.
     fired: trigger::Fired,
 }
 
+/// Runs `step` and, if it panics, comes back with what the panic said instead of taking
+/// the thread down.
+fn guarded<T>(step: impl FnOnce() -> T) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(step)).map_err(|panic| {
+        let said = panic.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| panic.downcast_ref::<String>().cloned());
+        said.unwrap_or_else(|| "no reason given".into())
+    })
+}
+
+/// How long to leave a watch alone after looking at it went wrong.
+const AFTER_TROUBLE: Duration = Duration::from_secs(5);
+
 fn engine(app: AppHandle, shared: App) {
     let mut local: HashMap<String, Local> = HashMap::new();
+    let mut alerts: HashMap<String, Alerts> = HashMap::new();
     let mut next_sweep = Instant::now();
     let mut allowed = (access::allowed(), Instant::now());
     loop {
         std::thread::sleep(Duration::from_millis(100));
-        let cfg = shared.config.lock().unwrap().clone();
+        let cfg = shared.config.held().clone();
         let folder = PathBuf::from(&cfg.settings.folder);
         if Instant::now() >= next_sweep {
             store::sweep(&folder, cfg.settings.keep_days);
             next_sweep = Instant::now() + Duration::from_secs(3600);
         }
-        for id in shared.resets.lock().unwrap().drain() {
+        for id in shared.resets.held().drain() {
             local.remove(&id);
         }
+        alerts.retain(|id, _| cfg.watches.iter().any(|w| &w.id == id));
         let paused = shared.paused_all.load(Ordering::Relaxed);
         local.retain(|id, _| !paused && cfg.watches.iter().any(|w| &w.id == id && w.enabled));
         if paused {
@@ -128,115 +168,130 @@ fn engine(app: AppHandle, shared: App) {
         }
         for w in cfg.watches.iter().filter(|w| w.enabled) {
             let st = local.entry(w.id.clone()).or_default();
-            let now = Instant::now();
-            if st.next_due.is_some_and(|t| now < t) {
-                continue;
+            let alert = alerts.entry(w.id.clone()).or_default();
+            // One watch going wrong (a window or a monitor that vanished mid-look) must not
+            // end the watching of all of them: say so on that watch and try again shortly.
+            if let Err(why) = guarded(|| look(&app, &shared, &cfg, &folder, w, st, alert)) {
+                *st = Local { next_due: Some(Instant::now() + AFTER_TROUBLE), ..Default::default() };
+                set_error(&app, &shared, &w.id, Some(format!("Looking at this went wrong, trying again: {why}")));
             }
-            st.next_due = Some(now + Duration::from_millis(w.interval_ms.max(250)));
-            let captured = match &w.window {
-                Some(t) => compare::capture_window(&t.app, &t.title, t.area, &mut st.window_id),
-                None => compare::capture(Rect { x: w.x, y: w.y, w: w.w, h: w.h }).map_err(compare::Miss::Failed),
-            };
-            let img = match captured {
-                Ok(img) => img,
-                Err(compare::Miss::Failed(e)) => {
-                    set_error(&app, &shared, &w.id, Some(e));
-                    continue;
-                }
-                // The window is away. Keep the baseline: if it comes back different, that is a change.
-                Err(compare::Miss::Waiting(why)) => {
-                    st.pending = None;
-                    set_status(&app, &shared, &w.id, Some(why), true);
-                    continue;
-                }
-            };
-            set_error(&app, &shared, &w.id, None);
-            let dir = folder.join(&w.id);
-            let Some(base) = st.baseline.as_ref().filter(|b| b.dimensions() == img.dimensions()) else {
-                let _ = std::fs::create_dir_all(&dir);
-                let _ = img.save(dir.join("thumb.png"));
-                st.baseline = Some(img);
-                st.pending = None;
-                let _ = app.emit("state", ());
-                continue;
-            };
-            let tolerance = if w.ignore_faint { FAINT } else { 0 };
-            let (percent, bbox) = compare::diff(base, &img, tolerance);
-            if percent < w.threshold {
-                st.pending = None;
-                st.changed_since = None; // it went back: a change that did not last is none
-                continue;
-            }
-            let since = *st.changed_since.get_or_insert(now);
-            // Wait until two looks in a row match, so an animation gives one change, not twenty.
-            let settled = st.pending.as_ref().is_some_and(|p| compare::diff(p, &img, tolerance).0 < w.threshold);
-            if !settled {
-                st.pending = Some(img);
-                st.next_due = Some(now + SETTLE.min(Duration::from_millis(w.interval_ms.max(250))));
-                continue;
-            }
-            // "Stays changed for": keep looking until it has lasted that long.
-            if now.duration_since(since) < Duration::from_secs(w.trigger.hold_s) {
-                st.pending = Some(img);
-                st.next_due = Some(now + SETTLE.min(Duration::from_millis(w.interval_ms.max(250))));
-                continue;
-            }
-            st.pending = None;
-            st.changed_since = None;
-            let time = now_ms();
-            let (minute, weekday) = trigger::local_now();
-            let moment = trigger::Moment { minute, weekday, since_last: st.last_alert.map(|t| now.duration_since(t)), cap_full: st.fired.full(now) };
-            let verdict = trigger::decide(&w.trigger, w.quiet_s, base, &img, &moment);
-            let quiet = verdict == Err(trigger::Skip::Quiet);
-            let notified = verdict.is_ok() && w.notify && cfg.settings.notifications;
-            let acts = verdict.is_ok() && !w.trigger.actions.is_empty();
-            let event = Event {
-                time,
-                watch: w.id.clone(),
-                name: w.name.clone(),
-                percent,
-                before: format!("{time}_before.png"),
-                after: format!("{time}_after.png"),
-                bbox,
-                w: img.width(),
-                h: img.height(),
-                notified,
-                quiet,
-                skipped: verdict.err().map(|why| why.text().to_string()),
-            };
-            let _ = std::fs::create_dir_all(&dir);
-            let saved = base.save(dir.join(&event.before)).and_then(|_| img.save(dir.join(&event.after))).map_err(|e| e.to_string()).and_then(|_| store::append_event(&dir, &event));
-            let _ = img.save(dir.join("thumb.png"));
-            st.baseline = Some(img);
-            if let Err(e) = saved {
-                set_error(&app, &shared, &w.id, Some(format!("Could not save the change: {e}")));
-            }
-            if notified || acts {
-                st.last_alert = Some(now);
-            }
-            if acts {
-                st.fired.add(now);
-                let fact = trigger::Fact { watch_id: w.id.clone(), watch_name: w.name.clone(), time, percent, w: event.w, h: event.h, before: dir.join(&event.before), after: dir.join(&event.after), test: false };
-                act(&app, &shared, w.trigger.actions.clone(), fact, dir.clone());
-            }
-            if notified {
-                let (title, body) = (format!("{} changed", w.name), format!("{percent:.1}% of the area is different."));
-                let _ = app.notification().builder().title(&title).body(&body).show();
-                if cfg.settings.remote {
-                    // The browsers on other devices too. Their push services can be slow: not on this thread.
-                    let (shared, url) = (shared.clone(), format!("./?watch={}&t={time}", w.id));
-                    std::thread::spawn(move || shared.push.send_all(&title, &body, &url));
-                }
-            }
-            {
-                let mut status = shared.status.lock().unwrap();
-                let s = status.entry(w.id.clone()).or_default();
-                s.unseen = true;
-                s.last_change = Some(time);
-            }
-            let _ = app.emit("state", ());
         }
     }
+}
+
+/// One look at one watch, when it is due: take the picture, compare, and when it changed
+/// for good, record it and alert.
+fn look(app: &AppHandle, shared: &App, cfg: &Config, folder: &std::path::Path, w: &Watch, st: &mut Local, alert: &mut Alerts) {
+    let now = Instant::now();
+    if st.next_due.is_some_and(|t| now < t) {
+        return;
+    }
+    st.next_due = Some(now + Duration::from_millis(w.interval_ms.max(250)));
+    let captured = match &w.window {
+        Some(t) => compare::capture_window(&t.app, &t.title, t.area, &mut st.window_id),
+        None => compare::capture(Rect { x: w.x, y: w.y, w: w.w, h: w.h }).map_err(compare::Miss::Failed),
+    };
+    let img = match captured {
+        Ok(img) => img,
+        Err(compare::Miss::Failed(e)) => {
+            set_error(app, shared, &w.id, Some(e));
+            return;
+        }
+        // The window is away. Keep the baseline: if it comes back different, that is a change.
+        Err(compare::Miss::Waiting(why)) => {
+            st.pending = None;
+            set_status(app, shared, &w.id, Some(why), true);
+            return;
+        }
+    };
+    set_error(app, shared, &w.id, None);
+    let dir = folder.join(&w.id);
+    let Some(base) = st.baseline.as_ref().filter(|b| b.dimensions() == img.dimensions()) else {
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = img.save(dir.join("thumb.png"));
+        st.baseline = Some(img);
+        st.pending = None;
+        let _ = app.emit("state", ());
+        return;
+    };
+    let tolerance = if w.ignore_faint { FAINT } else { 0 };
+    let (percent, bbox) = compare::diff(base, &img, tolerance);
+    if percent < w.threshold {
+        st.pending = None;
+        st.changed_since = None; // it went back: a change that did not last is none
+        return;
+    }
+    let since = *st.changed_since.get_or_insert(now);
+    // Wait until two looks in a row match, so an animation gives one change, not twenty.
+    let settled = st.pending.as_ref().is_some_and(|p| compare::diff(p, &img, tolerance).0 < w.threshold);
+    if !settled {
+        st.pending = Some(img);
+        st.next_due = Some(now + SETTLE.min(Duration::from_millis(w.interval_ms.max(250))));
+        return;
+    }
+    // "Stays changed for": keep looking until it has lasted that long, as often as the watch
+    // looks anyway, and once more right when the time is up.
+    let lasted = now.duration_since(since);
+    let hold = Duration::from_secs(w.trigger.hold_s);
+    if lasted < hold {
+        st.pending = Some(img);
+        st.next_due = Some(now + Duration::from_millis(w.interval_ms.max(250)).min(hold - lasted).max(Duration::from_millis(100)));
+        return;
+    }
+    st.pending = None;
+    st.changed_since = None;
+    let time = now_ms();
+    let (minute, weekday) = trigger::local_now();
+    let moment = trigger::Moment { minute, weekday, since_last: alert.last.map(|t| now.duration_since(t)), cap_full: alert.fired.full(now) };
+    let verdict = trigger::decide(&w.trigger, w.quiet_s, base, &img, &moment);
+    let quiet = verdict == Err(trigger::Skip::Quiet);
+    let notified = verdict.is_ok() && w.notify && cfg.settings.notifications;
+    let acts = verdict.is_ok() && !w.trigger.actions.is_empty();
+    let event = Event {
+        time,
+        watch: w.id.clone(),
+        name: w.name.clone(),
+        percent,
+        before: format!("{time}_before.png"),
+        after: format!("{time}_after.png"),
+        bbox,
+        w: img.width(),
+        h: img.height(),
+        notified,
+        quiet,
+        skipped: verdict.err().map(|why| why.text().to_string()),
+    };
+    let _ = std::fs::create_dir_all(&dir);
+    let saved = base.save(dir.join(&event.before)).and_then(|_| img.save(dir.join(&event.after))).map_err(|e| e.to_string()).and_then(|_| store::append_event(&dir, &event));
+    let _ = img.save(dir.join("thumb.png"));
+    st.baseline = Some(img);
+    if let Err(e) = saved {
+        set_error(app, shared, &w.id, Some(format!("Could not save the change: {e}")));
+    }
+    if notified || acts {
+        alert.last = Some(now);
+    }
+    if acts {
+        alert.fired.add(now);
+        let fact = trigger::Fact { watch_id: w.id.clone(), watch_name: w.name.clone(), time, percent, w: event.w, h: event.h, before: dir.join(&event.before), after: dir.join(&event.after), test: false };
+        act(app, shared, w.trigger.actions.clone(), fact, dir.clone());
+    }
+    if notified {
+        let (title, body) = (format!("{} changed", w.name), format!("{percent:.1}% of the area is different."));
+        let _ = app.notification().builder().title(&title).body(&body).show();
+        if cfg.settings.remote {
+            // The browsers on other devices too. Their push services can be slow: not on this thread.
+            let (shared, url) = (shared.clone(), format!("./?watch={}&t={time}", w.id));
+            std::thread::spawn(move || shared.push.send_all(&title, &body, &url));
+        }
+    }
+    {
+        let mut status = shared.status.held();
+        let s = status.entry(w.id.clone()).or_default();
+        s.unseen = true;
+        s.last_change = Some(time);
+    }
+    let _ = app.emit("state", ());
 }
 
 /// Runs a watch's actions one after the other, away from the watching loop, and writes
@@ -244,7 +299,7 @@ fn engine(app: AppHandle, shared: App) {
 fn act(app: &AppHandle, shared: &App, actions: Vec<trigger::Action>, fact: trigger::Fact, dir: PathBuf) {
     let (app, shared) = (app.clone(), shared.clone());
     std::thread::spawn(move || {
-        let free = shared.acting.lock().unwrap().insert(fact.watch_id.clone());
+        let free = shared.acting.held().insert(fact.watch_id.clone());
         for action in &actions {
             let done = if free {
                 trigger::run(action, &fact)
@@ -255,7 +310,7 @@ fn act(app: &AppHandle, shared: &App, actions: Vec<trigger::Action>, fact: trigg
             let _ = app.emit("state", ());
         }
         if free {
-            shared.acting.lock().unwrap().remove(&fact.watch_id);
+            shared.acting.held().remove(&fact.watch_id);
         }
     });
 }
@@ -265,7 +320,7 @@ fn set_error(app: &AppHandle, shared: &Shared, id: &str, error: Option<String>) 
 }
 
 fn set_status(app: &AppHandle, shared: &Shared, id: &str, error: Option<String>, waiting: bool) {
-    let mut status = shared.status.lock().unwrap();
+    let mut status = shared.status.held();
     let s = status.entry(id.to_string()).or_default();
     if s.error != error || s.waiting != waiting {
         s.error = error;
@@ -285,9 +340,9 @@ fn data_url(img: &RgbaImage) -> Option<String> {
 
 #[tauri::command]
 fn get_state(app: AppHandle, shared: State<App>) -> serde_json::Value {
-    let mut cfg = shared.config.lock().unwrap().clone();
+    let mut cfg = shared.config.held().clone();
     cfg.settings.autostart = app.autolaunch().is_enabled().unwrap_or(false);
-    let status = shared.status.lock().unwrap().clone();
+    let status = shared.status.held().clone();
     let folder = PathBuf::from(&cfg.settings.folder);
     let mut recent: Vec<Event> = cfg.watches.iter().flat_map(|w| store::read_events(&folder.join(&w.id), 3)).collect();
     recent.sort_by_key(|e| -e.time);
@@ -309,7 +364,15 @@ fn get_state(app: AppHandle, shared: State<App>) -> serde_json::Value {
         "screenAccess": access::allowed(),
         "version": app.package_info().version.to_string(),
         "update": app.state::<update::Found>().version(),
+        "notice": shared.notice.held().clone(),
     })
+}
+
+/// The user has read the notice at the top of the window.
+#[tauri::command]
+fn dismiss_notice(app: AppHandle, shared: State<App>) {
+    *shared.notice.held() = None;
+    let _ = app.emit("state", ());
 }
 
 #[tauri::command]
@@ -325,21 +388,14 @@ fn save_watch(app: AppHandle, shared: State<App>, mut watch: Watch) -> Result<St
         if t.app.is_empty() {
             return Err("Pick a window first.".into());
         }
-        if let Some(a) = &mut t.area {
-            if a.iter().any(|v| !v.is_finite()) {
-                return Err("Drag the box again.".into());
-            }
-            a[0] = a[0].clamp(0.0, 0.99);
-            a[1] = a[1].clamp(0.0, 0.99);
-            a[2] = a[2].clamp(0.01, 1.0 - a[0]);
-            a[3] = a[3].clamp(0.01, 1.0 - a[1]);
+        if t.area.is_some_and(|a| a.iter().any(|v| !v.is_finite())) {
+            return Err("Drag the box again.".into());
         }
     }
     watch.trigger.check()?;
-    watch.interval_ms = watch.interval_ms.clamp(250, 3_600_000);
-    watch.threshold = watch.threshold.clamp(0.1, 100.0);
+    watch.tidy();
     {
-        let mut cfg = shared.config.lock().unwrap();
+        let mut cfg = shared.config.held();
         if let Some(old) = cfg.watches.iter_mut().find(|w| w.id == watch.id && !watch.id.is_empty()) {
             watch.enabled = old.enabled;
             *old = watch.clone();
@@ -349,7 +405,7 @@ fn save_watch(app: AppHandle, shared: State<App>, mut watch: Watch) -> Result<St
             cfg.watches.push(watch.clone());
         }
     }
-    shared.resets.lock().unwrap().insert(watch.id.clone());
+    shared.resets.held().insert(watch.id.clone());
     shared.save()?;
     let _ = app.emit("state", ());
     Ok(watch.id)
@@ -358,8 +414,8 @@ fn save_watch(app: AppHandle, shared: State<App>, mut watch: Watch) -> Result<St
 /// Removes the watch. Its saved pictures stay in the folder until they are older than the keep time.
 #[tauri::command]
 fn delete_watch(app: AppHandle, shared: State<App>, id: String) -> Result<(), String> {
-    shared.config.lock().unwrap().watches.retain(|w| w.id != id);
-    shared.status.lock().unwrap().remove(&id);
+    shared.config.held().watches.retain(|w| w.id != id);
+    shared.status.held().remove(&id);
     shared.save()?;
     let _ = app.emit("state", ());
     Ok(())
@@ -367,7 +423,7 @@ fn delete_watch(app: AppHandle, shared: State<App>, id: String) -> Result<(), St
 
 #[tauri::command]
 fn set_enabled(app: AppHandle, shared: State<App>, id: String, enabled: bool) -> Result<(), String> {
-    if let Some(w) = shared.config.lock().unwrap().watches.iter_mut().find(|w| w.id == id) {
+    if let Some(w) = shared.config.held().watches.iter_mut().find(|w| w.id == id) {
         w.enabled = enabled;
     }
     shared.save()?;
@@ -385,7 +441,7 @@ fn set_paused_all(app: AppHandle, shared: State<App>, pause: State<PauseItem>, p
 /// The changes of one watch, newest first. Opening them marks the watch as seen.
 #[tauri::command]
 fn history(shared: State<App>, id: String) -> Vec<Event> {
-    if let Some(s) = shared.status.lock().unwrap().get_mut(&id) {
+    if let Some(s) = shared.status.held().get_mut(&id) {
         s.unseen = false;
     }
     store::read_events(&shared.folder().join(&id), 2000)
@@ -430,15 +486,17 @@ fn picture(shared: State<App>, path: String) -> Result<String, String> {
 
 /// Switches the web page for other devices on or off: the page on this computer, and its
 /// place on the tailnet. Switching on fails with the reason when Tailscale is not ready.
+/// The caller holds `shared.switching`.
 fn set_remote(shared: &App, on: bool) -> Result<(), String> {
+    let dir = shared.config_file.parent().map(PathBuf::from).unwrap_or_default();
     if !on {
-        let was_up = shared.web.lock().unwrap().take().is_some();
+        let was_up = shared.web.held().take().is_some();
         if was_up {
-            if let tailnet::State::Ready(net) = tailnet::status() {
-                tailnet::unserve(&net, web::PORT);
+            if let (tailnet::State::Ready(net), Ok(secret)) = (tailnet::status(), web::secret(&dir)) {
+                tailnet::unserve(&net, web::PORT, &secret);
             }
         }
-        *shared.remote.lock().unwrap() = Remote::default();
+        *shared.remote.held() = Remote::default();
         return Ok(());
     }
     let up = || -> Result<String, String> {
@@ -446,19 +504,20 @@ fn set_remote(shared: &App, on: bool) -> Result<(), String> {
             tailnet::State::Ready(net) => net,
             other => return Err(other.describe().1),
         };
+        let secret = web::secret(&dir)?;
         {
-            let mut web = shared.web.lock().unwrap();
+            let mut web = shared.web.held();
             if web.is_none() {
-                *web = Some(web::Web::start(shared.clone(), net.login.clone())?);
+                *web = Some(web::Web::start(shared.clone(), net.login.clone(), secret.clone())?);
             }
         }
-        tailnet::serve(&net, web::PORT)
+        tailnet::serve(&net, web::PORT, &secret)
     };
     let result = up();
     if result.is_err() {
-        shared.web.lock().unwrap().take();
+        shared.web.held().take();
     }
-    *shared.remote.lock().unwrap() = Remote { url: result.clone().ok(), error: result.clone().err() };
+    *shared.remote.held() = Remote { url: result.clone().ok(), error: result.clone().err() };
     result.map(|_| ())
 }
 
@@ -466,7 +525,7 @@ fn set_remote(shared: &App, on: bool) -> Result<(), String> {
 #[tauri::command(async)]
 fn remote_status(shared: State<App>) -> serde_json::Value {
     let (word, why) = tailnet::status().describe();
-    let remote = shared.remote.lock().unwrap().clone();
+    let remote = shared.remote.held().clone();
     json!({ "tailscale": word, "why": why, "url": remote.url, "error": remote.error })
 }
 
@@ -480,12 +539,15 @@ fn remote_test(shared: State<App>) -> usize {
 fn save_settings(app: AppHandle, shared: State<App>, settings: Settings) -> Result<(), String> {
     let auto = app.autolaunch();
     if settings.autostart { auto.enable() } else { auto.disable() }.map_err(|e| e.to_string()).or_else(|e| if settings.autostart { Err(e) } else { Ok(()) })?;
-    let was_remote = shared.config.lock().unwrap().settings.remote;
-    if settings.remote != was_remote {
-        set_remote(shared.inner(), settings.remote)?;
-    }
     {
-        let mut cfg = shared.config.lock().unwrap();
+        // The page and its setting change together, so the start-up cannot slip in between
+        // and bring up a page that was just switched off.
+        let _turn = shared.switching.held();
+        let was_remote = shared.config.held().settings.remote;
+        if settings.remote != was_remote {
+            set_remote(shared.inner(), settings.remote)?;
+        }
+        let mut cfg = shared.config.held();
         let folder = cfg.settings.folder.clone();
         cfg.settings = settings;
         cfg.settings.folder = folder; // the folder only changes through choose_folder
@@ -517,10 +579,10 @@ fn choose_folder(app: AppHandle, shared: State<App>) -> Result<Option<String>, S
     let path = picked.into_path().map_err(|e| e.to_string())?;
     let folder = path.to_string_lossy().to_string();
     {
-        let mut cfg = shared.config.lock().unwrap();
+        let mut cfg = shared.config.held();
         cfg.settings.folder = folder.clone();
         let ids: Vec<String> = cfg.watches.iter().map(|w| w.id.clone()).collect();
-        shared.resets.lock().unwrap().extend(ids);
+        shared.resets.held().extend(ids);
     }
     shared.save()?;
     let _ = app.emit("state", ());
@@ -712,6 +774,7 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             get_state,
+            dismiss_notice,
             save_watch,
             delete_watch,
             set_enabled,
@@ -741,13 +804,15 @@ fn main() {
                 Some(dir) => (dir.join("config.json"), dir.join("pictures")),
                 None => (app.path().app_config_dir()?.join("config.json"), app.path().picture_dir().unwrap_or(app.path().app_data_dir()?).join("Region Watch")),
             };
-            let config = store::load_config(&config_file, &default_folder.to_string_lossy());
+            let (config, notice) = store::load_config(&config_file, &default_folder.to_string_lossy());
             let remote = config.settings.remote;
             let shared: App = Arc::new(Shared {
                 push: push::Push::new(config_file.parent().map(PathBuf::from).unwrap_or_default()),
                 web: Mutex::new(None),
                 remote: Mutex::new(Remote::default()),
                 acting: Mutex::new(HashSet::new()),
+                switching: Mutex::new(()),
+                notice: Mutex::new(notice),
                 config_file,
                 config: Mutex::new(config),
                 status: Mutex::new(HashMap::new()),
@@ -757,7 +822,7 @@ fn main() {
             app.manage(shared.clone());
             app.manage(update::Found::default());
             let for_updates = shared.clone();
-            update::watch(handle.clone(), move || for_updates.config.lock().unwrap().settings.updates);
+            update::watch(handle.clone(), move || for_updates.config.held().settings.updates);
 
             let open = MenuItemBuilder::with_id("open", "Open Region Watch").build(app)?;
             let pause = CheckMenuItemBuilder::with_id("pause", "Pause all watches").checked(false).build(app)?;
@@ -804,11 +869,22 @@ fn main() {
                 // Asking Tailscale takes a moment: not while the app is starting.
                 let (handle, shared) = (handle.clone(), shared.clone());
                 std::thread::spawn(move || {
-                    let _ = set_remote(&shared, true);
+                    {
+                        let _turn = shared.switching.held();
+                        // asked again now: it may have been switched off while this waited
+                        if shared.config.held().settings.remote {
+                            let _ = set_remote(&shared, true);
+                        }
+                    }
                     let _ = handle.emit("state", ());
                 });
             }
-            std::thread::spawn(move || engine(handle, shared));
+            // Should the loop itself ever stop, it starts again instead of leaving every
+            // watch silently unwatched.
+            std::thread::spawn(move || loop {
+                let _ = guarded(|| engine(handle.clone(), shared.clone()));
+                std::thread::sleep(Duration::from_secs(1));
+            });
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -817,7 +893,7 @@ fn main() {
             }
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let shared = window.state::<App>();
-                if shared.config.lock().unwrap().settings.keep_in_tray {
+                if shared.config.held().settings.keep_in_tray {
                     api.prevent_close();
                     let _ = window.hide();
                 } else {
@@ -845,5 +921,22 @@ mod tests {
         // one amber pixel, one pixel of the dark tile, one see-through pixel
         let icon = tauri::image::Image::new_owned(vec![0xF2, 0xA9, 0x3B, 255, 0x1B, 0x1E, 0x23, 255, 0, 0, 0, 0], 3, 1);
         assert_eq!(template_icon(&icon).rgba(), &[0, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn a_step_that_panics_is_reported_and_the_locks_stay_usable() {
+        assert_eq!(guarded(|| 7), Ok(7));
+        let lock = Mutex::new(1);
+        let hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {})); // keep the test output clean
+        let went = guarded(|| {
+            let _held = lock.held();
+            let far: Option<Instant> = None;
+            far.expect("the monitor is gone");
+        });
+        std::panic::set_hook(hook);
+        assert_eq!(went, Err("the monitor is gone".into()));
+        assert!(lock.lock().is_err(), "the panic left the lock marked");
+        assert_eq!(*lock.held(), 1, "and it can be taken all the same");
     }
 }

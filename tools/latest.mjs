@@ -34,7 +34,8 @@ function signed(file, name) {
   copyFileSync(file, copy);
   const env = { ...process.env, TAURI_SIGNING_PRIVATE_KEY_PATH: key, TAURI_SIGNING_PRIVATE_KEY_PASSWORD: process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' };
   delete env.TAURI_SIGNING_PRIVATE_KEY;
-  const run = spawnSync(`npx tauri signer sign "${copy}"`, { cwd: root, env, shell: true, stdio: ['ignore', 'ignore', 'inherit'] });
+  // The Tauri command line through node itself, its arguments as a list: no shell reads the path.
+  const run = spawnSync(process.execPath, [join(root, 'node_modules', '@tauri-apps', 'cli', 'tauri.js'), 'signer', 'sign', copy], { cwd: root, env, stdio: ['ignore', 'ignore', 'inherit'] });
   if (run.status !== 0 || !existsSync(copy + '.sig')) {
     console.error(`Could not sign ${name}.`);
     process.exit(1);

@@ -89,6 +89,7 @@ input[type=range] { width: 100%; height: 28px; margin: 0; accent-color: var(--am
 .checks { display: flex; flex-direction: column; }
 
 .region { display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 10px; border-radius: 8px; background: var(--panel); }
+.region .link { white-space: nowrap; flex: none; }
 .region .thumb { width: 84px; height: 52px; }
 .region .thumb img { object-fit: contain; }
 .clip { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

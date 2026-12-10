@@ -9,8 +9,8 @@
 //! Without Tailscale every call here says so and the app carries on as before.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::time::Duration;
 
 /// The HTTPS port of this computer's ts.net name that the page is served on. Not 443:
 /// that one may already carry other pages, and a mapping there would replace them.
@@ -79,44 +79,16 @@ fn cli() -> Option<PathBuf> {
 fn run(args: &[&str], limit: Duration) -> Result<String, String> {
     let exe = cli().ok_or("Tailscale is not installed on this computer.")?;
     let mut cmd = Command::new(exe);
-    cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.args(args);
     // The Tailscale app from the website is its own command line, but only when it believes a
     // shell started it: without SHLVL it tries to open its window instead, prints "The Tailscale
     // GUI failed to start" and still ends with success. An app started from Finder has no SHLVL.
     #[cfg(target_os = "macos")]
     cmd.env("SHLVL", "1");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt as _;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no console flashing up
-    }
-    let mut child = cmd.spawn().map_err(|e| format!("Could not run Tailscale: {e}"))?;
-    // Read what it prints while it runs: a long answer fills the pipe and it would wait forever.
-    let read = |pipe: Option<Box<dyn std::io::Read + Send>>| {
-        std::thread::spawn(move || {
-            let mut text = Vec::new();
-            if let Some(mut pipe) = pipe {
-                let _ = pipe.read_to_end(&mut text);
-            }
-            String::from_utf8_lossy(&text).into_owned()
-        })
-    };
-    let out = read(child.stdout.take().map(|p| Box::new(p) as _));
-    let err = read(child.stderr.take().map(|p| Box::new(p) as _));
-    let started = Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if started.elapsed() > limit => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("Tailscale did not answer in time.".into());
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-            Err(e) => return Err(e.to_string()),
-        }
-    };
-    let (out, err) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
+    // its answers are read as a whole, and the status of a big tailnet is long
+    let ended = crate::proc::run(cmd, limit, 16 << 20).map_err(|e| format!("Could not run Tailscale: {e}"))?;
+    let Some(status) = ended.status else { return Err("Tailscale did not answer in time.".into()) };
+    let (out, err) = (String::from_utf8_lossy(&ended.out).into_owned(), String::from_utf8_lossy(&ended.err).into_owned());
     if status.success() {
         Ok(out)
     } else {
@@ -159,27 +131,51 @@ pub fn parse_served(json: &str, host: &str) -> Option<String> {
     v["Web"][format!("{host}:{HTTPS_PORT}")]["Handlers"]["/"]["Proxy"].as_str().map(str::to_string)
 }
 
-fn target(port: u16) -> String {
+/// Where Tailscale sends the requests: this computer only, under a path nobody else knows.
+fn target(port: u16, secret: &str) -> String {
+    format!("http://127.0.0.1:{port}/{secret}")
+}
+
+/// The mapping of versions before the path: also ours, and replaced by the new one.
+fn old_target(port: u16) -> String {
     format!("http://127.0.0.1:{port}")
 }
 
-/// Puts the page that listens on `port` of this computer on the tailnet, and gives back
-/// its address. Leaves the port alone when something else is already served on it.
-pub fn serve(net: &Tailnet, port: u16) -> Result<String, String> {
-    let now = run(&["serve", "status", "--json"], Duration::from_secs(8)).ok().and_then(|j| parse_served(&j, &net.host));
-    if now.as_ref().is_some_and(|t| t != &target(port)) {
-        return Err(format!("Tailscale already serves something else on port {HTTPS_PORT} of this computer. Region Watch left it alone."));
+/// What to do about the HTTPS port, from what is served on it now.
+#[derive(Debug, PartialEq)]
+enum Plan {
+    Keep,
+    Map,
+    LeaveAlone,
+}
+
+fn plan(now: Option<&str>, port: u16, secret: &str) -> Plan {
+    match now {
+        Some(t) if t == target(port, secret) => Plan::Keep,
+        Some(t) if t != old_target(port) => Plan::LeaveAlone,
+        _ => Plan::Map,
     }
-    if now.is_none() {
-        run(&["serve", "--bg", &format!("--https={HTTPS_PORT}"), &target(port)], Duration::from_secs(20))?;
+}
+
+/// Puts the page that listens on `port` of this computer on the tailnet, and gives back
+/// its address. Leaves the port alone when something else is already served on it, and
+/// also when Tailscale would not say what is served: mapping blind could replace it.
+pub fn serve(net: &Tailnet, port: u16, secret: &str) -> Result<String, String> {
+    let served = run(&["serve", "status", "--json"], Duration::from_secs(8)).map_err(|why| format!("Tailscale did not say what it serves now, so nothing was changed: {}", why.lines().next().unwrap_or_default()))?;
+    match plan(parse_served(&served, &net.host).as_deref(), port, secret) {
+        Plan::Keep => {}
+        Plan::LeaveAlone => return Err(format!("Tailscale already serves something else on port {HTTPS_PORT} of this computer. Region Watch left it alone.")),
+        Plan::Map => {
+            run(&["serve", "--bg", &format!("--https={HTTPS_PORT}"), &target(port, secret)], Duration::from_secs(20))?;
+        }
     }
     Ok(format!("https://{}:{HTTPS_PORT}/", net.host))
 }
 
 /// Takes the page off the tailnet again, if it is ours that is served there.
-pub fn unserve(net: &Tailnet, port: u16) {
+pub fn unserve(net: &Tailnet, port: u16, secret: &str) {
     let now = run(&["serve", "status", "--json"], Duration::from_secs(8)).ok().and_then(|j| parse_served(&j, &net.host));
-    if now == Some(target(port)) {
+    if now.is_some_and(|t| t == target(port, secret) || t == old_target(port)) {
         let _ = run(&["serve", &format!("--https={HTTPS_PORT}"), "off"], Duration::from_secs(20));
     }
 }
@@ -187,6 +183,15 @@ pub fn unserve(net: &Tailnet, port: u16) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_port_is_only_mapped_when_it_is_free_or_ours() {
+        assert_eq!(plan(None, 8766, "abc"), Plan::Map);
+        assert_eq!(plan(Some("http://127.0.0.1:8766/abc"), 8766, "abc"), Plan::Keep);
+        assert_eq!(plan(Some("http://127.0.0.1:8766"), 8766, "abc"), Plan::Map, "the mapping of an older version is replaced");
+        assert_eq!(plan(Some("http://127.0.0.1:3000"), 8766, "abc"), Plan::LeaveAlone);
+        assert_eq!(plan(Some("http://127.0.0.1:8766/other"), 8766, "abc"), Plan::LeaveAlone);
+    }
 
     const RUNNING: &str = r#"{"BackendState":"Running","Self":{"DNSName":"pc.example.ts.net.","UserID":42},"User":{"42":{"LoginName":"someone@example.com"}},"CertDomains":["pc.example.ts.net"]}"#;
 

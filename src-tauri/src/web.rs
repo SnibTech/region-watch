@@ -3,12 +3,15 @@
 //!
 //! It listens on this computer only (127.0.0.1). Tailscale puts it on the tailnet over
 //! HTTPS (see `tailnet.rs`) and says with each request who is asking; only the person
-//! signed in to Tailscale on this computer gets an answer. The page can look, and can
+//! signed in to Tailscale on this computer gets an answer. Tailscale is also the only one
+//! who knows the path the page lives under (see `secret`), so another program or another
+//! user account on this computer cannot ask in Tailscale's name. The page can look, and can
 //! turn its own notifications on and off. It cannot change or delete anything else.
 
+use crate::Held as _;
 use std::io::Read as _;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use serde_json::json;
@@ -27,6 +30,36 @@ const WORKER: &str = include_str!("../remote/sw.js");
 const MANIFEST: &str = include_str!("../remote/manifest.webmanifest");
 const ICON: &[u8] = include_bytes!("../icons/128x128@2x.png");
 
+/// Requests answered at the same time. One that sends its body slowly holds up only itself.
+const AT_ONCE: usize = 16;
+/// What the page may load: its own files and nothing else, and no other page may frame it.
+const POLICY: &str = "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+
+/// The path the page lives under on this computer's port: made once per installation, kept
+/// beside the settings, told only to Tailscale as part of where it sends requests. Without
+/// it the port answers nothing but "Not found".
+pub fn secret(dir: &Path) -> Result<String, String> {
+    let file = dir.join("web-path");
+    let good = |s: &str| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit());
+    if let Some(kept) = std::fs::read_to_string(&file).ok().map(|s| s.trim().to_string()).filter(|s| good(s)) {
+        return Ok(kept);
+    }
+    let mut bytes = [0u8; 16];
+    getrandom::getrandom(&mut bytes).map_err(|e| format!("Could not make the page's secret path: {e}"))?;
+    let made: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let e = |e: std::io::Error| format!("Could not keep the page's secret path: {e}");
+    std::fs::create_dir_all(dir).map_err(e)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600); // for this user only
+    }
+    std::io::Write::write_all(&mut options.open(&file).map_err(e)?, made.as_bytes()).map_err(e)?;
+    Ok(made)
+}
+
 pub struct Web {
     server: Arc<Server>,
     stop: Arc<AtomicBool>,
@@ -34,25 +67,49 @@ pub struct Web {
 }
 
 impl Web {
-    /// Starts answering on this computer. `owner` is who may look from the tailnet.
-    pub fn start(shared: Arc<Shared>, owner: Option<String>) -> Result<Web, String> {
-        Web::start_on(shared, owner, PORT)
+    /// Starts answering on this computer. `owner` is who may look from the tailnet, and
+    /// `secret` the path Tailscale sends its requests to.
+    pub fn start(shared: Arc<Shared>, owner: Option<String>, secret: String) -> Result<Web, String> {
+        Web::start_on(shared, owner, secret, PORT)
     }
 
-    fn start_on(shared: Arc<Shared>, owner: Option<String>, port: u16) -> Result<Web, String> {
+    fn start_on(shared: Arc<Shared>, owner: Option<String>, secret: String, port: u16) -> Result<Web, String> {
         let server = Server::http(("127.0.0.1", port)).map_err(|e| format!("Could not open port {PORT} on this computer for the web page: {e}"))?;
         let server = Arc::new(server);
         let stop = Arc::new(AtomicBool::new(false));
         let (srv, flag) = (server.clone(), stop.clone());
+        let who = Arc::new((owner, secret));
+        let busy = Arc::new(AtomicUsize::new(0));
         let thread = std::thread::spawn(move || {
             while !flag.load(Ordering::Relaxed) {
-                match srv.recv() {
-                    Ok(request) if !flag.load(Ordering::Relaxed) => answer(request, &shared, owner.as_deref()),
-                    _ => {}
+                let Ok(request) = srv.recv() else { continue };
+                if flag.load(Ordering::Relaxed) {
+                    continue;
                 }
+                // Each request on a thread of its own, so one slow sender stalls nobody else
+                // and never the switch in Settings, which waits for this loop only.
+                if busy.fetch_add(1, Ordering::SeqCst) >= AT_ONCE {
+                    busy.fetch_sub(1, Ordering::SeqCst);
+                    text(request, 503, "Busy, try again");
+                    continue;
+                }
+                let (shared, who, busy) = (shared.clone(), who.clone(), Free(busy.clone()));
+                std::thread::spawn(move || {
+                    let _busy = busy;
+                    answer(request, &shared, who.0.as_deref(), &who.1);
+                });
             }
         });
         Ok(Web { server, stop, thread: Some(thread) })
+    }
+}
+
+/// Gives a request's place back when its thread ends, however it ends.
+struct Free(Arc<AtomicUsize>);
+
+impl Drop for Free {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -67,18 +124,24 @@ impl Drop for Web {
     }
 }
 
-/// Who gets an answer. Through Tailscale a request carries the asker's login, which
-/// Tailscale sets itself and a device cannot forge: it must be the owner's. A request
-/// without one is only answered when it came straight to this computer's own address,
-/// so a page on some other site cannot have this computer's browser read it.
-pub fn may_look(host: Option<&str>, login: Option<&str>, owner: Option<&str>) -> bool {
-    match login {
-        Some(login) => owner.is_some_and(|o| o.eq_ignore_ascii_case(login)),
-        None => {
-            let name = host.unwrap_or("").rsplit_once(':').map_or(host.unwrap_or(""), |(name, _)| name);
-            name == "127.0.0.1" || name == "localhost"
-        }
+/// Who gets an answer: the owner, by the login Tailscale puts on each request. Tailscale
+/// sets it itself and takes away one a device sent along. A request without a login gets
+/// none: that is a tagged device on the tailnet, or something that did not come through
+/// Tailscale at all. (This computer's own address used to be answered without a login.
+/// Tailscale hands the Host of a request through as the device sent it, so a tagged device
+/// could say "localhost" and read everything.)
+pub fn may_look(login: Option<&str>, owner: Option<&str>) -> bool {
+    match (login, owner) {
+        (Some(login), Some(owner)) => owner.eq_ignore_ascii_case(login),
+        _ => false,
     }
+}
+
+/// The request's path without the secret it has to start with, or none when it does not.
+/// Tailscale sends the page's "/" as "/<secret>" and everything else as "/<secret>/...".
+pub fn inside<'a>(path: &'a str, secret: &str) -> Option<&'a str> {
+    let rest = path.strip_prefix('/')?.strip_prefix(secret)?;
+    (!secret.is_empty() && (rest.is_empty() || rest.starts_with('/'))).then_some(rest)
 }
 
 /// A picture's place in the folder for "<watch id>/<file>.png", or none if it is anything else.
@@ -98,7 +161,8 @@ fn reply(request: Request, code: u16, kind: &str, body: Vec<u8>, cache: &str) {
         .with_header(head("Content-Type", kind))
         .with_header(head("Cache-Control", cache))
         .with_header(head("X-Content-Type-Options", "nosniff"))
-        .with_header(head("Referrer-Policy", "no-referrer"));
+        .with_header(head("Referrer-Policy", "no-referrer"))
+        .with_header(head("Content-Security-Policy", POLICY));
     let _ = request.respond(response);
 }
 
@@ -108,8 +172,8 @@ fn text(request: Request, code: u16, body: &str) {
 
 /// What the page shows: every watch with how it is doing, and the newest changes of all.
 fn state(shared: &Shared) -> serde_json::Value {
-    let cfg = shared.config.lock().unwrap().clone();
-    let status = shared.status.lock().unwrap().clone();
+    let cfg = shared.config.held().clone();
+    let status = shared.status.held().clone();
     let folder = PathBuf::from(&cfg.settings.folder);
     let mut recent: Vec<Event> = cfg.watches.iter().flat_map(|w| store::read_events(&folder.join(&w.id), 20)).collect();
     recent.sort_by_key(|e| -e.time);
@@ -137,12 +201,15 @@ fn state(shared: &Shared) -> serde_json::Value {
     json!({ "watches": watches, "recent": recent, "now": store::now_ms() })
 }
 
-fn answer(mut request: Request, shared: &Shared, owner: Option<&str>) {
-    if !may_look(header(&request, "Host"), header(&request, "Tailscale-User-Login"), owner) {
+fn answer(mut request: Request, shared: &Shared, owner: Option<&str>, secret: &str) {
+    let url = request.url().to_string();
+    // Not under the secret path: it did not come through Tailscale. Say nothing more.
+    let Some(path) = inside(url.split(['?', '#']).next().unwrap_or(""), secret) else {
+        return text(request, 404, "Not found");
+    };
+    if !may_look(header(&request, "Tailscale-User-Login"), owner) {
         return text(request, 403, "Only the owner of this computer can open Region Watch.");
     }
-    let url = request.url().to_string();
-    let path = url.split(['?', '#']).next().unwrap_or("");
     let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
     let page = "no-cache";
     match (request.method(), parts.as_slice()) {
@@ -190,20 +257,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_owner_looks_from_the_tailnet() {
+    fn only_the_owner_looks() {
         let owner = Some("someone@example.com");
-        assert!(may_look(Some("pc.example.ts.net:8443"), Some("Someone@example.com"), owner));
-        assert!(!may_look(Some("pc.example.ts.net:8443"), Some("other@example.com"), owner));
-        assert!(!may_look(Some("pc.example.ts.net:8443"), None, owner), "a tagged device carries no login");
-        assert!(!may_look(Some("pc.example.ts.net:8443"), Some("someone@example.com"), None), "the owner is not known");
+        assert!(may_look(Some("Someone@example.com"), owner));
+        assert!(!may_look(Some("other@example.com"), owner));
+        assert!(!may_look(None, owner), "a tagged device carries no login, whatever Host it names");
+        assert!(!may_look(None, None));
+        assert!(!may_look(Some("someone@example.com"), None), "the owner is not known");
     }
 
     #[test]
-    fn without_a_login_only_this_computers_own_address_is_answered() {
-        assert!(may_look(Some("127.0.0.1:8766"), None, None));
-        assert!(may_look(Some("localhost:8766"), None, None));
-        assert!(!may_look(Some("evil.example.com:8766"), None, None), "another site's name pointed at this computer");
-        assert!(!may_look(None, None, None));
+    fn only_requests_under_the_secret_path_are_looked_at() {
+        assert_eq!(inside("/abc123", "abc123"), Some(""));
+        assert_eq!(inside("/abc123/api/state", "abc123"), Some("/api/state"));
+        for path in ["/", "/api/state", "/abc1234/api/state", "/abc12", "abc123/api/state", "/x/abc123/api/state", ""] {
+            assert_eq!(inside(path, "abc123"), None, "{path}");
+        }
+        assert_eq!(inside("/", ""), None, "no secret, no way in");
+    }
+
+    #[test]
+    fn the_secret_path_is_made_once_and_kept() {
+        let dir = std::env::temp_dir().join(format!("region-watch-path-{}", store::now_ms()));
+        let first = secret(&dir).unwrap();
+        assert!(first.len() == 32 && first.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_eq!(secret(&dir).unwrap(), first);
+        std::fs::write(dir.join("web-path"), "short").unwrap();
+        let again = secret(&dir).unwrap();
+        assert!(again.len() == 32 && again != first, "a damaged file is replaced, never used");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// One request to the page, as raw text, and the answer's status and body.
@@ -225,7 +307,7 @@ mod tests {
         std::fs::create_dir_all(pictures.join("w1")).unwrap();
         std::fs::write(pictures.join("w1").join("thumb.png"), b"png-bytes").unwrap();
         std::fs::write(dir.join("secret.txt"), b"not a picture").unwrap();
-        let mut config = store::load_config(&dir.join("config.json"), &pictures.to_string_lossy());
+        let (mut config, _) = store::load_config(&dir.join("config.json"), &pictures.to_string_lossy());
         config.watches.push(store::Watch { id: "w1".into(), name: "Build status".into(), x: 0, y: 0, w: 30, h: 20, interval_ms: 2000, threshold: 1.5, ignore_faint: true, quiet_s: 30, notify: true, enabled: true, window: None, trigger: crate::trigger::Trigger { actions: vec![crate::trigger::Action::Web { url: "https://hooks.example.com/SECRET?k=1".into(), pictures: false }, crate::trigger::Action::Command { program: "C:/tools/hidden-program.exe".into(), args: vec!["hidden-argument".into()] }], ..Default::default() } });
         let shared = Arc::new(Shared {
             config_file: dir.join("config.json"),
@@ -237,10 +319,14 @@ mod tests {
             web: Default::default(),
             remote: Default::default(),
             acting: Default::default(),
+            switching: Default::default(),
+            notice: Default::default(),
         });
-        let web = Web::start_on(shared, Some("someone@example.com".into()), 0).unwrap();
+        let web = Web::start_on(shared, Some("someone@example.com".into()), "5ec2e7".into(), 0).unwrap();
         let port = web.server.server_addr().to_ip().unwrap().port();
-        let get = |path: &str, extra: &str| ask(port, &format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n{extra}\r\n"));
+        const OWNER: &str = "Tailscale-User-Login: someone@example.com\r\n";
+        // as Tailscale sends it on: under the secret path, with the owner's login
+        let get = |path: &str, extra: &str| ask(port, &format!("GET /5ec2e7{path} HTTP/1.1\r\nHost: pc.example.ts.net:8443\r\nConnection: close\r\n{OWNER}{extra}\r\n"));
 
         let (code, body) = get("/", "");
         assert_eq!(code, 200);
@@ -257,7 +343,7 @@ mod tests {
         }
         // and the page has no way to change a watch
         for path in ["/api/watch", "/api/save_watch", "/api/trigger", "/api/state"] {
-            let post = ask(port, &format!("POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nX-Region-Watch: 1\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}")).0;
+            let post = ask(port, &format!("POST /5ec2e7{path} HTTP/1.1\r\nHost: pc.example.ts.net:8443\r\nConnection: close\r\n{OWNER}X-Region-Watch: 1\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}")).0;
             assert!(post == 404 || post == 405, "{path} answered {post}");
         }
         assert_eq!(get("/pic/w1/thumb.png", ""), (200, "png-bytes".into()));
@@ -267,20 +353,38 @@ mod tests {
         let (code, key) = get("/api/push-key", "");
         assert_eq!((code, key.len()), (200, 87), "a P-256 point in base64");
 
-        // through Tailscale: the owner, someone else on the tailnet, and a name from elsewhere
-        let via = |host: &str, login: &str| ask(port, &format!("GET /api/state HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n{login}\r\n")).0;
-        assert_eq!(via("pc.example.ts.net:8443", "Tailscale-User-Login: someone@example.com\r\n"), 200);
+        assert_eq!(get("", "").0, 200, "the page itself, as Tailscale asks for it");
+
+        // through Tailscale: the owner, someone else on the tailnet, and a device without a login
+        let via = |host: &str, login: &str| ask(port, &format!("GET /5ec2e7/api/state HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n{login}\r\n")).0;
+        assert_eq!(via("pc.example.ts.net:8443", OWNER), 200);
         assert_eq!(via("pc.example.ts.net:8443", "Tailscale-User-Login: other@example.com\r\n"), 403);
         assert_eq!(via("pc.example.ts.net:8443", ""), 403);
-        assert_eq!(via("evil.example.com", ""), 403);
+        // a tagged device that names this computer's own address as the Host: once answered, now refused
+        assert_eq!(via("localhost", ""), 403);
+        assert_eq!(via(&format!("127.0.0.1:{port}"), ""), 403);
+        assert_eq!(ask(port, &format!("GET /5ec2e7/pic/w1/thumb.png HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")).0, 403);
+        // another program on this computer: it can name the owner, but not the path
+        for path in ["/api/state", "/", "/pic/w1/thumb.png", "/5ec2e/api/state", "/5ec2e70/api/state"] {
+            assert_eq!(ask(port, &format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n{OWNER}\r\n")), (404, "Not found".into()), "{path}");
+        }
+
+        // a request that never finishes its body holds up nobody else
+        let mut slow = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        std::io::Write::write_all(&mut slow, format!("POST /5ec2e7/api/subscribe HTTP/1.1\r\nHost: x\r\n{OWNER}X-Region-Watch: 1\r\nContent-Length: 500\r\n\r\n{{").as_bytes()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert_eq!(get("/api/state", "").0, 200, "answered while another request is still sending");
 
         // turning notifications on needs the page's own header and a real subscription
-        let post = |extra: &str, body: &str| ask(port, &format!("POST /api/subscribe HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{extra}\r\n{body}", body.len())).0;
+        let post = |extra: &str, body: &str| ask(port, &format!("POST /5ec2e7/api/subscribe HTTP/1.1\r\nHost: pc.example.ts.net:8443\r\nConnection: close\r\n{OWNER}Content-Type: application/json\r\nContent-Length: {}\r\n{extra}\r\n{body}", body.len())).0;
         assert_eq!(post("", "{}"), 403);
         assert_eq!(post("X-Region-Watch: 1\r\n", "{}"), 400);
         assert_eq!(post("X-Region-Watch: 1\r\n", r#"{"endpoint":"http://127.0.0.1/x","keys":{"p256dh":"a","auth":"b"}}"#), 400);
 
+        let began = std::time::Instant::now();
         drop(web);
+        assert!(began.elapsed() < std::time::Duration::from_secs(3), "switching off waited for the slow request");
+        drop(slow);
         let closed = (0..40).any(|_| {
             std::thread::sleep(std::time::Duration::from_millis(50));
             std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()

@@ -6,6 +6,7 @@
 //! sender each time. The key pair and the list of browsers live beside the settings file,
 //! never in the pictures folder and never where the web page can read them.
 
+use crate::Held as _;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -35,18 +36,24 @@ pub struct Subscription {
 }
 
 impl Subscription {
-    /// Only real push services: an https address with a name, never this computer or a bare number.
+    /// Only the push services of the browsers, over https. The address comes from the page,
+    /// and this computer sends to it: any other name could point back into the home network.
     fn builder(&self) -> Option<WebPushBuilder> {
         let uri: http::Uri = self.endpoint.parse().ok()?;
-        let host = uri.host()?;
-        let named = host.contains('.') && host.parse::<std::net::IpAddr>().is_err() && !host.starts_with('[');
-        if uri.scheme_str() != Some("https") || !named {
+        if uri.scheme_str() != Some("https") || !known_service(uri.host()?) || uri.port_u16().is_some_and(|p| p != 443) {
             return None;
         }
         let key = PublicKey::from_sec1_bytes(&B64.decode(&self.keys.p256dh).ok()?).ok()?;
         let auth = Auth::try_from(&*B64.decode(&self.keys.auth).ok()?).ok()?;
         Some(WebPushBuilder::new(uri, key, auth).with_valid_duration(Duration::from_secs(3600)))
     }
+}
+
+/// Chrome, Edge on Android and the Chromium family (FCM), Firefox, Edge on Windows, Safari.
+fn known_service(host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    let under = |domain: &str| host.strip_suffix(domain).is_some_and(|rest| rest.ends_with('.') && rest.len() > 1);
+    host == "fcm.googleapis.com" || host == "web.push.apple.com" || under("push.services.mozilla.com") || under("notify.windows.com") || under("push.apple.com")
 }
 
 pub struct Push {
@@ -62,7 +69,7 @@ impl Push {
 
     fn key_pair(&self) -> Result<ES256KeyPair, String> {
         let file = self.dir.join("push-key.json");
-        let _guard = self.lock.lock().unwrap();
+        let _guard = self.lock.held();
         if let Some(private) = std::fs::read_to_string(&file).ok().and_then(|s| serde_json::from_str::<String>(&s).ok()) {
             let bytes = B64.decode(private).map_err(|e| e.to_string())?;
             return ES256KeyPair::from_bytes(&bytes).map_err(|e| e.to_string());
@@ -95,7 +102,7 @@ impl Push {
         if sub.builder().is_none() {
             return false;
         }
-        let _guard = self.lock.lock().unwrap();
+        let _guard = self.lock.held();
         let mut list: Vec<_> = self.list().into_iter().filter(|s| s.endpoint != sub.endpoint).collect();
         list.push(sub);
         let extra = list.len().saturating_sub(MOST);
@@ -104,7 +111,7 @@ impl Push {
     }
 
     pub fn remove(&self, endpoint: &str) {
-        let _guard = self.lock.lock().unwrap();
+        let _guard = self.lock.held();
         let list: Vec<_> = self.list().into_iter().filter(|s| s.endpoint != endpoint).collect();
         self.write(&list);
     }
@@ -162,17 +169,22 @@ mod tests {
     fn only_real_push_addresses_are_kept_and_each_once() {
         let dir = temp("list");
         let push = Push::new(dir.clone());
-        assert!(push.add(browser("https://push.example.com/abc")));
-        assert!(push.add(browser("https://push.example.com/abc")), "the same browser again replaces itself");
-        assert!(push.add(browser("https://push.example.com/def")));
-        for bad in ["http://push.example.com/x", "https://127.0.0.1/x", "https://localhost/x", "https://[::1]/x", "nonsense"] {
+        assert!(push.add(browser("https://fcm.googleapis.com/fcm/send/abc")));
+        assert!(push.add(browser("https://fcm.googleapis.com/fcm/send/abc")), "the same browser again replaces itself");
+        assert!(push.add(browser("https://fcm.googleapis.com/fcm/send/def")));
+        assert!(push.add(browser("https://updates.push.services.mozilla.com/wpush/v2/x")) && push.add(browser("https://db5p.notify.windows.com/w/?token=x")) && push.add(browser("https://web.push.apple.com/x")));
+        for known in ["https://updates.push.services.mozilla.com/wpush/v2/x", "https://db5p.notify.windows.com/w/?token=x", "https://web.push.apple.com/x"] {
+            push.remove(known);
+        }
+        // a name of one's own can point anywhere, also back into the home network
+        for bad in ["http://fcm.googleapis.com/fcm/send/x", "https://127.0.0.1/x", "https://localhost/x", "https://[::1]/x", "nonsense", "https://push.example.com/x", "https://fcm.googleapis.com.example.com/x", "https://evilnotify.windows.com/x", "https://notify.windows.com/x", "https://fcm.googleapis.com:8443/x", "https://router.lan/x"] {
             assert!(!push.add(browser(bad)), "{bad}");
         }
-        let mut broken = browser("https://push.example.com/ghi");
+        let mut broken = browser("https://fcm.googleapis.com/fcm/send/ghi");
         broken.keys.auth = "short".into();
         assert!(!push.add(broken));
-        assert_eq!(push.list().iter().map(|s| s.endpoint.as_str()).collect::<Vec<_>>(), ["https://push.example.com/abc", "https://push.example.com/def"]);
-        push.remove("https://push.example.com/abc");
+        assert_eq!(push.list().iter().map(|s| s.endpoint.as_str()).collect::<Vec<_>>(), ["https://fcm.googleapis.com/fcm/send/abc", "https://fcm.googleapis.com/fcm/send/def"]);
+        push.remove("https://fcm.googleapis.com/fcm/send/abc");
         assert_eq!(push.list().len(), 1);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -180,8 +192,8 @@ mod tests {
     #[test]
     fn a_message_is_encrypted_and_signed_for_the_browser() {
         let pair = ES256KeyPair::generate();
-        let request = browser("https://push.example.com/abc").builder().unwrap().with_vapid(&pair, CONTACT).build("hello").unwrap();
-        assert_eq!(request.uri().to_string(), "https://push.example.com/abc");
+        let request = browser("https://fcm.googleapis.com/fcm/send/abc").builder().unwrap().with_vapid(&pair, CONTACT).build("hello").unwrap();
+        assert_eq!(request.uri().to_string(), "https://fcm.googleapis.com/fcm/send/abc");
         assert_eq!(request.headers()["content-encoding"], "aes128gcm");
         assert!(request.headers()["authorization"].to_str().unwrap().starts_with("vapid t="));
         assert!(!request.body().windows(5).any(|w| w == b"hello"), "the text is not sent in the clear");

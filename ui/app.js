@@ -1,6 +1,6 @@
 // The main window: Watches, What to watch, Edit watch, History and Settings.
-// Inline style attributes are blocked by the page's security policy, so every dynamic
-// position or picture is set through the DOM after the HTML is in place.
+// Every dynamic position or picture is set through the DOM after the HTML is in place,
+// never as a style attribute inside the HTML that is built here from data.
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
@@ -59,6 +59,8 @@ function loadPictures(root, cache) {
 function show(next) {
   view = next;
   for (const s of $$('main > section')) s.hidden = s.id !== view;
+  // changes that came in while another page was open are not in the list yet
+  if (view === 'history' && hist.id) loadHistory(hist.id, hist.time);
   const tab = view === 'edit' || view === 'pick' || view === 'trigger' ? 'watches' : view;
   for (const b of $$('.tabs button')) {
     if (b.dataset.tab === tab) b.setAttribute('aria-current', 'page');
@@ -93,6 +95,12 @@ function statusOf(item) {
   return ['watching', 'Watching'];
 }
 
+// Something that went wrong while starting, such as a settings file that could not be read.
+function noticeBanner() {
+  if (!state.notice) return '';
+  return `<div class="banner bad"><span>${esc(state.notice)}</span><button type="button" class="link push" data-do="notice">OK</button></div>`;
+}
+
 // macOS only: without the Screen Recording permission a capture shows just the wallpaper.
 function accessBanner() {
   if (state.screenAccess !== false) return '';
@@ -115,7 +123,7 @@ async function installUpdate(b) {
 function renderWatches() {
   const el = $('#watches');
   if (!state.watches.length) {
-    el.innerHTML = `<h1>Watches</h1>${updateBanner()}${accessBanner()}
+    el.innerHTML = `<h1>Watches</h1>${noticeBanner()}${updateBanner()}${accessBanner()}
       <p class="empty"><b>Nothing is being watched yet</b>Pick a part of the screen and Region Watch tells you when it changes.</p>
       <div class="bottom"><button type="button" class="btn primary" data-do="new">+ New watch</button></div>`;
     return;
@@ -137,7 +145,7 @@ function renderWatches() {
   const recent = state.recent.map((e) => `<button type="button" class="row recent" data-do="history" data-id="${esc(e.watch)}" data-time="${e.time}">
       <span class="time muted">${shortTime(e.time)}</span><span>${esc(e.name)}</span><span class="pct">${pct(e.percent)}</span></button>`).join('');
   el.innerHTML = `<h1>Watches</h1>
-    ${updateBanner()}${accessBanner()}${state.pausedAll ? '<div class="banner"><span>All watches are paused.</span><button type="button" class="link push" data-do="resume">Resume</button></div>' : ''}
+    ${noticeBanner()}${updateBanner()}${accessBanner()}${state.pausedAll ? '<div class="banner"><span>All watches are paused.</span><button type="button" class="link push" data-do="resume">Resume</button></div>' : ''}
     <div class="list">${rows}</div>
     ${recent ? `<h2>Recent changes</h2><div class="list">${recent}</div>` : ''}
     <div class="bottom"><button type="button" class="btn primary" data-do="new">+ New watch</button></div>`;
@@ -161,6 +169,7 @@ $('#watches').addEventListener('click', (e) => {
   if (b.dataset.do === 'history') openHistory(id, b.dataset.time ? Number(b.dataset.time) : null);
   if (b.dataset.do === 'toggle') call('set_enabled', { id, enabled: b.checked });
   if (b.dataset.do === 'resume') call('set_paused_all', { paused: false });
+  if (b.dataset.do === 'notice') call('dismiss_notice');
   if (b.dataset.do === 'access') call('request_screen_access');
   if (b.dataset.do === 'update') installUpdate(b);
 });
@@ -364,7 +373,7 @@ function renderTrigger() {
     return `<div class="card" data-action="${i}"><span class="title">Run a program</span>
       <p class="warn">This program runs with your rights on this computer, every time this watch fires.</p>
       <div class="field"><label>Program</label><input type="text" data-f="program" spellcheck="false" placeholder="${state.platform === 'windows' ? 'C:\\Tools\\notify.exe' : '/usr/local/bin/notify'}" value="${esc(a.program)}"></div>
-      <div class="field"><label>Arguments, one per line. No shell reads them.</label><textarea data-f="args" rows="3" spellcheck="false">${esc(a.args.join('\n'))}</textarea></div>
+      <div class="field"><label>Arguments, one per line, passed on exactly as typed. No shell reads them. A line with only "" is an empty argument.</label><textarea data-f="args" rows="3" spellcheck="false">${esc(a.args.map((l) => l || '""').join('\n'))}</textarea></div>
       <p class="small muted hint">The change is handed over as REGION_WATCH_NAME, _TIME, _PERCENT, _BEFORE and _AFTER (the picture files).</p>
       ${foot}</div>`;
   }).join('');
@@ -375,7 +384,8 @@ function renderTrigger() {
       <div class="line"><select id="t-colour">${options([['', 'Any change'], ['to', 'Only when it turns to'], ['away', 'Only when it turns away from']], c ? (c.away ? 'away' : 'to') : '')}</select>
         <input type="color" id="t-rgb" aria-label="The colour" value="${hex(c ? c.rgb : [220, 20, 60])}"${c ? '' : ' hidden'}></div>
       <div class="line"${c ? '' : ' hidden'}><select id="t-near" aria-label="How close to the colour">${options(NEAR, c ? c.tolerance : 24)}</select>
-        <select id="t-share" aria-label="How much of the area">${options(SHARE.map(([v, l]) => [v, 'covering ' + l]), c ? c.share : 50)}</select></div></div>
+        <select id="t-share" aria-label="How much of the area">${options(SHARE.map(([v, l]) => [v, 'covering ' + l]), c ? c.share : 50)}</select></div>
+      <p class="hint small muted"${c ? '' : ' hidden'}>Take the colour from the screen itself, with the eyedropper of the colour chooser: a colour picked by eye is easily too far off.</p></div>
     <div class="field"><label class="check"><input type="checkbox" id="t-hours"${h ? ' checked' : ''}> Only at certain hours</label>
       <div class="line"${h ? '' : ' hidden'}><input type="time" id="t-from" aria-label="From" value="${clock(h ? h.from : 540)}"><span class="muted">to</span><input type="time" id="t-to" aria-label="To" value="${clock(h ? h.to : 1020)}"></div>
       <div class="days"${h ? '' : ' hidden'}>${DAYS.map((d, i) => `<label>${d}<input type="checkbox" data-day="${i}"${!h || h.days[i] ? ' checked' : ''}></label>`).join('')}</div></div>
@@ -400,7 +410,7 @@ function readTrigger() {
     const a = t.actions[Number(card.dataset.action)];
     const f = (name) => $(`[data-f="${name}"]`, card);
     if (a.kind === 'web') { a.url = f('url').value.trim(); a.pictures = f('pictures').checked; }
-    else { a.program = f('program').value.trim(); a.args = f('args').value.split('\n').map((l) => l.trim()).filter(Boolean); }
+    else { a.program = f('program').value.trim(); a.args = f('args').value.split('\n').map((l) => l.replace(/\r$/, '')).filter(Boolean).map((l) => (l === '""' ? '' : l)); }
   }
 }
 

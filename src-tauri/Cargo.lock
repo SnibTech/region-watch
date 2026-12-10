@@ -4062,8 +4062,10 @@ version = "0.4.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
+ "getrandom 0.2.17",
  "http",
  "image",
+ "libc",
  "serde",
  "serde_json",
  "tauri",
@@ -4077,6 +4079,7 @@ dependencies = [
  "tiny_http",
  "ureq",
  "web-push-native",
+ "windows-sys 0.59.0",
  "xcap",
 ]
 

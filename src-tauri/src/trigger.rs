@@ -14,9 +14,10 @@
 //! - Only the desktop window can create or change actions. The page for other devices
 //!   (`web.rs`) never sees more than `Action::word`.
 
+use crate::Held as _;
 use std::collections::VecDeque;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use image::RgbaImage;
@@ -132,7 +133,9 @@ impl Trigger {
                     }
                 }
                 Action::Command { program, args } => {
-                    *program = program.trim().to_string();
+                    // "Copy as path" hands the path over in quotes; they are not part of it
+                    let name = program.trim();
+                    *program = name.strip_prefix('"').and_then(|n| n.strip_suffix('"')).unwrap_or(name).trim().to_string();
                     if program.is_empty() {
                         return Err("Choose the program to run.".into());
                     }
@@ -200,8 +203,10 @@ pub fn colour_ok(rule: &ColourRule, before: &RgbaImage, after: &RgbaImage) -> bo
 /// `minute` of the day and `weekday` (0 is Monday) in local time.
 pub fn in_hours(hours: &Hours, minute: u16, weekday: usize) -> bool {
     let day = |d: usize| hours.days[d % 7];
-    if hours.from <= hours.to {
-        day(weekday) && minute >= hours.from && minute < hours.to.max(hours.from + 1)
+    if hours.from == hours.to {
+        day(weekday) // from 09:00 to 09:00 is the whole day, not one minute
+    } else if hours.from < hours.to {
+        day(weekday) && minute >= hours.from && minute < hours.to
     } else {
         // through the night: the evening belongs to today, the morning to yesterday's span
         (minute >= hours.from && day(weekday)) || (minute < hours.to && day(weekday + 6))
@@ -399,47 +404,37 @@ pub fn command(program: &str, args: &[String], fact: &Fact) -> Command {
         .env("REGION_WATCH_PERCENT", format!("{:.1}", fact.percent))
         .env("REGION_WATCH_BEFORE", &fact.before)
         .env("REGION_WATCH_AFTER", &fact.after)
-        .env("REGION_WATCH_TEST", if fact.test { "1" } else { "0" })
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt as _;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no console flashing up
-    }
+        .env("REGION_WATCH_TEST", if fact.test { "1" } else { "0" });
+    // An app started from Finder or the Dock has a short PATH without Homebrew's folders, so
+    // "python3" or "terminal-notifier" would not be found, here or by the program itself.
+    #[cfg(target_os = "macos")]
+    cmd.env("PATH", with_usual(std::env::var_os("PATH"), MAC_USUAL));
     cmd
 }
 
-fn execute(program: &str, args: &[String], fact: &Fact, limit: Duration) -> Result<String, String> {
-    let mut child = command(program, args, fact).spawn().map_err(|e| format!("Could not start it: {e}"))?;
-    // Read what it prints while it runs: a long answer fills the pipe and it would wait forever.
-    let read = |pipe: Option<Box<dyn std::io::Read + Send>>| {
-        std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            if let Some(mut pipe) = pipe {
-                let _ = pipe.read_to_end(&mut bytes);
-            }
-            bytes
-        })
-    };
-    let out = read(child.stdout.take().map(|p| Box::new(p) as _));
-    let err = read(child.stderr.take().map(|p| Box::new(p) as _));
-    let started = Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) if started.elapsed() > limit => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break None;
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-            Err(e) => return Err(e.to_string()),
+/// Where command line tools usually are on a Mac, besides what every app is given.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const MAC_USUAL: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin"];
+
+/// PATH with the usual folders added behind what is there, each once.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn with_usual(path: Option<std::ffi::OsString>, usual: &[&str]) -> std::ffi::OsString {
+    let mut dirs: Vec<std::path::PathBuf> = path.as_deref().map(|p| std::env::split_paths(p).collect()).unwrap_or_default();
+    for dir in usual.iter().map(std::path::PathBuf::from) {
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
         }
-    };
-    let mut printed = out.join().unwrap_or_default();
-    printed.extend(err.join().unwrap_or_default());
+    }
+    std::env::join_paths(dirs).unwrap_or_else(|_| path.unwrap_or_default())
+}
+
+fn execute(program: &str, args: &[String], fact: &Fact, limit: Duration) -> Result<String, String> {
+    // `proc::run` stops it with everything it started when the time is up, and never waits
+    // for output that something left behind still holds open.
+    let ended = crate::proc::run(command(program, args, fact), limit, crate::proc::KEPT).map_err(|e| format!("Could not start it: {e}"))?;
+    let status = ended.status;
+    let mut printed = ended.out;
+    printed.extend(ended.err);
     let printed = String::from_utf8_lossy(&printed);
     let printed = printed.trim();
     let from = printed.char_indices().rev().nth(OUTPUT_KEPT - 1).map(|(i, _)| i).unwrap_or(0);
@@ -455,8 +450,13 @@ fn execute(program: &str, args: &[String], fact: &Fact, limit: Duration) -> Resu
 
 const LOG: &str = "triggers.jsonl";
 
+/// One at a time at the log: actions write to it from their own threads while the hourly
+/// clean-up rewrites it.
+static LOG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub fn append(dir: &Path, done: &Done) {
     use std::io::Write as _;
+    let _one = LOG_LOCK.held();
     let _ = std::fs::create_dir_all(dir);
     if let (Ok(mut f), Ok(line)) = (std::fs::OpenOptions::new().create(true).append(true).open(dir.join(LOG)), serde_json::to_string(done)) {
         let _ = writeln!(f, "{line}");
@@ -465,15 +465,13 @@ pub fn append(dir: &Path, done: &Done) {
 
 /// What the watch in `dir` did, newest first.
 pub fn read(dir: &Path, limit: usize) -> Vec<Done> {
-    let Ok(text) = std::fs::read_to_string(dir.join(LOG)) else { return Vec::new() };
-    let mut all: Vec<Done> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
-    all.reverse();
-    all.truncate(limit);
-    all
+    let _one = LOG_LOCK.held();
+    crate::store::last_lines(&dir.join(LOG), limit).iter().filter_map(|l| serde_json::from_str(l).ok()).collect()
 }
 
 /// Drops log lines older than `cutoff` (milliseconds since 1970).
 pub fn sweep(dir: &Path, cutoff: i64) {
+    let _one = LOG_LOCK.held();
     let Ok(text) = std::fs::read_to_string(dir.join(LOG)) else { return };
     let keep: String = text.lines().filter(|l| serde_json::from_str::<Done>(l).is_ok_and(|d| d.time >= cutoff)).map(|l| format!("{l}\n")).collect();
     if keep.len() != text.len() {
@@ -662,7 +660,7 @@ mod tests {
             for (i, mut request) in server.incoming_requests().enumerate() {
                 let mut body = String::new();
                 let _ = request.as_reader().read_to_string(&mut body);
-                log.lock().unwrap().push((request.method().to_string(), request.url().to_string(), body));
+                log.held().push((request.method().to_string(), request.url().to_string(), body));
                 let code = [500, 200, 404][i.min(2)];
                 let _ = request.respond(tiny_http::Response::empty(code));
             }
@@ -671,7 +669,7 @@ mod tests {
         let quick = [Duration::from_millis(10), Duration::from_millis(10)];
         assert_eq!(call(&url, false, &fact(), &quick), Ok("Answered 200 on try 2".into()));
         assert_eq!(call(&url, false, &fact(), &quick), Err("Answered 404".into()), "a plain no is not asked again");
-        let seen = seen.lock().unwrap();
+        let seen = seen.held();
         assert_eq!(seen.len(), 3);
         assert_eq!((seen[0].0.as_str(), seen[0].1.as_str()), ("POST", "/hook/SECRET?token=abc"));
         let sent: serde_json::Value = serde_json::from_str(&seen[0].2).unwrap();
@@ -737,5 +735,30 @@ mod tests {
         assert_eq!(t.hold_s, 5);
         assert_eq!(t.actions.len(), 2);
         assert_eq!(serde_json::from_str::<Trigger>(&serde_json::to_string(&t).unwrap()).unwrap(), t);
+    }
+
+    #[test]
+    fn the_same_hour_twice_is_the_whole_day() {
+        let all = Hours { from: 540, to: 540, days: [true, false, true, true, true, true, true] };
+        assert!(in_hours(&all, 0, 0) && in_hours(&all, 539, 0) && in_hours(&all, 540, 0) && in_hours(&all, 1439, 0));
+        assert!(!in_hours(&all, 600, 1), "but only on the chosen days");
+    }
+
+    #[test]
+    fn quotes_around_a_program_path_are_not_part_of_it() {
+        let mut t = Trigger { actions: vec![Action::Command { program: "  \"C:\\Program Files\\Tool\\tool.exe\" ".into(), args: vec!["  kept as typed ".into(), String::new()] }], ..Default::default() };
+        t.check().unwrap();
+        let Action::Command { program, args } = &t.actions[0] else { panic!() };
+        assert_eq!(program, "C:\\Program Files\\Tool\\tool.exe");
+        assert_eq!(args, &["  kept as typed ".to_string(), String::new()], "arguments are passed on exactly, spaces and empty ones too");
+    }
+
+    #[test]
+    fn the_usual_folders_are_added_behind_path_once() {
+        let sep = if cfg!(windows) { ";" } else { ":" };
+        let given = ["/usr/bin", "/opt/homebrew/bin"].join(sep);
+        let got = with_usual(Some(given.into()), &["/opt/homebrew/bin", "/usr/local/bin"]);
+        assert_eq!(got.to_string_lossy(), ["/usr/bin", "/opt/homebrew/bin", "/usr/local/bin"].join(sep));
+        assert_eq!(with_usual(None, &["/opt/homebrew/bin"]).to_string_lossy(), "/opt/homebrew/bin");
     }
 }
