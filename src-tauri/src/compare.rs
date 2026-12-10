@@ -147,27 +147,242 @@ pub fn window_picture(id: u32) -> Result<RgbaImage, String> {
     win.capture_image().map_err(|e| e.to_string())
 }
 
-/// Which of the open windows, given as (id, app, title), a watch for `app` and `title`
-/// means: the one with the same title, or the app's only window when its title has changed.
-/// With several windows and no matching title there is no telling, so none.
-pub fn match_window(open: &[(u32, String, String)], app: &str, title: &str) -> Option<u32> {
-    let mut of_app = open.iter().filter(|w| w.1 == app);
-    if let Some(same) = of_app.clone().find(|w| w.2 == title) {
-        return Some(same.0);
-    }
-    match (of_app.next(), of_app.next()) {
-        (Some(only), None) => Some(only.0),
-        _ => None,
+/// One window of another app, as the system lists it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Listed {
+    pub id: u32,
+    pub app: String,
+    pub title: String,
+    /// It is among the windows that can be looked at now. False for one that exists but is
+    /// away: on macOS minimised or on another desktop, on Windows on another desktop.
+    pub shown: bool,
+}
+
+/// What a watch remembers of its window from one look to the next: the id it had, and
+/// the ids of the app's other windows at that time.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Seen {
+    pub id: Option<u32>,
+    pub others: Vec<u32>,
+}
+
+impl Seen {
+    fn note(&mut self, all: &[Listed], app: &str, id: u32) {
+        self.id = Some(id);
+        self.others = all.iter().filter(|w| w.app == app && w.id != id).map(|w| w.id).collect();
     }
 }
 
-/// The window to look at now: the one of the last look (`last`) for as long as it is open and
-/// still the app's, whatever its title has become; otherwise the one `match_window` picks.
-/// The system hands a closed window's id to a later window, which may be another app's:
-/// that one must not be looked at in its place.
-pub fn followed(open: &[(u32, String, String)], app: &str, title: &str, last: Option<u32>) -> Option<u32> {
-    let kept = last.filter(|id| open.iter().any(|w| w.0 == *id && w.1 == app));
-    kept.or_else(|| match_window(open, app, title))
+/// Where the window a watch means is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Found {
+    /// Among the windows that can be looked at.
+    Here(u32),
+    /// It exists, but cannot be looked at now: wait for it, and take no other.
+    Away(u32),
+    /// There is no such window.
+    Gone,
+}
+
+/// Which window a watch for `app` and `title` means, among all the windows there are:
+///
+/// 1. the window it looked at the last time (`seen.id`), for as long as it exists and is
+///    still the app's, whatever its title has become and whether or not it can be seen
+///    now. (The system hands a closed window's id to a later window, which may be another
+///    app's: that one is not taken in its place.)
+/// 2. otherwise the app's window with the watched title;
+/// 3. otherwise the app's only window, its title having changed: but never a window that
+///    was already there beside the watched one at the last look (`seen.others`). That is
+///    another window, not the watched one under a new title.
+///
+/// With several windows and no matching title there is no telling, so none.
+pub fn find(all: &[Listed], app: &str, title: &str, seen: &Seen) -> Found {
+    let of_app: Vec<&Listed> = all.iter().filter(|w| w.app == app).collect();
+    let kept = seen.id.and_then(|id| of_app.iter().find(|w| w.id == id));
+    let named = || of_app.iter().find(|w| w.title == title);
+    let only = || match of_app.as_slice() {
+        [only] if !seen.others.contains(&only.id) => Some(only),
+        _ => None,
+    };
+    match kept.or_else(named).or_else(only) {
+        Some(w) if w.shown => Found::Here(w.id),
+        Some(w) => Found::Away(w.id),
+        None => Found::Gone,
+    }
+}
+
+/// What is said of a window that exists but cannot be looked at now.
+#[cfg(target_os = "macos")]
+const AWAY: &str = "The window is minimised or on another desktop right now.";
+#[cfg(not(target_os = "macos"))]
+const AWAY: &str = "The window is on another desktop right now.";
+
+/// The windows of other apps: those that can be looked at, as the capture library gives
+/// them, and the list for `find`, which has the ones that are away as well.
+fn listing() -> Result<(Vec<xcap::Window>, Vec<Listed>), String> {
+    let all = xcap::Window::all().map_err(|e| e.to_string())?;
+    let own = std::process::id();
+    let mut list: Vec<Listed> = all.iter().filter(|w| w.pid().ok() != Some(own)).filter_map(|w| Some(Listed { id: w.id().ok()?, app: w.app_name().ok()?, title: w.title().unwrap_or_default(), shown: true })).collect();
+    away::add(&mut list);
+    Ok((all, list))
+}
+
+/// The windows the capture library leaves out although they exist. Without them a watch
+/// whose window is away would see the app with one window less, and could take the app's
+/// other window for its own under a new title.
+#[cfg(target_os = "macos")]
+mod away {
+    use super::Listed;
+    use objc2_core_foundation::{CFDictionary, CFNumber, CFNumberType, CFString, CGRect};
+    use objc2_core_graphics::{CGRectMakeWithDictionaryRepresentation, CGWindowListCopyWindowInfo, CGWindowListOption};
+    use std::ffi::c_void;
+
+    fn value(of: &CFDictionary, key: &str) -> Option<*const c_void> {
+        let key = CFString::from_str(key);
+        let key: *const CFString = key.as_ref();
+        // SAFETY: a lookup in a dictionary the system gave, with a string key as it uses.
+        let got = unsafe { of.value(key.cast()) };
+        (!got.is_null()).then_some(got)
+    }
+
+    fn number(of: &CFDictionary, key: &str) -> Option<i32> {
+        let n = value(of, key)? as *const CFNumber;
+        let mut out: i32 = 0;
+        // SAFETY: these keys hold numbers, and the place written to is an i32 as asked for.
+        unsafe { (*n).value(CFNumberType::IntType, &mut out as *mut i32 as *mut c_void) }.then_some(out)
+    }
+
+    fn text(of: &CFDictionary, key: &str) -> Option<String> {
+        let t = value(of, key)? as *const CFString;
+        // SAFETY: these keys hold strings.
+        Some(unsafe { (*t).to_string() })
+    }
+
+    fn size(of: &CFDictionary) -> Option<(f64, f64)> {
+        let bounds = value(of, "kCGWindowBounds")? as *const CFDictionary;
+        let mut r = CGRect::default();
+        // SAFETY: the bounds are a dictionary made for exactly this call.
+        unsafe { CGRectMakeWithDictionaryRepresentation(Some(&*bounds), &mut r) }.then_some((r.size.width, r.size.height))
+    }
+
+    /// macOS: the capture library asks for the windows on the screen only. A minimised
+    /// window, and one on another desktop (a full-screen window has its own), are found
+    /// by asking for all windows. Among those are many that are no windows to the eye;
+    /// kept are ordinary ones (layer 0) with a title and a size, that may be captured.
+    pub fn add(list: &mut Vec<Listed>) {
+        let own = std::process::id() as i32;
+        let Some(all) = CGWindowListCopyWindowInfo(CGWindowListOption::OptionAll | CGWindowListOption::ExcludeDesktopElements, 0) else { return };
+        for i in 0..all.count() {
+            // SAFETY: an index below the count; every entry is a dictionary about one window.
+            let entry = unsafe { all.value_at_index(i) } as *const CFDictionary;
+            if entry.is_null() {
+                continue;
+            }
+            // SAFETY: not null, and it lives as long as the list.
+            let entry = unsafe { &*entry };
+            let one = || {
+                let id = number(entry, "kCGWindowNumber")? as u32;
+                if list.iter().any(|w| w.id == id) || number(entry, "kCGWindowLayer")? != 0 || number(entry, "kCGWindowSharingState")? == 0 || number(entry, "kCGWindowOwnerPID")? == own {
+                    return None;
+                }
+                let (w, h) = size(entry)?;
+                let title = text(entry, "kCGWindowName")?;
+                if title.trim().is_empty() || w < 64.0 || h < 64.0 {
+                    return None;
+                }
+                Some(Listed { id, app: text(entry, "kCGWindowOwnerName")?, title, shown: false })
+            };
+            if let Some(found) = one() {
+                list.push(found);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+mod away {
+    use super::Listed;
+    use std::collections::HashMap;
+    use windows_sys::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM};
+    use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+    use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowLongPtrW, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, GWL_EXSTYLE, WS_EX_TOOLWINDOW};
+
+    unsafe extern "system" fn collect(window: HWND, into: LPARAM) -> BOOL {
+        // SAFETY: `into` is the list `add` passed, alive for the whole enumeration.
+        unsafe { (*(into as *mut Vec<HWND>)).push(window) };
+        1
+    }
+
+    fn pid(window: HWND) -> u32 {
+        let mut pid = 0u32;
+        // SAFETY: a plain question about a window handle.
+        unsafe { GetWindowThreadProcessId(window, &mut pid) };
+        pid
+    }
+
+    /// The program file a process runs: two windows of the same file are the same app.
+    fn program(pid: u32) -> Option<String> {
+        // SAFETY: the process is opened only to ask its file name, into a buffer of the
+        // stated size, and closed again.
+        unsafe {
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if process.is_null() {
+                return None;
+            }
+            let mut name = [0u16; 1024];
+            let mut len = name.len() as u32;
+            let ok = QueryFullProcessImageNameW(process, 0, name.as_mut_ptr(), &mut len) != 0;
+            CloseHandle(process);
+            ok.then(|| String::from_utf16_lossy(&name[..len as usize]).to_lowercase())
+        }
+    }
+
+    /// Windows: the capture library leaves out the windows the system hides for itself
+    /// ("cloaked"), which is what a window on another virtual desktop is. (A minimised
+    /// window is in its list.) They are added under the app name of a listed window of the
+    /// same program; with none such there is no window that could be taken in its place.
+    pub fn add(list: &mut Vec<Listed>) {
+        let mut handles: Vec<HWND> = Vec::new();
+        // SAFETY: `collect` only pushes each handle into the list given here.
+        unsafe { EnumWindows(Some(collect), &mut handles as *mut Vec<HWND> as LPARAM) };
+        let own = std::process::id();
+        let mut programs: HashMap<u32, Option<String>> = HashMap::new();
+        let mut program_of = |pid: u32| programs.entry(pid).or_insert_with(|| program(pid)).clone();
+        let apps: Vec<(String, String)> = list.iter().filter_map(|w| Some((program_of(pid(w.id as usize as HWND))?, w.app.clone()))).collect();
+        for window in handles {
+            let id = window as usize as u32;
+            if list.iter().any(|w| w.id == id) || pid(window) == own {
+                continue;
+            }
+            // SAFETY: plain questions about a window handle the system just listed; the
+            // buffers are of the stated sizes.
+            let title = unsafe {
+                let mut cloaked = 0u32;
+                let asked = DwmGetWindowAttribute(window, DWMWA_CLOAKED as u32, &mut cloaked as *mut u32 as *mut _, 4);
+                if IsWindowVisible(window) == 0 || asked != 0 || cloaked == 0 || GetWindowLongPtrW(window, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW != 0 {
+                    continue;
+                }
+                let mut text = [0u16; 512];
+                let len = GetWindowTextW(window, text.as_mut_ptr(), text.len() as i32).max(0) as usize;
+                String::from_utf16_lossy(&text[..len])
+            };
+            if title.trim().is_empty() {
+                continue;
+            }
+            let Some(program) = program_of(pid(window)) else { continue };
+            if let Some((_, app)) = apps.iter().find(|a| a.0 == program) {
+                list.push(Listed { id, app: app.clone(), title, shown: false });
+            }
+        }
+    }
+}
+
+/// Linux (X11): the window manager's list has every window, minimised ones and those on
+/// other workspaces too, and the capture library gives them all.
+#[cfg(target_os = "linux")]
+mod away {
+    pub fn add(_list: &mut Vec<super::Listed>) {}
 }
 
 /// The window a watch for `app` and `title` means, as it is now: where it is on the desktop
@@ -177,10 +392,13 @@ pub fn window_now(app: &str, title: &str) -> Result<(Rect, RgbaImage), Miss> {
     if crate::wayland::active() {
         return Err(Miss::Failed(crate::wayland::WINDOWS.into()));
     }
-    let all = xcap::Window::all().map_err(|e| Miss::Failed(e.to_string()))?;
-    let own = std::process::id();
-    let open: Vec<_> = all.iter().filter(|w| w.pid().ok() != Some(own)).filter_map(|w| Some((w.id().ok()?, w.app_name().ok()?, w.title().unwrap_or_default()))).collect();
-    let win = match_window(&open, app, title).and_then(|id| all.iter().find(|w| w.id().ok() == Some(id))).ok_or_else(|| Miss::Waiting(format!("The {app} window is not open right now.")))?;
+    let (all, list) = listing().map_err(Miss::Failed)?;
+    let id = match find(&list, app, title, &Seen::default()) {
+        Found::Here(id) => Some(id),
+        Found::Away(_) => return Err(Miss::Waiting(AWAY.into())),
+        Found::Gone => None,
+    };
+    let win = id.and_then(|id| all.iter().find(|w| w.id().ok() == Some(id))).ok_or_else(|| Miss::Waiting(format!("The {app} window is not open right now.")))?;
     if win.is_minimized().unwrap_or(false) {
         return Err(Miss::Waiting("The window is minimised right now.".into()));
     }
@@ -218,10 +436,11 @@ pub fn raise(app: &str, title: &str) -> Option<Raised> {
     if crate::wayland::active() {
         return None;
     }
-    let all = xcap::Window::all().ok()?;
-    let own = std::process::id();
-    let open: Vec<_> = all.iter().filter(|w| w.pid().ok() != Some(own)).filter_map(|w| Some((w.id().ok()?, w.app_name().ok()?, w.title().unwrap_or_default()))).collect();
-    let id = match_window(&open, app, title)?;
+    let (all, list) = listing().ok()?;
+    // a window that is away is left where it is
+    let Found::Here(id) = find(&list, app, title, &Seen::default()) else { return None };
+    #[cfg(not(target_os = "macos"))]
+    let _ = &all;
     #[cfg(windows)]
     {
         use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowPlacement, IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE, WINDOWPLACEMENT};
@@ -250,10 +469,10 @@ pub fn raise(app: &str, title: &str) -> Option<Raised> {
     #[cfg(target_os = "macos")]
     {
         let win = all.iter().find(|w| w.id().ok() == Some(id))?;
-        // macOS lists only the windows that are on the screen now: a minimised window, or one
-        // on another desktop, is not among them, and `match_window` then offers the app's
-        // only other window in its place ("the title has changed"). Bringing the app forward
-        // for that one would be wrong, so here the window must carry the watched title itself.
+        // The app is brought forward only for a window that carries the watched title
+        // itself, not for the app's only window taken for it under a new title: should
+        // the list of windows that are away ever be incomplete, no other window's app
+        // is raised by mistake.
         if !same_title(&win.title().unwrap_or_default(), title) {
             return None;
         }
@@ -293,7 +512,7 @@ fn counts_as_minimised<E>(said: Result<bool, E>) -> bool {
 
 /// Whether the window found for a watch is the watched window by its own title, and not
 /// one offered in its place because it is the app's only window in the list.
-#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+#[cfg(target_os = "macos")]
 fn same_title(found: &str, watched: &str) -> bool {
     found == watched
 }
@@ -377,10 +596,11 @@ pub fn window_for_pick(app: &str, title: &str) -> Result<(Rect, RgbaImage), Stri
     #[cfg(windows)]
     {
         use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowPlacement, IsIconic, SetForegroundWindow, SetWindowPlacement, ShowWindow, SW_SHOWMAXIMIZED, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, WINDOWPLACEMENT, WPF_RESTORETOMAXIMIZED};
-        let all = xcap::Window::all().map_err(|e| e.to_string())?;
-        let own = std::process::id();
-        let open: Vec<_> = all.iter().filter(|w| w.pid().ok() != Some(own)).filter_map(|w| Some((w.id().ok()?, w.app_name().ok()?, w.title().unwrap_or_default()))).collect();
-        let handle = match_window(&open, app, title).map(|id| id as usize as windows_sys::Win32::Foundation::HWND);
+        let (_, list) = listing()?;
+        let handle = match find(&list, app, title, &Seen::default()) {
+            Found::Here(id) => Some(id as usize as windows_sys::Win32::Foundation::HWND),
+            _ => None,
+        };
         // SAFETY: plain calls on a window handle the system just listed; a handle that
         // has gone meanwhile makes them fail and nothing else. The placement is a plain
         // struct of numbers, filled by the system.
@@ -421,28 +641,38 @@ pub fn window_for_pick(app: &str, title: &str) -> Result<(Rect, RgbaImage), Stri
         }
     }
     window_now(app, title).map_err(|miss| match miss {
+        Miss::Waiting(w) if w == AWAY => format!("{} Bring it up, then pick the part.", AWAY.replace(" right now", "")),
         Miss::Waiting(w) if w.contains("minimised") => "The window is minimised. Open it, then pick the part.".to_string(),
         other => why(other),
     })
 }
 
 /// Captures the window a watch follows, wherever it is now and whatever covers it.
-/// `last` is the id it had the last time: while that window lives it is the one, even
-/// if its title has changed since.
-pub fn capture_window(app: &str, title: &str, area: Option<[f32; 4]>, last: &mut Option<u32>) -> Result<RgbaImage, Miss> {
+/// `seen` is what the watch knows of it from the last look (see `find`): while that
+/// window exists it is the one, even if its title has changed since, and while it is
+/// away the watch waits for it.
+pub fn capture_window(app: &str, title: &str, area: Option<[f32; 4]>, seen: &mut Seen) -> Result<RgbaImage, Miss> {
     #[cfg(target_os = "linux")]
     if crate::wayland::active() {
         return Err(Miss::Failed(crate::wayland::WINDOWS.into()));
     }
-    let all = xcap::Window::all().map_err(|e| Miss::Failed(e.to_string()))?;
-    let own = std::process::id();
-    let open: Vec<_> = all.iter().filter(|w| w.pid().ok() != Some(own)).filter_map(|w| Some((w.id().ok()?, w.app_name().ok()?, w.title().unwrap_or_default()))).collect();
-    let found = followed(&open, app, title, *last).and_then(|id| all.iter().find(|w| w.id().ok() == Some(id)));
-    let Some(win) = found else {
-        *last = None;
+    let (all, list) = listing().map_err(Miss::Failed)?;
+    let id = match find(&list, app, title, seen) {
+        Found::Here(id) => id,
+        Found::Away(id) => {
+            seen.note(&list, app, id);
+            return Err(Miss::Waiting(format!("Waiting: {}{}", AWAY[..1].to_lowercase(), &AWAY[1..]).replace(" right now", "")));
+        }
+        Found::Gone => {
+            // what stood beside it stays known: none of those is the watched window
+            seen.id = None;
+            return Err(Miss::Waiting(format!("Waiting for the {app} window to be open.")));
+        }
+    };
+    seen.note(&list, app, id);
+    let Some(win) = all.iter().find(|w| w.id().ok() == Some(id)) else {
         return Err(Miss::Waiting(format!("Waiting for the {app} window to be open.")));
     };
-    *last = win.id().ok();
     if win.is_minimized().unwrap_or(false) {
         return Err(Miss::Waiting("Waiting: the window is minimised.".into()));
     }
@@ -479,8 +709,8 @@ mod tests {
     fn picks_a_window_for_a_look() {
         let Ok(app) = std::env::var("REGION_WATCH_PICK_APP") else { return };
         let Ok(title) = std::env::var("REGION_WATCH_PICK_TITLE") else {
-            for w in xcap::Window::all().unwrap() {
-                println!("WINDOW {:?} | {:?}", w.app_name().unwrap_or_default(), w.title().unwrap_or_default());
+            for w in listing().unwrap().1 {
+                println!("WINDOW {} {:?} | {:?} | {}", w.id, w.app, w.title, if w.shown { "shown" } else { "away" });
             }
             return;
         };
@@ -496,18 +726,6 @@ mod tests {
         assert!(counts_as_minimised(Err("macOS left \"on the screen\" out")), "not raised, so nothing is minimised again afterwards either");
     }
 
-    /// On macOS a minimised window is not in the list at all, and the app's other window is
-    /// offered for it: that one is not raised in its place.
-    #[test]
-    fn on_a_mac_only_the_window_with_the_watched_title_is_raised() {
-        // the watched window "A" is minimised: only "B" is listed, and is what the watch is given
-        let listed = [(7u32, "RWTwo".to_string(), "RW Two B".to_string())];
-        let offered = match_window(&listed, "RWTwo", "RW Two A").and_then(|id| listed.iter().find(|w| w.0 == id)).unwrap();
-        assert_eq!(offered.2, "RW Two B");
-        assert!(!same_title(&offered.2, "RW Two A"), "not raised");
-        assert!(same_title("RW Two A", "RW Two A"));
-    }
-
     /// By hand: brings the window named as above to the front for some seconds, as "Pick on
     /// the window" and "Show on screen" do, then leaves it as it was found. With
     /// `REGION_WATCH_PICK_MINIMISE` (X11) the window is minimised first.
@@ -518,8 +736,11 @@ mod tests {
         #[cfg(target_os = "linux")]
         if std::env::var_os("REGION_WATCH_PICK_MINIMISE").is_some() {
             let all = xcap::Window::all().unwrap();
-            let open: Vec<_> = all.iter().filter_map(|w| Some((w.id().ok()?, w.app_name().ok()?, w.title().unwrap_or_default()))).collect();
-            let id = match_window(&open, &app, &title).expect("the window is open");
+            let (_, list) = listing().unwrap();
+            println!("RAISE the app's windows: {:?}", list.iter().filter(|w| w.app == app).collect::<Vec<_>>());
+            let found = find(&list, &app, &title, &Seen::default());
+            println!("RAISE found: {found:?}");
+            let (Found::Here(id) | Found::Away(id)) = found else { panic!("there is no such window") };
             x11::minimise(id).unwrap();
             std::thread::sleep(std::time::Duration::from_secs(1));
             println!("RAISE minimised first: hidden {:?}", x11::hidden(id).ok());
@@ -586,31 +807,86 @@ mod tests {
         assert_eq!(crop(&img, [1.0, 1.0, 0.0, 0.0]).dimensions(), (1, 1));
     }
 
+    fn here(id: u32, app: &str, title: &str) -> Listed {
+        Listed { id, app: app.into(), title: title.into(), shown: true }
+    }
+    fn away(id: u32, app: &str, title: &str) -> Listed {
+        Listed { shown: false, ..here(id, app, title) }
+    }
+    fn seen(id: u32, others: &[u32]) -> Seen {
+        Seen { id: Some(id), others: others.to_vec() }
+    }
+
     #[test]
     fn a_window_is_found_by_title_or_as_the_apps_only_one() {
-        let w = |id: u32, app: &str, title: &str| (id, app.to_string(), title.to_string());
-        let open = [w(1, "Notepad", "a.txt"), w(2, "Notepad", "b.txt"), w(3, "Chart", "EUR 1.08")];
-        assert_eq!(match_window(&open, "Notepad", "b.txt"), Some(2));
-        assert_eq!(match_window(&open, "Notepad", "c.txt"), None, "two windows, neither has the title");
-        assert_eq!(match_window(&open, "Chart", "EUR 1.07"), Some(3), "the title changed, but it is the only one");
-        assert_eq!(match_window(&open, "Paint", "a.txt"), None);
+        let new = Seen::default();
+        let all = [here(1, "Notepad", "a.txt"), here(2, "Notepad", "b.txt"), here(3, "Chart", "EUR 1.08")];
+        assert_eq!(find(&all, "Notepad", "b.txt", &new), Found::Here(2));
+        assert_eq!(find(&all, "Notepad", "c.txt", &new), Found::Gone, "two windows, neither has the title");
+        assert_eq!(find(&all, "Chart", "EUR 1.07", &new), Found::Here(3), "the title changed, but it is the only one");
+        assert_eq!(find(&all, "Paint", "a.txt", &new), Found::Gone);
     }
 
     #[test]
     fn a_remembered_window_is_only_followed_while_it_is_the_apps() {
-        let w = |id: u32, app: &str, title: &str| (id, app.to_string(), title.to_string());
         // followed through a change of title, also beside a second window of the app
-        let open = vec![w(1, "Chart", "EUR 1.08"), w(2, "Chart", "USD"), w(3, "Mail", "Inbox")];
-        assert_eq!(followed(&open, "Chart", "EUR 1.07", Some(1)), Some(1));
-        assert_eq!(followed(&open, "Chart", "EUR 1.07", None), None, "without the id there is no telling which");
+        let all = [here(1, "Chart", "EUR 1.08"), here(2, "Chart", "USD"), here(3, "Mail", "Inbox")];
+        assert_eq!(find(&all, "Chart", "EUR 1.07", &seen(1, &[2])), Found::Here(1));
+        assert_eq!(find(&all, "Chart", "EUR 1.07", &Seen::default()), Found::Gone, "without the id there is no telling which");
         // the window closed and its id went to another app's window: not that one
-        let open = vec![w(1, "Mail", "Inbox"), w(2, "Chart", "USD")];
-        assert_eq!(followed(&open, "Chart", "EUR 1.07", Some(1)), Some(2), "the app's only window instead");
-        let open = vec![w(1, "Mail", "Inbox")];
-        assert_eq!(followed(&open, "Chart", "EUR 1.07", Some(1)), None, "the app has no window: wait, do not watch Mail");
-        // gone altogether: the usual rule
-        let open = vec![w(4, "Chart", "EUR 1.07"), w(5, "Chart", "USD")];
-        assert_eq!(followed(&open, "Chart", "EUR 1.07", Some(1)), Some(4));
+        let all = [here(1, "Mail", "Inbox")];
+        assert_eq!(find(&all, "Chart", "EUR 1.07", &seen(1, &[])), Found::Gone, "the app has no window: wait, do not watch Mail");
+        // gone altogether, and a window with the title is there: that one
+        let all = [here(4, "Chart", "EUR 1.07"), here(5, "Chart", "USD")];
+        assert_eq!(find(&all, "Chart", "EUR 1.07", &seen(1, &[2])), Found::Here(4));
+    }
+
+    /// The window lists of a Mac with a test app of two windows, "RW Two A" (id 11, the
+    /// watched one) and "RW Two B" (id 12), and Terminal: the cases tried there by hand.
+    #[test]
+    fn a_watch_never_takes_the_apps_other_window_for_its_own() {
+        let (app, title) = ("RWTwo", "RW Two A");
+        let terminal = here(30, "Terminal", "zsh");
+        for known in [Seen::default(), seen(11, &[12])] {
+            // A behind B, and B in front of everything: A is there to be looked at
+            let all = [terminal.clone(), here(12, app, "RW Two B"), here(11, app, title)];
+            assert_eq!(find(&all, app, title, &known), Found::Here(11));
+            let all = [here(12, app, "RW Two B"), terminal.clone(), here(11, app, title)];
+            assert_eq!(find(&all, app, title, &known), Found::Here(11));
+            // A minimised, or full screen on a desktop of its own: only B is on the screen
+            let all = [terminal.clone(), here(12, app, "RW Two B"), away(11, app, title)];
+            assert_eq!(find(&all, app, title, &known), Found::Away(11), "wait for A; B is not it");
+        }
+        // what 0.6.2 saw in that case, the list without A: with what the watch knows, not B
+        let all = [terminal.clone(), here(12, app, "RW Two B")];
+        assert_eq!(find(&all, app, title, &seen(11, &[12])), Found::Gone);
+        // A away and its title changed meanwhile: still A, by its id
+        let all = [here(12, app, "RW Two B"), away(11, app, "RW Two A*")];
+        assert_eq!(find(&all, app, title, &seen(11, &[12])), Found::Away(11));
+        assert_eq!(find(&all, app, title, &Seen::default()), Found::Gone, "a new watch cannot tell which: none");
+        // A closed and B given another title: B stood beside A, so it is not A
+        let all = [terminal.clone(), here(12, app, "RW Two C")];
+        assert_eq!(find(&all, app, title, &seen(11, &[12])), Found::Gone);
+        // and it stays so on the looks after, when the id is forgotten
+        assert_eq!(find(&all, app, title, &Seen { id: None, others: vec![12] }), Found::Gone);
+        // an app with one window whose title changed: the same window by its id
+        let all = [terminal.clone(), here(11, app, "RW Two A (edited)")];
+        assert_eq!(find(&all, app, title, &seen(11, &[])), Found::Here(11));
+        // the app was closed and opened again: its one window is a new one, and is taken
+        let all = [terminal.clone(), here(40, app, "RW Two A (edited)")];
+        assert_eq!(find(&all, app, title, &seen(11, &[])), Found::Here(40));
+        assert_eq!(find(&all, app, title, &Seen { id: None, others: vec![12] }), Found::Here(40));
+        // A is back after being away: the same window again
+        let all = [here(11, app, title), here(12, app, "RW Two B")];
+        assert_eq!(find(&all, app, title, &seen(11, &[12])), Found::Here(11));
+    }
+
+    #[test]
+    fn what_a_watch_remembers_is_its_window_and_the_ones_beside_it() {
+        let all = [here(11, "RWTwo", "A"), away(12, "RWTwo", "B"), here(30, "Terminal", "zsh")];
+        let mut known = Seen::default();
+        known.note(&all, "RWTwo", 11);
+        assert_eq!(known, seen(11, &[12]));
     }
 
     /// Needs a real desktop with at least one window open: `cargo test -- --ignored --nocapture`.
@@ -622,13 +898,13 @@ mod tests {
             println!("window {} [{}] \"{}\" {}x{}", w.id, w.app, w.title, w.picture.width(), w.picture.height());
         }
         let first = open.first().expect("a window is open");
-        let mut last = None;
+        let mut last = Seen::default();
         let whole = capture_window(&first.app, &first.title, None, &mut last).unwrap();
         assert_eq!(whole.dimensions(), first.picture.dimensions());
-        assert!(last.is_some());
+        assert!(last.id.is_some());
         let half = capture_window(&first.app, &first.title, Some([0.0, 0.0, 0.5, 0.5]), &mut last).unwrap();
         assert_eq!(half.dimensions(), ((whole.width() as f32 / 2.0).round() as u32, (whole.height() as f32 / 2.0).round() as u32));
-        assert!(matches!(capture_window("No such app", "none", None, &mut None), Err(Miss::Waiting(_))));
+        assert!(matches!(capture_window("No such app", "none", None, &mut Seen::default()), Err(Miss::Waiting(_))));
     }
 
     /// Needs a real desktop: `cargo test -- --ignored --nocapture`.

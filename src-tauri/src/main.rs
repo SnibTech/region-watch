@@ -226,8 +226,8 @@ struct Local {
     baseline: Option<RgbaImage>,
     pending: Option<RgbaImage>,
     next_due: Option<Instant>,
-    /// The id the watched window had at the last look.
-    window_id: Option<u32>,
+    /// What is known of the watched window from the last look.
+    window: compare::Seen,
     /// Since when the picture has been different from the baseline without a break.
     changed_since: Option<Instant>,
     /// The app's own window lay on the area at the last turn.
@@ -501,7 +501,7 @@ fn look(app: &AppHandle, shared: &App, cfg: &Config, folder: &std::path::Path, w
     }
     st.next_due = Some(now + Duration::from_millis(w.interval_ms.max(250)));
     let captured = match &w.window {
-        Some(t) => compare::capture_window(&t.app, &t.title, t.area, &mut st.window_id),
+        Some(t) => compare::capture_window(&t.app, &t.title, t.area, &mut st.window),
         None => compare::capture(Rect { x: w.x, y: w.y, w: w.w, h: w.h }).map_err(compare::Miss::Failed),
     };
     let img = match captured {
