@@ -131,6 +131,15 @@ section h2 { font-size: clamp(26px, 3.4vw, 36px); line-height: 1.15; letter-spac
 .code { min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; display: flex; flex-direction: column; gap: 12px; }
 .code .label { font: 600 12px/1.3 var(--mono); letter-spacing: 0.08em; color: var(--amber-text); }
 .code pre { margin: 0; padding: 14px; background: var(--well); border: 1px solid var(--line); border-radius: 8px; overflow-x: auto; font: 13px/1.55 var(--mono); color: var(--soft); }
+.faq details { border-top: 1px solid var(--line); }
+.faq details:last-of-type { border-bottom: 1px solid var(--line); }
+.faq summary { cursor: pointer; padding: 16px 0; font-weight: 600; font-size: 17px; }
+.faq summary:hover { color: var(--amber-text); }
+.faq .ans { padding: 0 0 20px; color: var(--soft); max-width: 46em; display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
+.faq .ans p, .faq .ans ol, .faq .ans ul { margin: 0; }
+.faq .ans ol, .faq .ans ul { padding-left: 20px; display: grid; gap: 6px; grid-template-columns: minmax(0, 1fr); }
+.faq .ans pre { margin: 0; padding: 12px 14px; background: var(--well); border: 1px solid var(--line); border-radius: 8px; overflow-x: auto; font: 13px/1.55 var(--mono); color: var(--soft); }
+.faq .ans .label { font: 600 11px/1 var(--mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--amber-text); margin-top: 6px; }
 .code .after { color: var(--soft); font-size: 14.5px; margin-top: auto; }
 .know { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 40px; margin-top: 28px; padding: 0; }
 .know li { list-style: none; color: var(--soft); font-size: 15px; padding-left: 18px; position: relative; }
@@ -171,6 +180,7 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
       <a class="opt" href="#uses">Use cases</a>
       <a class="opt" href="#automate">Automate</a>
       <a class="opt" href="#linux">Linux</a>
+      <a class="opt" href="#faq">Agents</a>
       <a href="#download">Download</a>
       <a href="https://github.com/SnibTech/region-watch">GitHub</a>
     </nav>
@@ -398,6 +408,108 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: s
       <div class="get"><a class="btn" data-get="deb" href="https://github.com/SnibTech/region-watch/releases/latest">.deb for Ubuntu and Debian<small data-meta="deb">64-bit</small></a><a class="btn" data-get="appimage" href="https://github.com/SnibTech/region-watch/releases/latest">AppImage<small data-meta="appimage">64-bit, any recent distribution</small></a></div>
       <p class="fine">On Fedora use the AppImage. On Wayland the app's own window over a watched area counts as a change. The AppImage updates itself; the .deb asks for your password to update. Tell us what breaks in <a href="https://github.com/SnibTech/region-watch/issues">the issues</a>.</p>
     </div>
+  </div>
+</section>
+
+<section class="faq" id="faq">
+  <div class="wrap">
+    <p class="kicker">Questions</p>
+    <h2>Using it with an AI agent.</h2>
+    <p class="intro">An agent on the same computer can make watches, wait for a change and look at the before and after pictures. It is off until you switch it on, and the agent cannot edit or delete anything.</p>
+
+    <details>
+      <summary>How do I let an agent use Region Watch?</summary>
+      <div class="ans">
+        <ol>
+          <li>Open Region Watch and tick <b>Settings → Let command line tools and agents on this computer use Region Watch</b>.</li>
+          <li>Under the switch, copy the line for your agent and run it once, or paste the JSON into the agent's settings. The line already holds the right path for your computer.</li>
+          <li>Ask the agent something like "watch the build window and tell me when it changes".</li>
+        </ol>
+        <p>Region Watch has to be running. Only you can tick the switch; an agent cannot turn it on.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Claude Code, Codex and Gemini in a terminal</summary>
+      <div class="ans">
+        <p>One line each, run once. The path below is the one on Windows; Settings shows the line for your own computer.</p>
+        <p class="label">Claude Code</p>
+<pre><code>claude mcp add region-watch -- "%LOCALAPPDATA%\Region Watch\region-watch.exe" mcp</code></pre>
+        <p class="label">Codex (ChatGPT)</p>
+<pre><code>codex mcp add region-watch -- "%LOCALAPPDATA%\Region Watch\region-watch.exe" mcp</code></pre>
+        <p class="label">Gemini CLI</p>
+<pre><code>gemini mcp add -s user region-watch "%LOCALAPPDATA%\Region Watch\region-watch.exe" mcp</code></pre>
+        <p>On a Mac the program is <code>"/Applications/Region Watch.app/Contents/MacOS/region-watch"</code>. On Linux it is <code>region-watch</code> from the .deb, or the AppImage file itself.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Desktop apps: Claude, ChatGPT and others</summary>
+      <div class="ans">
+        <p class="label">Claude desktop app</p>
+        <ol>
+          <li>Open <b>Settings → Developer → Edit Config</b>. It opens <code>claude_desktop_config.json</code>.</li>
+          <li>Add Region Watch under <code>mcpServers</code> (copy the JSON from Region Watch's Settings), and save.</li>
+          <li>Quit Claude completely and open it again.</li>
+        </ol>
+<pre><code>{
+  "mcpServers": {
+    "region-watch": {
+      "command": "C:\\Users\\you\\AppData\\Local\\Region Watch\\region-watch.exe",
+      "args": ["mcp"]
+    }
+  }
+}</code></pre>
+        <p class="label">ChatGPT desktop app</p>
+        <p>It reads the same file as Codex, <code>~/.codex/config.toml</code>, so the Codex line above sets it up too. By hand, add:</p>
+<pre><code>[mcp_servers.region-watch]
+command = 'C:\Users\you\AppData\Local\Region Watch\region-watch.exe'
+args = ["mcp"]</code></pre>
+        <p class="label">Gemini</p>
+        <p>The Gemini app has no way to start a program on your computer. Use the Gemini CLI line above.</p>
+        <p class="label">Cursor, VS Code and other apps</p>
+        <p>Paste the same JSON as for Claude into the app's MCP settings.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>What can the agent do, and what can it not?</summary>
+      <div class="ans">
+        <ul>
+          <li>It can list your watches and open windows, make a watch, pause or resume one, wait for a change and get the pictures of a change.</li>
+          <li>It cannot edit or delete a watch, cannot add, change or run a web request or a command, and cannot change a setting.</li>
+          <li>A watch it makes only records changes and notifies you.</li>
+        </ul>
+      </div>
+    </details>
+
+    <details>
+      <summary>Where do the pictures go?</summary>
+      <div class="ans">
+        <p>Region Watch still sends nothing anywhere. When an agent asks for a change, the picture goes to that agent, and through it to the AI service behind it. Whatever is on screen in the watched area is in the picture, so watch only what you would show the agent.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>The agent says Region Watch is not running</summary>
+      <div class="ans">
+        <p>Either the app is closed or the switch in Settings is not ticked; from outside the two look the same. Open Region Watch, tick the switch and ask again.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>A watch the agent made records nothing</summary>
+      <div class="ans">
+        <p>A watch cannot see an area that Region Watch's own window lies on. Close or move the window; the agent is told the watch is waiting, and why.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Can a script use it without an agent?</summary>
+      <div class="ans">
+        <p>Yes. The same program answers on the command line with one line of JSON: <code>status</code>, <code>list</code>, <code>windows</code>, <code>add</code>, <code>pause</code>, <code>resume</code>, <code>history</code> and <code>wait</code>. <a href="https://github.com/SnibTech/region-watch/blob/main/TECHNICAL.md#from-the-command-line-for-scripts-and-agents">The full list</a>.</p>
+      </div>
+    </details>
   </div>
 </section>
 
