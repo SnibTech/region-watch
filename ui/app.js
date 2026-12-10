@@ -1042,6 +1042,20 @@ $('#history').addEventListener('change', (e) => {
 
 // ---------- Settings ----------
 
+// The "i" beside a setting that has more to say than its one line, and the words it opens
+// under the row. Which ones are open is kept here, so a redraw leaves them as they were.
+const infoOpen = new Set();
+const info = (key, about) => `<button type="button" class="info" data-info="${key}" aria-label="About ${about}" aria-expanded="${infoOpen.has(key)}" aria-controls="info-${key}">i</button>`;
+const infoText = (key, html) => `<p class="small muted hint under" id="info-${key}"${infoOpen.has(key) ? '' : ' hidden'}>${html}</p>`;
+function setInfo(key, open) {
+  if (open) infoOpen.add(key); else infoOpen.delete(key);
+  const b = $(`#settings [data-info="${key}"]`);
+  if (!b) return;
+  b.setAttribute('aria-expanded', String(open));
+  const text = $(`#info-${key}`);
+  text.hidden = !open || !text.textContent;
+}
+
 function renderSettings() {
   const s = state.settings;
   // a path the way this system writes it, whatever it was put together from
@@ -1052,22 +1066,24 @@ function renderSettings() {
     <h2>General</h2>
     <div class="checks">
       <label class="check"><input type="checkbox" data-key="autostart"${s.autostart ? ' checked' : ''}> Start when I sign in</label>
-      <label class="check"><input type="checkbox" data-key="keepInTray"${s.keepInTray ? ' checked' : ''}> Keep watching ${state.tray === false ? '' : `in the ${state.platform === 'macos' ? 'menu bar' : 'tray'} `}when the window is closed</label>
-      ${state.tray === false ? `<div class="small muted hint under"><p>Closing the window only minimises it here.</p>${more('tray', 'More', 'This desktop shows no tray icons. To quit Region Watch, untick this and close the window.')}</div>` : ''}
+      <div class="with-info"><label class="check"><input type="checkbox" data-key="keepInTray"${s.keepInTray ? ' checked' : ''}> Keep watching ${state.tray === false ? '' : `in the ${state.platform === 'macos' ? 'menu bar' : 'tray'} `}when the window is closed</label>${state.tray === false ? info('tray', 'keeping on watching when the window is closed') : ''}</div>
+      ${state.tray === false ? `<p class="small muted hint under">Closing the window only minimises it here.</p>${infoText('tray', 'This desktop shows no tray icons. To quit Region Watch, untick this and close the window.')}` : ''}
       <label class="check"><input type="checkbox" data-key="notifications"${s.notifications ? ' checked' : ''}> Desktop notifications</label>
     </div>
     <h2>Phone and other devices</h2>
     <div class="checks">
-      <label class="check"><input type="checkbox" data-key="remote" id="s-remote"${s.remote ? ' checked' : ''} disabled> Show on my other devices over Tailscale</label>
-      <div class="small muted hint under"><p id="remote-note">Looking for Tailscale…</p><span id="remote-more" hidden>${more('remote', 'More', '')}</span></div>
+      <div class="with-info"><label class="check"><input type="checkbox" data-key="remote" id="s-remote"${s.remote ? ' checked' : ''} disabled> Show on my other devices over Tailscale</label>${info('remote', 'showing on my other devices')}</div>
+      <p class="small muted hint under" id="remote-note">Looking for Tailscale…</p>
+      ${infoText('remote', '')}
       <div class="folder under" id="remote-url" hidden><span class="path"><bdi></bdi></span>
         <button type="button" class="btn small" data-do="copy">Copy</button><button type="button" class="btn small" data-do="test">Test</button></div>
-      <div class="qr under" id="remote-qr" hidden><img alt="The address as a QR code" width="132" height="132"><div class="small muted hint"><p>Point your phone's camera here.</p>${more('qr', 'More', 'Be signed in to Tailscale on the phone, then press <b>Turn on notifications</b> at the top of the page. On an iPhone or iPad first add the page to the Home Screen (Share, then Add to Home Screen) and open it from there.')}</div></div>
+      <div class="qr under" id="remote-qr" hidden><img alt="The address as a QR code" width="132" height="132"><div class="with-info"><p class="small muted hint">Point your phone's camera here.</p>${info('qr', 'the QR code')}</div>${infoText('qr', 'Be signed in to Tailscale on the phone, then press <b>Turn on notifications</b> at the top of the page. On an iPhone or iPad first add the page to the Home Screen (Share, then Add to Home Screen) and open it from there.').replace(' under"', '"')}</div>
     </div>
     <h2>Command line and agents</h2>
     <div class="checks">
-      <label class="check"><input type="checkbox" data-key="cli"${s.cli ? ' checked' : ''}> Let command line tools and agents on this computer use Region Watch</label>
-      <div class="small muted hint under"><p>Programs running as you can make, pause and read watches.</p>${more('cli', 'More', 'They can read the pictures of changes too. They cannot make Region Watch send or run anything, and cannot edit or delete a watch, an action or a setting.')}</div>
+      <div class="with-info"><label class="check"><input type="checkbox" data-key="cli"${s.cli ? ' checked' : ''}> Let command line tools and agents on this computer use Region Watch</label>${info('cli', 'the command line and agents')}</div>
+      <p class="small muted hint under">Programs running as you can make, pause and read watches.</p>
+      ${infoText('cli', 'They can read the pictures of changes too. They cannot make Region Watch send or run anything, and cannot edit or delete a watch, an action or a setting.')}
       ${s.cli && state.setup ? `<details class="more setup under" data-k="agent"><summary>Connect an agent</summary>
         <p>Run a line once in a terminal. The agent then starts the server by itself; Region Watch has to be running.</p>
         ${state.setup.agents.map((a, n) => `<div class="agent"><div class="agent-top"><b>${esc(a.name)}</b><button type="button" class="btn small" data-do="copy-setup" data-n="${n}" aria-label="Copy the line for ${esc(a.name)}">Copy</button></div><code>${esc(a.line)}</code></div>`).join('')}
@@ -1108,8 +1124,9 @@ function showRemote(info) {
   const rest = !ready || info.error || (box.checked && !info.url) ? ''
     : on ? 'Open this address on a phone or another computer that is signed in to Tailscale as you. Nobody else can open it.'
     : 'Tick this to see the watches and changes in a browser on your own devices, with notifications there. Never on the open internet.';
-  $('#remote-more').hidden = !rest;
-  $('#remote-more p').textContent = rest;
+  $('#info-remote').textContent = rest;
+  $('#settings [data-info="remote"]').hidden = !rest;
+  setInfo('remote', infoOpen.has('remote'));
   $('#remote-url').hidden = !on;
   $('#remote-url bdi').textContent = info.url || '';
   $('#remote-qr').hidden = true;
@@ -1130,7 +1147,15 @@ $('#settings').addEventListener('change', async (e) => {
   if (key === 'remote') { remoteInfo = null; e.target.disabled = true; $('#remote-note').textContent = e.target.checked ? 'Starting…' : 'Stopping…'; }
   try { await call('save_settings', { settings }); } finally { await refresh(); }
 });
+// Esc closes what an "i" opened.
+$('#settings').addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || !infoOpen.size) return;
+  for (const key of [...infoOpen]) setInfo(key, false);
+  e.preventDefault();
+});
 $('#settings').addEventListener('click', async (e) => {
+  const i = e.target.closest('[data-info]');
+  if (i) return setInfo(i.dataset.info, !infoOpen.has(i.dataset.info));
   const b = e.target.closest('[data-do]');
   if (!b) return;
   if (b.dataset.do === 'open') call('open_folder', { id: null });
