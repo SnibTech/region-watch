@@ -20,14 +20,17 @@
 <p id="note" class="note" hidden></p>
 <p id="push-note" class="note" hidden></p>
 <main>
-  <section>
+  <section id="front">
     <h2>Watches</h2>
     <div id="watches" class="list"><p class="muted">Loading…</p></div>
   </section>
-  <section>
-    <div class="head"><h2 id="recent-title">Recent changes</h2><div id="tools" class="tools" role="group" aria-labelledby="recent-title"></div></div>
+  <section id="one" hidden>
+    <a id="back" href="./">‹ Watches</a>
+    <div id="watch" class="list"></div>
+    <div class="head"><h2 id="recent-title">Changes</h2><div id="tools" class="tools" role="group" aria-labelledby="recent-title"></div></div>
     <div id="sure"></div>
     <div id="recent" class="list"></div>
+    <button type="button" id="older" hidden>Show older</button>
   </section>
 </main>
 <script src="remote.js"></script>

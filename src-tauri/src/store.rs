@@ -463,6 +463,19 @@ pub fn read_events(dir: &Path, limit: usize) -> Vec<Event> {
     last_lines(&dir.join(LOG), limit).iter().filter_map(|l| serde_json::from_str(l).ok()).collect()
 }
 
+/// How many changes the watch in `dir` has in its log.
+pub fn count_events(dir: &Path) -> usize {
+    std::fs::read(dir.join(LOG)).map(|bytes| bytes.split(|b| *b == b'\n').filter(|l| !l.iter().all(u8::is_ascii_whitespace)).count()).unwrap_or(0)
+}
+
+/// One page of the changes of the watch in `dir`, newest first: at most `limit` of those
+/// older than `before` (all, from the newest, when it is None), and whether older ones are left.
+pub fn events_page(dir: &Path, before: Option<i64>, limit: usize) -> (Vec<Event>, bool) {
+    let mut older = read_events(dir, usize::MAX).into_iter().filter(|e| before.is_none_or(|t| e.time < t));
+    let page: Vec<Event> = older.by_ref().take(limit).collect();
+    (page, older.next().is_some())
+}
+
 /// Removes changes older than `keep_days` from every watch folder under `folder`, with their
 /// pictures, and the oldest ones of a watch that has more than `MOST_EVENTS` changes or more
 /// than `MOST_BYTES` of pictures. Only files this app named in a log are deleted.

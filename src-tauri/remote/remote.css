@@ -73,3 +73,21 @@ figcaption { margin-bottom: 4px; font-size: 11px; font-weight: 600; color: var(-
 .pair-row { display: flex; gap: 8px; }
 .pair-row input { flex: 1; min-width: 0; min-height: 44px; padding: 0 12px; border-radius: 8px; border: 1px solid #6E7682; background: var(--well); color: var(--text); font: inherit; }
 .pair-row button { min-height: 44px; padding: 0 16px; border-radius: 8px; border: 1px solid var(--line); background: var(--raised); font-weight: 600; }
+/* a watch on the front page: the way into its own page, then its state and its switch */
+.card.w { grid-template-columns: minmax(0, 1fr) auto; }
+.card.w .go { display: grid; grid-template-columns: 72px minmax(0, 1fr); align-items: center; column-gap: 12px; min-height: 52px; color: inherit; text-decoration: none; border-radius: 6px; }
+.card.w .side { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+/* the switch that says whether a watch notifies this browser */
+.bell { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 4px; border: 0; border-radius: 8px; background: none; color: var(--muted); }
+.bell i { position: relative; width: 36px; height: 20px; border-radius: 999px; background: var(--raised); border: 1px solid #6E7682; }
+.bell i::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--muted); transition: left 0.12s; }
+.bell[aria-checked="true"] { color: var(--amber-text); }
+.bell[aria-checked="true"] i { background: var(--amber); border-color: var(--amber); }
+.bell[aria-checked="true"] i::after { left: 18px; background: var(--amber-ink); }
+.bell.wide { width: 100%; padding: 0 12px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); color: var(--text); }
+.bell.wide span { flex: 1; text-align: left; }
+#back { display: inline-flex; align-items: center; min-height: 44px; margin: -8px 0 4px; color: var(--amber-text); font-weight: 600; text-decoration: none; }
+#one { display: flex; flex-direction: column; }
+#one .head { margin-top: 16px; }
+#older { align-self: center; min-height: 44px; margin-top: 8px; padding: 0 16px; border-radius: 8px; border: 1px solid var(--line); background: var(--raised); font-weight: 600; }
+@media (prefers-reduced-motion: reduce) { .bell i::after { transition: none; } }

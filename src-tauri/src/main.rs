@@ -604,7 +604,13 @@ fn look(app: &AppHandle, shared: &App, cfg: &Config, folder: &std::path::Path, w
         if on_phone {
             // The browsers on other devices too. Their push services can be slow: not on this thread.
             let (shared, url) = (shared.clone(), format!("./?watch={}&t={time}", w.id));
-            std::thread::spawn(move || shared.push.send_all(&title, &body, &url, &shared.pairing.ids(store::now_ms())));
+            let watch = w.id.clone();
+            std::thread::spawn(move || {
+                // to the paired browsers that may see this watch and did not switch it off
+                let devices = shared.pairing.devices(store::now_ms());
+                let ids: Vec<String> = devices.iter().map(|d| d.id.clone()).collect();
+                shared.push.send_for(&watch, &title, &body, &url, &ids, &|device| devices.iter().any(|d| d.id == device && d.sees(&watch)))
+            });
         }
     }
     {
@@ -757,6 +763,9 @@ fn delete_watch(app: AppHandle, shared: State<App>, id: String) -> Result<(), St
     shared.config.held().watches.retain(|w| w.id != id);
     shared.status.held().remove(&id);
     shared.save()?;
+    // nothing about it is kept for the page's browsers either
+    shared.pairing.forget_watch(&id, store::now_ms());
+    shared.push.forget_watch(&id);
     let _ = app.emit("state", ());
     Ok(())
 }
@@ -966,10 +975,11 @@ fn remote_status(shared: State<App>) -> serde_json::Value {
 /// "#", as text and as a QR code (an SVG picture as a data URL) to point a camera at. The
 /// part after "#" stays in the browser: it is not in any request and so in nobody's log.
 /// A code made before is no good from now on. Nothing of this is written down or logged.
+/// `watches` are the watches the browser will see, by id; none given means all of them.
 #[tauri::command]
-fn pair_start(shared: State<App>) -> Result<serde_json::Value, String> {
+fn pair_start(shared: State<App>, watches: Option<Vec<String>>) -> Result<serde_json::Value, String> {
     let url = shared.remote.held().url.clone().ok_or("The page is not on.")?;
-    let code = shared.pairing.new_code(store::now_ms())?;
+    let code = shared.pairing.new_code_for(store::now_ms(), watches.map(|list| existing(&shared, list)))?;
     let (url, qr) = pair_address(&url, &code)?;
     Ok(json!({ "url": url, "qr": qr, "left": pair::CODE_LIFE_MS }))
 }
@@ -980,6 +990,23 @@ fn pair_address(page: &str, code: &str) -> Result<(String, String), String> {
     let url = format!("{}/#pair={code}", page.trim_end_matches('/'));
     let svg = qrcode::QrCode::new(url.as_bytes()).map_err(|e| e.to_string())?.render::<qrcode::render::svg::Color>().min_dimensions(180, 180).quiet_zone(true).build();
     Ok((url, format!("data:image/svg+xml;base64,{}", base64::engine::general_purpose::STANDARD.encode(svg))))
+}
+
+/// Only ids of watches there are, each once.
+fn existing(shared: &App, list: Vec<String>) -> Vec<String> {
+    let cfg = shared.config.held();
+    cfg.watches.iter().map(|w| w.id.clone()).filter(|id| list.contains(id)).collect()
+}
+
+/// Changes which watches a browser sees: the paired browser `id`, or with no `id` the one
+/// that will take the code that is showing. `watches` none means all of them.
+#[tauri::command]
+fn pair_access(shared: State<App>, id: Option<String>, watches: Option<Vec<String>>) -> bool {
+    let watches = watches.map(|list| existing(&shared, list));
+    match id {
+        Some(id) => shared.pairing.set_access(&id, watches, store::now_ms()),
+        None => shared.pairing.code_access(watches),
+    }
 }
 
 /// Takes the code back that "Pair a device" is showing.
@@ -993,7 +1020,7 @@ fn pair_stop(shared: State<App>) {
 #[tauri::command]
 fn pair_state(shared: State<App>) -> serde_json::Value {
     let now = store::now_ms();
-    let devices: Vec<_> = shared.pairing.devices(now).iter().map(|d| json!({ "id": d.id, "name": d.name, "paired": d.paired, "seen": d.seen })).collect();
+    let devices: Vec<_> = shared.pairing.devices(now).iter().map(|d| json!({ "id": d.id, "name": d.name, "paired": d.paired, "seen": d.seen, "watches": d.watches })).collect();
     json!({ "left": shared.pairing.code_left(now), "devices": devices })
 }
 
@@ -1952,6 +1979,7 @@ fn main() {
             remote_test,
             pair_start,
             pair_stop,
+            pair_access,
             pair_state,
             pair_forget,
             check_update,

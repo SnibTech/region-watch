@@ -187,12 +187,13 @@ static DELETED_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// notifications. The request is a list of at most `MOST_AT_ONCE` pairs of a watch's id and
 /// the time of one change, and nothing but those ids is used of it. A pair counts only when
 /// the watch exists and the change is in its log; the others are answered as not found.
+/// `sees` says which watches the asking browser may see; the others do not exist for it.
 /// Each deletion is written down with its time. A request that would go over what a minute
 /// allows is refused whole: nothing of it is deleted.
 ///
 /// Answers the status and, for 200 and 500, JSON: how many were deleted, which were not
 /// found, and which could not be deleted.
-fn delete_some(shared: &Shared, body: &str) -> (u16, String) {
+fn delete_some(shared: &Shared, body: &str, sees: &dyn Fn(&str) -> bool) -> (u16, String) {
     let bad = || (400, "Bad request".to_string());
     let Ok(asked) = serde_json::from_str::<serde_json::Value>(body) else { return bad() };
     let Some(list) = asked["changes"].as_array().filter(|l| !l.is_empty() && l.len() <= MOST_AT_ONCE) else { return bad() };
@@ -207,7 +208,8 @@ fn delete_some(shared: &Shared, body: &str) -> (u16, String) {
         }
     }
     let folder = shared.folder();
-    let names: std::collections::HashMap<String, String> = shared.config.held().watches.iter().map(|w| (w.id.clone(), w.name.clone())).collect();
+    // the watches there are for this browser: one it may not see is treated, from here on, exactly as one that does not exist
+    let names: std::collections::HashMap<String, String> = shared.config.held().watches.iter().filter(|w| sees(&w.id)).map(|w| (w.id.clone(), w.name.clone())).collect();
     let said = |pairs: &[(&str, i64)]| pairs.iter().map(|(watch, time)| json!({ "watch": watch, "time": time })).collect::<Vec<_>>();
     let (found, missing): (Vec<(&str, i64)>, Vec<(&str, i64)>) = pairs.iter().partition(|(watch, time)| names.contains_key(*watch) && store::has_event(&folder.join(watch), *time));
     if found.is_empty() {
@@ -311,35 +313,52 @@ fn text(request: Request, code: u16, body: &str) {
     reply(request, code, "text/plain; charset=utf-8", body.as_bytes().to_vec(), "no-store");
 }
 
-/// What the page shows: every watch with how it is doing, and the newest changes of all.
-fn state(shared: &Shared) -> serde_json::Value {
+/// The changes of a watch the page gets in one answer. Older ones are asked for page by page.
+const CHANGES_A_PAGE: usize = 30;
+
+/// One watch as the page shows it. `off` are the watches this browser switched its
+/// notifications off for; None when it has no notifications on.
+fn watch_said(shared: &Shared, w: &store::Watch, folder: &Path, off: &Option<Vec<String>>) -> serde_json::Value {
+    let s = shared.status.held().get(&w.id).cloned().unwrap_or_default();
+    let how = if !w.enabled || shared.paused_all.load(Ordering::Relaxed) {
+        "paused"
+    } else if s.waiting {
+        "waiting"
+    } else if s.error.is_some() {
+        "problem"
+    } else {
+        "watching"
+    };
+    // of a watch's actions only the kind is told here: never an address, a program or its arguments
+    let does: Vec<&str> = w.trigger.actions.iter().map(|a| a.word()).collect();
+    let dir = folder.join(&w.id);
+    // the last change from the log, so it is known after a restart too
+    let last = store::read_events(&dir, 1).first().map(|e| e.time);
+    json!({ "id": w.id, "name": w.name, "window": w.window.as_ref().map(|t| &t.app), "status": how, "note": s.error, "lastChange": last, "changes": store::count_events(&dir), "does": does,
+        "alerts": w.notify, "notify": off.as_ref().map(|off| !off.contains(&w.id)) })
+}
+
+/// What the front page shows: the watches this browser may see, each with how it is doing,
+/// its last change and how many changes it has. No change of any watch is in it.
+fn state(shared: &Shared, sees: &dyn Fn(&str) -> bool, off: Option<Vec<String>>) -> serde_json::Value {
     let cfg = shared.config.held().clone();
-    let status = shared.status.held().clone();
     let folder = PathBuf::from(&cfg.settings.folder);
-    let mut recent: Vec<Event> = cfg.watches.iter().flat_map(|w| store::read_events(&folder.join(&w.id), 20)).collect();
-    recent.sort_by_key(|e| -e.time);
-    recent.truncate(40);
-    let paused = shared.paused_all.load(Ordering::Relaxed);
-    let watches: Vec<_> = cfg
-        .watches
-        .iter()
-        .map(|w| {
-            let s = status.get(&w.id).cloned().unwrap_or_default();
-            let how = if !w.enabled || paused {
-                "paused"
-            } else if s.waiting {
-                "waiting"
-            } else if s.error.is_some() {
-                "problem"
-            } else {
-                "watching"
-            };
-            // of a watch's actions only the kind is told here: never an address, a program or its arguments
-            let does: Vec<&str> = w.trigger.actions.iter().map(|a| a.word()).collect();
-            json!({ "id": w.id, "name": w.name, "window": w.window.as_ref().map(|t| &t.app), "status": how, "note": s.error, "lastChange": s.last_change, "does": does })
-        })
-        .collect();
-    json!({ "watches": watches, "recent": recent, "now": store::now_ms() })
+    let watches: Vec<_> = cfg.watches.iter().filter(|w| sees(&w.id)).map(|w| watch_said(shared, w, &folder, &off)).collect();
+    json!({ "watches": watches, "notifications": off.is_some(), "now": store::now_ms() })
+}
+
+/// One watch's own page: the watch, and one page of its changes, the newest first or the
+/// ones older than `before`. None for a watch that does not exist or that this browser may
+/// not see: the two are not told apart.
+fn one_watch(shared: &Shared, id: &str, sees: &dyn Fn(&str) -> bool, off: Option<Vec<String>>, before: Option<i64>) -> Option<serde_json::Value> {
+    if !plain(id) || !sees(id) {
+        return None;
+    }
+    let cfg = shared.config.held().clone();
+    let w = cfg.watches.iter().find(|w| w.id == id)?;
+    let folder = PathBuf::from(&cfg.settings.folder);
+    let (changes, more) = store::events_page(&folder.join(id), before, CHANGES_A_PAGE);
+    Some(json!({ "watch": watch_said(shared, w, &folder, &off), "notifications": off.is_some(), "changes": changes, "more": more, "now": store::now_ms() }))
 }
 
 /// The path inside the page that the request asks for, or how to turn it away.
@@ -388,9 +407,14 @@ fn answer(mut request: Request, shared: &Shared, path: &str) {
     let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
     // Which browser this is, by its cookie. One that is not paired gets none of what follows.
     let token = header(&request, "Cookie").and_then(|line| cookie(line, COOKIE)).map(str::to_string);
-    let Some((device, renew)) = token.as_deref().and_then(|t| shared.pairing.known(t, store::now_ms())) else {
+    let Some(known) = token.as_deref().and_then(|t| shared.pairing.known(t, store::now_ms())) else {
         return unpaired(request, shared, &parts);
     };
+    let (device, renew) = (known.id.clone(), known.renew);
+    // What this browser may see is settled here from its cookie. A watch it may not see
+    // gets, on every route, the answer a watch that does not exist gets.
+    let sees = |watch: &str| known.sees(watch);
+    let before = request.url().split_once('?').and_then(|(_, query)| query.split('&').find_map(|pair| pair.strip_prefix("before="))).and_then(|t| t.parse::<i64>().ok());
     // a cookie that is a day old is sent again, so a browser that keeps coming stays paired
     let again = |renew: bool| token.as_deref().filter(|_| renew).map(cookie_line);
     let page = "no-cache";
@@ -401,13 +425,32 @@ fn answer(mut request: Request, shared: &Shared, path: &str) {
         (Method::Get, ["sw.js"]) => reply(request, 200, "text/javascript; charset=utf-8", WORKER.into(), page),
         (Method::Get, ["manifest.webmanifest"]) => reply(request, 200, "application/manifest+json", MANIFEST.into(), page),
         (Method::Get, ["icon.png"]) => reply(request, 200, "image/png", ICON.to_vec(), "max-age=86400"),
-        (Method::Get, ["api", "state"]) => reply_with(request, 200, "application/json", state(shared).to_string().into_bytes(), "no-store", again(renew)),
+        (Method::Get, ["api", "state"]) => reply_with(request, 200, "application/json", state(shared, &sees, shared.push.off_for(&device)).to_string().into_bytes(), "no-store", again(renew)),
+        (Method::Get, ["api", "watch", id]) => match one_watch(shared, id, &sees, shared.push.off_for(&device), before) {
+            Some(said) => reply(request, 200, "application/json", said.to_string().into_bytes(), "no-store"),
+            None => text(request, 404, "Not found"),
+        },
+        (Method::Post, ["api", "notify"]) => {
+            // As below: only this page's own script can send the header.
+            if header(&request, "X-Region-Watch") != Some("1") {
+                return text(request, 403, "Not allowed");
+            }
+            let mut body = String::new();
+            let read = request.as_reader().take(1024).read_to_string(&mut body).is_ok();
+            let asked = serde_json::from_str::<serde_json::Value>(&body).ok().filter(|_| read);
+            let (Some(watch), Some(on)) = (asked.as_ref().and_then(|a| a["watch"].as_str()), asked.as_ref().and_then(|a| a["on"].as_bool())) else { return text(request, 400, "Bad request") };
+            if !plain(watch) || !sees(watch) || !shared.config.held().watches.iter().any(|w| w.id == watch) {
+                return text(request, 404, "Not found");
+            }
+            // the choice is kept with this browser's notifications: without those there is none
+            if shared.push.set_watch(&device, watch, on) { text(request, 200, "ok") } else { text(request, 409, "Notifications are off in this browser") }
+        }
         (Method::Get, ["api", "push-key"]) => match shared.push.public_key() {
             Ok(key) => text(request, 200, &key),
             Err(e) => text(request, 500, &e),
         },
         (Method::Get, ["pic", dir, file]) => {
-            let bytes = picture_path(&shared.folder(), dir, file).and_then(|p| std::fs::read(p).ok());
+            let bytes = Some(()).filter(|_| sees(dir)).and_then(|_| picture_path(&shared.folder(), dir, file)).and_then(|p| std::fs::read(p).ok());
             match bytes {
                 // A change's pictures never change; the small picture of a watch does.
                 Some(bytes) => reply(request, 200, "image/png", bytes, if *file == "thumb.png" { "no-cache" } else { "max-age=31536000, immutable" }),
@@ -440,7 +483,7 @@ fn answer(mut request: Request, shared: &Shared, path: &str) {
             if request.as_reader().take(8192).read_to_string(&mut body).is_err() {
                 return text(request, 400, "Bad request");
             }
-            match delete_some(shared, &body) {
+            match delete_some(shared, &body, &sees) {
                 (code @ (200 | 500), said) => reply(request, code, "application/json", said.into_bytes(), "no-store"),
                 (code, said) => text(request, code, &said),
             }
@@ -535,17 +578,19 @@ mod tests {
         let pictures = dir.join("pictures");
         let (mut config, _, _) = store::load_config(&dir.join("config.json"), &pictures.to_string_lossy());
         let now = store::now_ms();
-        for (id, name, colour, minutes) in [("w1", "Build status", [40u8, 160, 90, 255], vec![4i64, 31, 58, 75, 1500]), ("w2", "Download window", [60, 90, 200, 255], vec![9, 44, 1560])] {
+        for (id, name, colour, minutes) in [("w1", "Build status", [40u8, 160, 90, 255], vec![4i64, 31, 58, 75, 1500]), ("w2", "Download window", [60, 90, 200, 255], vec![9, 44, 1560]), ("w3", "Server log", [170, 120, 40, 255], (1..=40).map(|i| i * 13).collect())] {
             let folder = pictures.join(id);
             std::fs::create_dir_all(&folder).unwrap();
             let picture = |shade: u8| image::RgbaImage::from_pixel(120, 80, image::Rgba([colour[0].saturating_add(shade), colour[1], colour[2], 255]));
             picture(0).save(folder.join("thumb.png")).unwrap();
             config.watches.push(store::Watch { id: id.into(), name: name.into(), x: 0, y: 0, w: 120, h: 80, interval_ms: 2000, threshold: 1.5, ignore_faint: true, quiet_s: 30, notify: true, enabled: true, window: None, trigger: Default::default() });
+            let mut minutes = minutes;
+            minutes.sort_by_key(|m| -m); // the oldest first, as a log is written
             for (n, min) in minutes.iter().enumerate() {
                 let t = now - min * 60_000;
                 picture(0).save(folder.join(format!("{t}_before.png"))).unwrap();
                 picture(60).save(folder.join(format!("{t}_after.png"))).unwrap();
-                store::append_event(&folder, &Event { time: t, watch: id.into(), name: name.into(), percent: 1.5 + 7.0 * n as f32, before: format!("{t}_before.png"), after: format!("{t}_after.png"), bbox: None, w: 120, h: 80, notified: true, quiet: false, skipped: None }).unwrap();
+                store::append_event(&folder, &Event { time: t, watch: id.into(), name: name.into(), percent: 1.5 + 7.0 * (n % 9) as f32, before: format!("{t}_before.png"), after: format!("{t}_after.png"), bbox: None, w: 120, h: 80, notified: true, quiet: false, skipped: None }).unwrap();
             }
         }
         let secret = "0123456789abcdef0123456789abcdef";
@@ -557,8 +602,11 @@ mod tests {
         // id of the browser to remove or nothing for all, and `devices` lists who is paired.
         while !dir.join("stop").exists() {
             std::thread::sleep(std::time::Duration::from_millis(200));
-            if std::fs::remove_file(dir.join("want-code")).is_ok() {
-                std::fs::write(dir.join("code"), shared.pairing.new_code(store::now_ms()).unwrap()).unwrap();
+            // `want-code` holds the ids of the watches the browser may see, with commas, or nothing for all
+            if let Ok(only) = std::fs::read_to_string(dir.join("want-code")) {
+                let _ = std::fs::remove_file(dir.join("want-code"));
+                let watches = Some(only.trim()).filter(|o| !o.is_empty()).map(|o| o.split(',').map(str::to_string).collect());
+                std::fs::write(dir.join("code"), shared.pairing.new_code_for(store::now_ms(), watches).unwrap()).unwrap();
             }
             if let Ok(id) = std::fs::read_to_string(dir.join("want-forget")) {
                 match id.trim() {
@@ -716,7 +764,9 @@ mod tests {
         assert_eq!((noted()[0]["watch"].as_str(), noted()[0]["change"].as_i64(), noted()[0]["name"].as_str()), (Some("w1"), Some(200), Some("Build status")));
         assert!(noted()[0]["time"].as_i64().unwrap() > 1_700_000_000_000);
         let state: serde_json::Value = serde_json::from_str(&get("/api/state", "").1).unwrap();
-        assert_eq!(state["recent"].as_array().unwrap().iter().map(|e| e["time"].as_i64().unwrap()).collect::<Vec<_>>(), vec![300, 100], "the page's list follows");
+        assert_eq!((state["watches"][0]["changes"].as_i64(), state["watches"][0]["lastChange"].as_i64()), (Some(2), Some(300)), "the page's list follows");
+        let page: serde_json::Value = serde_json::from_str(&get("/api/watch/w1", "").1).unwrap();
+        assert_eq!(page["changes"].as_array().unwrap().iter().map(|e| e["time"].as_i64().unwrap()).collect::<Vec<_>>(), vec![300, 100]);
 
         // several at once, of two watches, one named twice, two that are not there
         let w2 = pictures.join("w2");
@@ -914,6 +964,126 @@ mod tests {
         // ---- forget all
         shared.pairing.forget_all();
         unpaired(&second, "after Forget all devices");
+        drop(web);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The page is scoped by watch: a front list without any change in it, one page per
+    /// watch that goes through its log, and for each paired browser its own watches (a
+    /// watch it may not see does not exist for it, on any route) and its own choice of
+    /// which watches notify it.
+    #[test]
+    fn each_browser_gets_its_own_watches_and_nothing_of_the_others() {
+        let dir = std::env::temp_dir().join(format!("region-watch-scoped-{}", store::now_ms()));
+        let pictures = dir.join("pictures");
+        let (mut config, _, _) = store::load_config(&dir.join("config.json"), &pictures.to_string_lossy());
+        for (id, name, changes) in [("w1", "Build status", 35i64), ("w2", "Door", 2)] {
+            let folder = pictures.join(id);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("thumb.png"), format!("thumb-{id}")).unwrap();
+            for t in 1..=changes {
+                let t = t * 100;
+                store::append_event(&folder, &Event { time: t, watch: id.into(), name: name.into(), percent: 2.0, before: format!("{t}_before.png"), after: format!("{t}_after.png"), bbox: None, w: 10, h: 10, notified: true, quiet: false, skipped: None }).unwrap();
+                std::fs::write(folder.join(format!("{t}_after.png")), format!("after-{id}-{t}")).unwrap();
+            }
+            config.watches.push(store::Watch { id: id.into(), name: name.into(), x: 0, y: 0, w: 30, h: 20, interval_ms: 2000, threshold: 1.5, ignore_faint: true, quiet_s: 30, notify: id == "w1", enabled: true, window: None, trigger: Default::default() });
+        }
+        let shared = shared_in(&dir, config);
+        let web = Web::start_on(shared.clone(), Some("someone@example.com".into()), "5ec2e7".into(), 0).unwrap();
+        let port = web.server.server_addr().to_ip().unwrap().port();
+        let now = store::now_ms();
+        // two paired browsers: one for all watches, one for w1 only
+        let all = shared.pairing.exchange(&shared.pairing.new_code(now).unwrap(), "", now).unwrap();
+        let one = shared.pairing.exchange(&shared.pairing.new_code_for(now, Some(vec!["w1".into()])).unwrap(), "", now).unwrap();
+        let send = |method: &str, path: &str, token: &str, extra: &str, body: &str| ask(port, &format!("{method} /5ec2e7{path} HTTP/1.1\r\nHost: pc.example.ts.net:8443\r\nConnection: close\r\nTailscale-User-Login: someone@example.com\r\nCookie: {COOKIE}={token}\r\nContent-Length: {}\r\n{extra}\r\n{body}", body.len()));
+        let get = |path: &str, token: &str| send("GET", path, token, "", "");
+        let json_of = |(code, body): (u16, String)| { assert_eq!(code, 200, "{body}"); serde_json::from_str::<serde_json::Value>(&body).unwrap() };
+        const MINE: &str = "X-Region-Watch: 1\r\nContent-Type: application/json\r\n";
+        let nothing = (404, "Not found".to_string());
+
+        // ---- A. the front page: the watches, none of their changes
+        let front = json_of(get("/api/state", &all));
+        assert!(front.get("recent").is_none(), "no mixed list of changes any more");
+        let listed = |v: &serde_json::Value| v["watches"].as_array().unwrap().iter().map(|w| (w["id"].as_str().unwrap().to_string(), w["changes"].as_i64().unwrap(), w["lastChange"].as_i64())).collect::<Vec<_>>();
+        assert_eq!(listed(&front), [("w1".to_string(), 35, Some(3500)), ("w2".to_string(), 2, Some(200))]);
+        assert!(!front.to_string().contains("_after.png"));
+        // one watch's page: its newest 30 changes, then the older ones, and only its own
+        let first = json_of(get("/api/watch/w1", &all));
+        let times = |v: &serde_json::Value| v["changes"].as_array().unwrap().iter().map(|e| e["time"].as_i64().unwrap()).collect::<Vec<_>>();
+        assert_eq!((first["watch"]["name"].as_str(), times(&first).len(), times(&first)[0], times(&first)[29], first["more"].as_bool()), (Some("Build status"), 30, 3500, 600, Some(true)));
+        assert!(first["changes"].as_array().unwrap().iter().all(|e| e["watch"] == "w1"));
+        let second = json_of(get("/api/watch/w1?before=600", &all));
+        assert_eq!((times(&second), second["more"].as_bool()), (vec![500, 400, 300, 200, 100], Some(false)));
+        assert_eq!(times(&json_of(get("/api/watch/w1?before=100", &all))), Vec::<i64>::new());
+        assert_eq!(times(&json_of(get("/api/watch/w2", &all))), [200, 100]);
+        for path in ["/api/watch/nobody", "/api/watch/..", "/api/watch/w1/x", "/api/watch"] {
+            assert_eq!(get(path, &all), nothing, "{path}");
+        }
+
+        // ---- C. the browser paired for w1 only: w2 does not exist for it
+        assert_eq!(listed(&json_of(get("/api/state", &one))), [("w1".to_string(), 35, Some(3500))]);
+        assert_eq!(times(&json_of(get("/api/watch/w1", &one))).len(), 30);
+        assert_eq!(get("/pic/w1/thumb.png", &one), (200, "thumb-w1".into()));
+        // every answer about w2 is the answer about a watch nobody has
+        for (hidden, unknown) in [("/api/watch/w2", "/api/watch/nobody"), ("/api/watch/w2?before=200", "/api/watch/nobody?before=200"), ("/pic/w2/thumb.png", "/pic/nobody/thumb.png"), ("/pic/w2/100_after.png", "/pic/nobody/100_after.png")] {
+            assert_eq!(get(hidden, &one), nothing, "{hidden}");
+            assert_eq!(get(hidden, &one), get(unknown, &one), "{hidden}");
+            assert_eq!(get(hidden, &all).0, 200, "{hidden} is there for the other browser");
+        }
+        let delete = |token: &str, body: &str| send("POST", "/api/delete", token, MINE, body);
+        let hidden = delete(&one, r#"{"changes":[{"watch":"w2","time":100}]}"#);
+        let unknown = delete(&one, r#"{"changes":[{"watch":"nobody","time":100}]}"#);
+        assert_eq!(hidden, (200, r#"{"deleted":0,"failed":[],"notFound":[{"time":100,"watch":"w2"}]}"#.to_string()));
+        assert_eq!(hidden.1.replace("w2", "nobody"), unknown.1, "told apart by nothing but the name that was asked for");
+        // together with one of its own: its own goes, the other stays
+        let mixed = json_of(delete(&one, r#"{"changes":[{"watch":"w1","time":100},{"watch":"w2","time":100}]}"#));
+        assert_eq!((mixed["deleted"].as_i64(), mixed["notFound"].to_string()), (Some(1), r#"[{"time":100,"watch":"w2"}]"#.to_string()));
+        assert!(store::has_event(&pictures.join("w2"), 100) && pictures.join("w2").join("100_after.png").exists() && !store::has_event(&pictures.join("w1"), 100));
+        assert!(!std::fs::read_to_string(dir.join(DELETED_LOG)).unwrap().contains("w2"));
+
+        // ---- B. which watches notify this browser
+        let notify = |token: &str, watch: &str, on: bool, extra: &str| send("POST", "/api/notify", token, extra, &json!({ "watch": watch, "on": on }).to_string());
+        assert_eq!(front["notifications"], false);
+        assert!(front["watches"][0]["notify"].is_null(), "no notifications in this browser, no choice");
+        assert_eq!((front["watches"][0]["alerts"].as_bool(), front["watches"][1]["alerts"].as_bool()), (Some(true), Some(false)), "whether the watch notifies at all is the watch's own setting");
+        assert_eq!(notify(&all, "w1", false, MINE).0, 409);
+        let subscribe = |token: &str, name: &str| {
+            use base64::Engine as _;
+            use web_push_native::jwt_simple::algorithms::{ECDSAP256PublicKeyLike as _, ES256KeyPair};
+            let key = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(ES256KeyPair::generate().public_key().public_key().to_bytes_uncompressed());
+            send("POST", "/api/subscribe", token, MINE, &json!({ "endpoint": format!("https://fcm.googleapis.com/fcm/send/{name}"), "keys": { "p256dh": key, "auth": "BwcHBwcHBwcHBwcHBwcHBw" }, "off": ["w1", "w2"] }).to_string()).0
+        };
+        assert_eq!((subscribe(&all, "all"), subscribe(&one, "one")), (200, 200));
+        let choice = |token: &str| json_of(get("/api/state", token))["watches"].as_array().unwrap().iter().map(|w| (w["id"].as_str().unwrap().to_string(), w["notify"].as_bool())).collect::<Vec<_>>();
+        assert_eq!(choice(&all), [("w1".to_string(), Some(true)), ("w2".to_string(), Some(true))], "all on to begin with, whatever the page sent along");
+        assert_eq!(notify(&all, "w1", false, "").0, 403, "only the page's own script");
+        assert_eq!((notify(&all, "w1", false, MINE).0, notify(&one, "w1", true, MINE).0), (200, 200));
+        assert_eq!(choice(&all), [("w1".to_string(), Some(false)), ("w2".to_string(), Some(true))]);
+        assert_eq!(choice(&one), [("w1".to_string(), Some(true))], "each browser has its own");
+        assert_eq!(json_of(get("/api/watch/w1", &all))["watch"]["notify"], false);
+        // a watch it may not see, and one nobody has: the same answer, and nothing is kept
+        assert_eq!(notify(&one, "w2", false, MINE), nothing);
+        assert_eq!(notify(&one, "nobody", false, MINE), nothing);
+        assert_eq!(notify(&all, "nobody", false, MINE), nothing);
+        assert_eq!(send("POST", "/api/notify", &all, MINE, r#"{"watch":"w1"}"#).0, 400);
+        // who would be told about a change of each watch
+        let devices = shared.pairing.devices(now);
+        let told = |watch: &str| {
+            let list: Vec<push::Subscription> = serde_json::from_str(&std::fs::read_to_string(dir.join("push-browsers.json")).unwrap()).unwrap();
+            let mut to: Vec<String> = list.iter().filter(|s| devices.iter().any(|d| d.id == s.device && d.sees(watch)) && !s.off.iter().any(|w| w == watch)).map(|s| s.endpoint.rsplit('/').next().unwrap().to_string()).collect();
+            to.sort();
+            to
+        };
+        assert_eq!((told("w1"), told("w2"), told("made-later")), (vec!["one".to_string()], vec!["all".to_string()], vec!["all".to_string()]));
+
+        // ---- C. changed in Settings: the same browser now sees w2 too, and then nothing
+        let id = devices.iter().find(|d| d.watches.is_some()).unwrap().id.clone();
+        assert!(shared.pairing.set_access(&id, None, now));
+        assert_eq!(get("/pic/w2/thumb.png", &one), (200, "thumb-w2".into()));
+        assert_eq!(listed(&json_of(get("/api/state", &one))).len(), 2);
+        assert!(shared.pairing.set_access(&id, Some(vec![]), now));
+        assert_eq!(listed(&json_of(get("/api/state", &one))), []);
+        assert_eq!((get("/api/watch/w1", &one), get("/pic/w1/thumb.png", &one)), (nothing.clone(), nothing.clone()));
         drop(web);
         let _ = std::fs::remove_dir_all(dir);
     }

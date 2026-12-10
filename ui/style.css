@@ -283,7 +283,16 @@ pre.shown { margin: 0; padding: 8px 10px; max-height: 220px; overflow: auto; bor
 #pairing > .link { align-self: flex-start; }
 .pair-head { margin-top: 6px; text-transform: uppercase; letter-spacing: 0.06em; font-size: 11px; }
 .devices { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
-.devices li { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 8px; background: var(--well); border: 1px solid var(--line); }
+.devices li { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px; border-radius: 8px; background: var(--well); border: 1px solid var(--line); }
+.dev-top { display: flex; align-items: center; gap: 8px; }
+.dev .link { align-self: flex-start; min-height: 24px; padding: 0; font-size: 12px; }
+input[type=radio] { appearance: none; -webkit-appearance: none; width: 20px; height: 20px; flex: none; margin: 0; border-radius: 50%; border: 1px solid var(--field-line); background: var(--well); cursor: pointer; }
+input[type=radio]:checked { border: 6px solid var(--amber); background: var(--amber-ink, #1A1406); }
+input[type=radio]:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+.access .check { min-height: 32px; }
+.access { margin: 0; padding: 0; border: 0; display: flex; flex-direction: column; gap: 2px; }
+.access legend { padding: 0; margin-bottom: 2px; }
+.access .ticks { display: flex; flex-direction: column; gap: 2px; padding-left: 30px; }
 .devices .dev { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .qr { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
 .qr img { flex: none; border-radius: 6px; background: #fff; }

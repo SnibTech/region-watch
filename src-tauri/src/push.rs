@@ -37,6 +37,10 @@ pub struct Subscription {
     /// Empty for one made before browsers were paired: those are told nothing any more.
     #[serde(default)]
     pub device: String,
+    /// The watches this browser does not want to be told about, by id. A watch that is not
+    /// here notifies it, so one made later does too.
+    #[serde(default)]
+    pub off: Vec<String>,
 }
 
 impl Subscription {
@@ -110,7 +114,15 @@ impl Push {
             return false;
         }
         let _guard = self.lock.held();
-        let mut list: Vec<_> = self.list().into_iter().filter(|s| s.endpoint != sub.endpoint).collect();
+        let all = self.list();
+        // the same browser again, with a new address or the old one: its choices stay
+        if let Some(before) = all.iter().find(|s| s.endpoint == sub.endpoint).or_else(|| all.iter().find(|s| s.device == sub.device)) {
+            sub.off = before.off.clone();
+        } else {
+            sub.off.clear();
+        }
+        // one address a paired browser
+        let mut list: Vec<_> = all.into_iter().filter(|s| s.endpoint != sub.endpoint && s.device != sub.device).collect();
         list.push(sub);
         let extra = list.len().saturating_sub(MOST);
         self.write(&list[extra..]);
@@ -121,6 +133,36 @@ impl Push {
         let _guard = self.lock.held();
         let list: Vec<_> = self.list().into_iter().filter(|s| s.endpoint != endpoint).collect();
         self.write(&list);
+    }
+
+    /// The watches the paired browser `device` switched off, or None when it has no
+    /// notifications on at all.
+    pub fn off_for(&self, device: &str) -> Option<Vec<String>> {
+        self.list().into_iter().find(|s| s.device == device).map(|s| s.off)
+    }
+
+    /// The paired browser `device` wants, or no longer wants, to be told about `watch`.
+    /// False when it has no notifications on.
+    pub fn set_watch(&self, device: &str, watch: &str, on: bool) -> bool {
+        let _guard = self.lock.held();
+        let mut list = self.list();
+        let Some(sub) = list.iter_mut().find(|s| s.device == device) else { return false };
+        sub.off.retain(|id| id != watch);
+        if !on {
+            sub.off.push(watch.to_string());
+        }
+        self.write(&list);
+        true
+    }
+
+    /// A watch is gone: no browser's choice about it is kept.
+    pub fn forget_watch(&self, watch: &str) {
+        let _guard = self.lock.held();
+        let mut list = self.list();
+        if list.iter().any(|s| s.off.iter().any(|id| id == watch)) {
+            list.iter_mut().for_each(|s| s.off.retain(|id| id != watch));
+            self.write(&list);
+        }
     }
 
     /// Forgets every browser that does not belong to one of the paired ones in `paired`.
@@ -137,8 +179,18 @@ impl Push {
     /// The others are forgotten, and so is one that is gone for good.
     /// `url` is where a tap on the notification leads, relative to the page. Returns how many were told.
     pub fn send_all(&self, title: &str, body: &str, url: &str, paired: &[String]) -> usize {
+        self.send(title, body, url, paired, &|_| true)
+    }
+
+    /// As `send_all`, about a change of `watch`: only to the browsers that may see that
+    /// watch (`sees`, asked with the paired browser's id) and did not switch it off.
+    pub fn send_for(&self, watch: &str, title: &str, body: &str, url: &str, paired: &[String], sees: &dyn Fn(&str) -> bool) -> usize {
+        self.send(title, body, url, paired, &|sub| wanted(sub, watch, sees))
+    }
+
+    fn send(&self, title: &str, body: &str, url: &str, paired: &[String], to: &dyn Fn(&Subscription) -> bool) -> usize {
         self.keep_only(paired);
-        let list = self.list();
+        let list: Vec<Subscription> = self.list().into_iter().filter(|s| to(s)).collect();
         if list.is_empty() {
             return 0;
         }
@@ -160,9 +212,47 @@ impl Push {
     }
 }
 
+/// Whether a browser is told about a change of `watch`: it may see the watch, and it did
+/// not switch the watch off for itself.
+fn wanted(sub: &Subscription, watch: &str, sees: &dyn Fn(&str) -> bool) -> bool {
+    sees(&sub.device) && !sub.off.iter().any(|id| id == watch)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_browser_chooses_the_watches_it_is_told_about() {
+        let dir = temp("choice");
+        let push = Push::new(dir.clone());
+        assert!(!push.set_watch("phone", "w1", false), "no notifications on, nothing to choose");
+        assert_eq!(push.off_for("phone"), None);
+        assert!(push.add(browser("https://fcm.googleapis.com/fcm/send/phone"), "phone") && push.add(browser("https://web.push.apple.com/tablet"), "tablet"));
+        assert_eq!(push.off_for("phone"), Some(vec![]), "every watch is on to begin with, also one made later");
+        assert!(push.set_watch("phone", "w1", false) && push.set_watch("phone", "w1", false) && push.set_watch("phone", "w2", false) && push.set_watch("phone", "w2", true));
+        assert_eq!((push.off_for("phone"), push.off_for("tablet")), (Some(vec!["w1".to_string()]), Some(vec![])));
+        // who is told about a change of w1, w2 and a watch made later; the tablet may not see w2
+        let sees_w2 = |device: &str| device != "tablet";
+        let told = |watch: &str, sees: &dyn Fn(&str) -> bool| push.list().iter().filter(|s| wanted(s, watch, sees)).map(|s| s.device.clone()).collect::<Vec<_>>();
+        assert_eq!(told("w1", &|_| true), ["tablet"]);
+        assert_eq!(told("w2", &sees_w2), ["phone"]);
+        assert_eq!(told("made-later", &|_| true), ["phone", "tablet"]);
+        // the page keeping the computer's list in step, or the browser's address changing, keeps the choice
+        assert!(push.add(browser("https://fcm.googleapis.com/fcm/send/phone"), "phone"));
+        assert!(push.add(browser("https://fcm.googleapis.com/fcm/send/phone-new"), "phone"));
+        assert_eq!(push.off_for("phone"), Some(vec!["w1".to_string()]));
+        assert_eq!(push.list().len(), 2, "one address a browser");
+        // a deleted watch is dropped
+        push.forget_watch("w1");
+        assert_eq!(push.off_for("phone"), Some(vec![]));
+        // notifications switched off and on again start with every watch on
+        push.set_watch("phone", "w2", false);
+        push.remove("https://fcm.googleapis.com/fcm/send/phone-new");
+        assert!(push.add(browser("https://fcm.googleapis.com/fcm/send/phone-3"), "phone"));
+        assert_eq!(push.off_for("phone"), Some(vec![]));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     fn temp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("region-watch-push-{name}-{}", crate::store::now_ms()));
@@ -173,7 +263,7 @@ mod tests {
     /// A subscription as a browser would send it, made with a fresh key.
     fn browser(endpoint: &str) -> Subscription {
         let key = ES256KeyPair::generate().public_key().public_key().to_bytes_uncompressed();
-        Subscription { endpoint: endpoint.into(), keys: Keys { p256dh: B64.encode(key), auth: B64.encode([7u8; 16]) }, device: String::new() }
+        Subscription { endpoint: endpoint.into(), keys: Keys { p256dh: B64.encode(key), auth: B64.encode([7u8; 16]) }, device: String::new(), off: Vec::new() }
     }
 
     /// The private key and the browsers' addresses and keys are nobody else's to read.
@@ -185,11 +275,11 @@ mod tests {
         let dir = temp("private").join("made-by-the-app");
         let push = Push::new(dir.clone());
         push.public_key().unwrap();
-        assert!(push.add(browser("https://fcm.googleapis.com/fcm/send/abc"), "d1"));
+        assert!(push.add(browser("https://fcm.googleapis.com/fcm/send/abc"), "https://fcm.googleapis.com/fcm/send/abc"));
         assert_eq!((mode(&dir), mode(&dir.join("push-key.json")), mode(&dir.join("push-browsers.json"))), (0o700, 0o600, 0o600));
         // a list an earlier version left open is tightened when it is next written
         std::fs::set_permissions(dir.join("push-browsers.json"), std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(push.add(browser("https://fcm.googleapis.com/fcm/send/def"), "d1"));
+        assert!(push.add(browser("https://fcm.googleapis.com/fcm/send/def"), "https://fcm.googleapis.com/fcm/send/def"));
         assert_eq!(mode(&dir.join("push-browsers.json")), 0o600);
         std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
     }
@@ -207,16 +297,16 @@ mod tests {
     fn only_real_push_addresses_are_kept_and_each_once() {
         let dir = temp("list");
         let push = Push::new(dir.clone());
-        assert!(push.add(browser("https://fcm.googleapis.com/fcm/send/abc"), "d1"));
-        assert!(push.add(browser("https://fcm.googleapis.com/fcm/send/abc"), "d1"), "the same browser again replaces itself");
-        assert!(push.add(browser("https://fcm.googleapis.com/fcm/send/def"), "d1"));
-        assert!(push.add(browser("https://updates.push.services.mozilla.com/wpush/v2/x"), "d1") && push.add(browser("https://db5p.notify.windows.com/w/?token=x"), "d1") && push.add(browser("https://web.push.apple.com/x"), "d1"));
+        assert!(push.add(browser("https://fcm.googleapis.com/fcm/send/abc"), "https://fcm.googleapis.com/fcm/send/abc"));
+        assert!(push.add(browser("https://fcm.googleapis.com/fcm/send/abc"), "https://fcm.googleapis.com/fcm/send/abc"), "the same browser again replaces itself");
+        assert!(push.add(browser("https://fcm.googleapis.com/fcm/send/def"), "https://fcm.googleapis.com/fcm/send/def"));
+        assert!(push.add(browser("https://updates.push.services.mozilla.com/wpush/v2/x"), "https://updates.push.services.mozilla.com/wpush/v2/x") && push.add(browser("https://db5p.notify.windows.com/w/?token=x"), "https://db5p.notify.windows.com/w/?token=x") && push.add(browser("https://web.push.apple.com/x"), "https://web.push.apple.com/x"));
         for known in ["https://updates.push.services.mozilla.com/wpush/v2/x", "https://db5p.notify.windows.com/w/?token=x", "https://web.push.apple.com/x"] {
             push.remove(known);
         }
         // a name of one's own can point anywhere, also back into the home network
         for bad in ["http://fcm.googleapis.com/fcm/send/x", "https://127.0.0.1/x", "https://localhost/x", "https://[::1]/x", "nonsense", "https://push.example.com/x", "https://fcm.googleapis.com.example.com/x", "https://evilnotify.windows.com/x", "https://notify.windows.com/x", "https://fcm.googleapis.com:8443/x", "https://router.lan/x"] {
-            assert!(!push.add(browser(bad), "d1"), "{bad}");
+            assert!(!push.add(browser(bad), bad), "{bad}");
         }
         let mut broken = browser("https://fcm.googleapis.com/fcm/send/ghi");
         broken.keys.auth = "short".into();

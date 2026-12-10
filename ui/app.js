@@ -1262,15 +1262,35 @@ let devices = [];      // the paired browsers, as the app said last
 let pairSaid = '';     // what happened last, under the button
 let forgetAsk = false; // the question about forgetting all is showing
 
+let pairAccess = null;  // the watches the device being paired will see, by id; null: all
+let accessOpen = null;  // the paired device whose watches are being chosen
+
+// Which watches a device sees: all of them, or the ticked ones. `key` is the paired
+// device's id, or "code" for the device that is being paired.
+function accessPicker(key, watches) {
+  const all = state.watches.map((i) => i.watch);
+  const ticks = watches === null ? '' : all.length ? all.map((w) => `<label class="check small"><input type="checkbox" data-access="${esc(key)}" value="${esc(w.id)}"${watches.includes(w.id) ? ' checked' : ''}> ${esc(w.name)}</label>`).join('')
+    : '<p class="small muted hint">There is no watch yet.</p>';
+  return `<fieldset class="access"><legend class="small muted">This device sees</legend>
+    <label class="check small"><input type="radio" name="access-${esc(key)}" data-access="${esc(key)}" value="all"${watches === null ? ' checked' : ''}> All watches, also new ones</label>
+    <label class="check small"><input type="radio" name="access-${esc(key)}" data-access="${esc(key)}" value="some"${watches === null ? '' : ' checked'}> Only these</label>
+    ${ticks ? `<div class="ticks">${ticks}</div>` : ''}</fieldset>`;
+}
+// in a few words, for a paired device's line
+const accessWords = (watches) => (watches === null || watches === undefined ? 'All watches' : watches.length === 0 ? 'No watch' : watches.length === 1 ? '1 watch' : watches.length + ' watches');
+
 function drawPairing() {
   const box = $('#pairing');
   if (!box) return;
-  const rows = devices.map((d) => `<li><span class="dev"><b>${esc(d.name)}</b><span class="small muted">Paired ${esc(when(d.paired))} · last seen ${esc(when(d.seen))}</span></span>
-    <button type="button" class="btn small" data-do="forget" data-id="${esc(d.id)}" aria-label="Remove ${esc(d.name)}, paired ${esc(when(d.paired))}">Remove</button></li>`).join('');
+  const rows = devices.map((d) => `<li><div class="dev-top"><span class="dev"><b>${esc(d.name)}</b><span class="small muted">Paired ${esc(when(d.paired))} · last seen ${esc(when(d.seen))}</span>
+      <button type="button" class="link" data-do="access" data-id="${esc(d.id)}" aria-expanded="${accessOpen === d.id}" aria-label="${esc(d.name)} sees: ${accessWords(d.watches)}. Change">${accessWords(d.watches)}</button></span>
+    <button type="button" class="btn small" data-do="forget" data-id="${esc(d.id)}" aria-label="Remove ${esc(d.name)}, paired ${esc(when(d.paired))}">Remove</button></div>
+    ${accessOpen === d.id ? accessPicker(d.id, d.watches === undefined ? null : d.watches) : ''}</li>`).join('');
   box.innerHTML = `<div class="with-info"><div class="pair-top"><button type="button" class="btn small" data-do="pair">${pairUp ? 'New code' : 'Pair a device'}</button>${pairUp ? '<button type="button" class="btn small" data-do="pair-stop">Done</button>' : ''}</div>${info('pair', 'pairing a device')}</div>
-    ${infoText('pair', 'Each browser is paired once. The code works one time, for 10 minutes. A browser that is not paired sees nothing of your watches, also when it is signed in to Tailscale as you. After pairing, press <b>Turn on notifications</b> at the top of the page. On an iPhone or iPad first add the page to the Home Screen (Share, then Add to Home Screen) and open it from there.')}
+    ${infoText('pair', 'Each browser is paired once. The code works one time, for 10 minutes. A browser that is not paired sees nothing of your watches, also when it is signed in to Tailscale as you. A device can be given all watches or only some: one it was not given does not exist for it, and that can be changed later in the list below. After pairing, press <b>Turn on notifications</b> at the top of the page. On an iPhone or iPad first add the page to the Home Screen (Share, then Add to Home Screen) and open it from there.')}
     ${pairUp ? `<div class="qr"><img alt="The pairing address as a QR code" width="132" height="132" src="${pairUp.qr}"><p class="small muted hint">Point the device's camera here. The code works once, until ${esc(time(pairUp.until).slice(0, 5))}.</p></div>
-    <div class="folder"><span class="path"><bdi>${esc(pairUp.url)}</bdi></span><button type="button" class="btn small" data-do="copy-pair">Copy</button></div>` : ''}
+    <div class="folder"><span class="path"><bdi>${esc(pairUp.url)}</bdi></span><button type="button" class="btn small" data-do="copy-pair">Copy</button></div>
+    ${accessPicker('code', pairAccess)}` : ''}
     <p class="small muted hint" id="pair-said" role="status"${pairSaid ? '' : ' hidden'}>${esc(pairSaid)}</p>
     <p class="small muted pair-head">Paired devices</p>
     ${rows ? `<ul class="devices">${rows}</ul>` : '<p class="small muted hint">No device is paired yet.</p>'}
@@ -1304,6 +1324,19 @@ async function copied(b, text) {
 }
 
 $('#settings').addEventListener('change', async (e) => {
+  // which watches a device sees: the one being paired, or a paired one
+  const who = e.target.dataset.access;
+  if (who) {
+    const group = e.target.closest('.access');
+    const ticked = $$('input[type="checkbox"]', group).filter((i) => i.checked).map((i) => i.value);
+    const was = who === 'code' ? pairAccess : (devices.find((d) => d.id === who) || {}).watches;
+    // "Only these" starts from every watch ticked, so nothing is taken away by choosing it
+    const watches = e.target.type === 'radio' ? (e.target.value === 'all' ? null : (was || state.watches.map((i) => i.watch.id))) : ticked;
+    await call('pair_access', { id: who === 'code' ? null : who, watches });
+    if (who === 'code') { pairAccess = watches; drawPairing(); } else await loadPairing();
+    $(`#pairing input[data-access="${CSS.escape(who)}"]${e.target.type === 'radio' ? ':checked' : `[value="${CSS.escape(e.target.value)}"]`}`)?.focus();
+    return;
+  }
   const key = e.target.dataset.key;
   if (!key) return;
   const settings = { ...state.settings, [key]: e.target.type === 'checkbox' ? e.target.checked : Number(e.target.value) };
@@ -1330,13 +1363,15 @@ $('#settings').addEventListener('click', async (e) => {
   }
   if (b.dataset.do === 'pair') {
     b.disabled = true;
-    const made = await call('pair_start').catch(() => null);
+    pairAccess = null; // each pairing starts with all watches
+    const made = await call('pair_start', { watches: null }).catch(() => null);
     pairUp = made ? { url: made.url, qr: made.qr, until: Date.now() + made.left } : null;
     pairSaid = '';
     drawPairing();
   }
   if (b.dataset.do === 'pair-stop') { await invoke('pair_stop'); pairUp = null; drawPairing(); }
   if (b.dataset.do === 'copy-pair' && pairUp) await copied(b, pairUp.url);
+  if (b.dataset.do === 'access') { accessOpen = accessOpen === b.dataset.id ? null : b.dataset.id; drawPairing(); $(`#pairing [data-do="access"][data-id="${CSS.escape(b.dataset.id)}"]`)?.focus(); }
   if (b.dataset.do === 'forget') { await call('pair_forget', { id: b.dataset.id }); pairSaid = ''; await loadPairing(); }
   if (b.dataset.do === 'forget-all') { forgetAsk = true; drawPairing(); }
   if (b.dataset.do === 'forget-all-no') { forgetAsk = false; drawPairing(); }

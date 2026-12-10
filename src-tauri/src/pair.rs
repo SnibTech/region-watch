@@ -47,6 +47,32 @@ pub struct Device {
     /// When its cookie was last sent.
     #[serde(default)]
     renewed: i64,
+    /// The watches this browser may see, by id. None: all of them, also ones made later.
+    /// For the browser a watch that is not in the list does not exist.
+    #[serde(default)]
+    pub watches: Option<Vec<String>>,
+}
+
+impl Device {
+    pub fn sees(&self, watch: &str) -> bool {
+        self.watches.as_ref().is_none_or(|list| list.iter().any(|id| id == watch))
+    }
+}
+
+/// A paired browser a request came from.
+pub struct Known {
+    pub id: String,
+    /// Its cookie is due to be sent again.
+    pub renew: bool,
+    watches: Option<Vec<String>>,
+}
+
+impl Known {
+    /// Whether this browser may see the watch. Decided here, on the computer, from the
+    /// cookie's browser: never from anything the page says.
+    pub fn sees(&self, watch: &str) -> bool {
+        self.watches.as_ref().is_none_or(|list| list.iter().any(|id| id == watch))
+    }
 }
 
 /// Why a code was not taken.
@@ -59,6 +85,8 @@ pub enum Refused {
 }
 
 struct Code {
+    /// What the browser that hands it in will be allowed to see.
+    watches: Option<Vec<String>>,
     hash: [u8; 32],
     made: i64,
     wrong: usize,
@@ -165,9 +193,46 @@ impl Pairing {
     /// Makes a new code and gives it back, for the window to show. A code made before is no
     /// good from now on. The code is kept in memory only, and only as a hash.
     pub fn new_code(&self, now: i64) -> Result<String, String> {
+        self.new_code_for(now, None)
+    }
+
+    /// As `new_code`, for a browser that will see only `watches` (None: all).
+    pub fn new_code_for(&self, now: i64, watches: Option<Vec<String>>) -> Result<String, String> {
         let code = random_hex(16)?;
-        self.inner.held().code = Some(Code { hash: sha(&code), made: now, wrong: 0, lately: VecDeque::new() });
+        self.inner.held().code = Some(Code { watches, hash: sha(&code), made: now, wrong: 0, lately: VecDeque::new() });
         Ok(code)
+    }
+
+    /// Changes what the browser that takes the code that is out will see. False when none is out.
+    pub fn code_access(&self, watches: Option<Vec<String>>) -> bool {
+        self.inner.held().code.as_mut().map(|c| c.watches = watches).is_some()
+    }
+
+    /// Changes what a paired browser may see. False when it is not paired.
+    pub fn set_access(&self, id: &str, watches: Option<Vec<String>>, now: i64) -> bool {
+        let mut inner = self.inner.held();
+        self.load(&mut inner, now);
+        let list = inner.devices.as_mut().expect("loaded");
+        let Some(device) = list.iter_mut().find(|d| d.id == id) else { return false };
+        device.watches = watches;
+        self.write(list);
+        true
+    }
+
+    /// A watch is gone: it is taken out of every browser's list.
+    pub fn forget_watch(&self, watch: &str, now: i64) {
+        let mut inner = self.inner.held();
+        self.load(&mut inner, now);
+        let list = inner.devices.as_mut().expect("loaded");
+        let mut changed = false;
+        for list in list.iter_mut().filter_map(|d| d.watches.as_mut()) {
+            let before = list.len();
+            list.retain(|id| id != watch);
+            changed |= list.len() != before;
+        }
+        if changed {
+            self.write(list);
+        }
     }
 
     /// Takes the code back before it was used.
@@ -207,11 +272,11 @@ impl Pairing {
             }
             return Err(Refused::Wrong);
         }
-        inner.code = None;
+        let watches = inner.code.take().and_then(|c| c.watches);
         let (Ok(token), Ok(id)) = (random_hex(32), random_hex(6)) else { return Err(Refused::Wrong) };
         self.load(&mut inner, now);
         let list = inner.devices.as_mut().expect("loaded");
-        list.push(Device { id, hash: hex(&sha(&token)), name: family(agent), paired: now, seen: now, renewed: now });
+        list.push(Device { id, hash: hex(&sha(&token)), name: family(agent), paired: now, seen: now, renewed: now, watches });
         if list.len() > MOST {
             list.sort_by_key(|d| d.seen);
             let extra = list.len() - MOST;
@@ -221,9 +286,8 @@ impl Pairing {
         Ok(token)
     }
 
-    /// The paired browser this token belongs to, if any: its id, and whether its cookie is
-    /// due to be sent again. Notes that it was seen.
-    pub fn known(&self, token: &str, now: i64) -> Option<(String, bool)> {
+    /// The paired browser this token belongs to, if any. Notes that it was seen.
+    pub fn known(&self, token: &str, now: i64) -> Option<Known> {
         // a token is 64 hex characters; anything else is not looked up
         if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
             return None;
@@ -245,11 +309,11 @@ impl Pairing {
         if renew {
             list[at].renewed = now;
         }
-        let id = list[at].id.clone();
+        let known = Known { id: list[at].id.clone(), renew, watches: list[at].watches.clone() };
         if save {
             self.write(list);
         }
-        Some((id, renew))
+        Some(known)
     }
 
     /// The paired browsers, the one seen last first.
@@ -332,13 +396,13 @@ mod tests {
         assert_eq!(pairing.exchange(&taken, PHONE, T0), Err(Refused::Wrong));
 
         // the browser is known by its token, and by nothing near it
-        let (id, renew) = pairing.known(&token, T0 + 5000).unwrap();
+        let Known { id, renew, .. } = pairing.known(&token, T0 + 5000).unwrap();
         assert!(!renew, "its cookie is new");
-        assert_eq!(pairing.known(&token.to_uppercase().to_lowercase(), T0).map(|k| k.0), Some(id.clone()));
+        assert_eq!(pairing.known(&token.to_uppercase().to_lowercase(), T0).map(|k| k.id), Some(id.clone()));
         let mut near = token.clone();
         near.replace_range(63.., if token.ends_with('0') { "1" } else { "0" });
         for wrong in [near.as_str(), "", "x", &token[..63], &code, &"0".repeat(64), &format!("{token}0")] {
-            assert_eq!(pairing.known(wrong, T0), None, "{wrong}");
+            assert!(pairing.known(wrong, T0).is_none(), "{wrong}");
         }
         let listed = pairing.devices(T0);
         assert_eq!(listed.len(), 2);
@@ -381,21 +445,21 @@ mod tests {
         // the same after the app was closed and opened again
         let again = Pairing::new(dir.clone());
         assert_eq!(again.devices(T0 + 10).len(), 3);
-        let (id, _) = again.known(&tablet, T0 + 10).unwrap();
+        let id = again.known(&tablet, T0 + 10).unwrap().id;
         // one removed: its token is worth nothing, the others are as before
         assert!(again.remove(&id, T0 + 20));
         assert!(!again.remove(&id, T0 + 20) && !again.remove("nobody", T0 + 20));
-        assert_eq!(again.known(&tablet, T0 + 30), None);
+        assert!(again.known(&tablet, T0 + 30).is_none());
         assert!(again.known(&phone, T0 + 30).is_some() && again.known(&laptop, T0 + 30).is_some());
         assert_eq!(Pairing::new(dir.clone()).devices(T0 + 30).len(), 2, "written down");
         // another computer's Region Watch does not know these browsers
         let elsewhere = Pairing::new(other.clone());
         pair(&elsewhere, T0);
-        assert_eq!(elsewhere.known(&phone, T0 + 30), None);
+        assert!(elsewhere.known(&phone, T0 + 30).is_none());
         // forget all: nobody is left, and a code that was out is gone too
         let out = again.new_code(T0 + 40).unwrap();
         again.forget_all();
-        assert_eq!((again.known(&phone, T0 + 50), again.known(&laptop, T0 + 50), again.devices(T0 + 50).len()), (None, None, 0));
+        assert_eq!((again.known(&phone, T0 + 50).is_none(), again.known(&laptop, T0 + 50).is_none(), again.devices(T0 + 50).len()), (true, true, 0));
         assert_eq!(again.exchange(&out, PHONE, T0 + 50), Err(Refused::Wrong));
         assert_eq!(Pairing::new(dir.clone()).devices(T0 + 50).len(), 0);
         let _ = (std::fs::remove_dir_all(dir), std::fs::remove_dir_all(other));
@@ -407,14 +471,48 @@ mod tests {
         let pairing = Pairing::new(dir.clone());
         let token = pairing.exchange(&pairing.new_code(T0).unwrap(), PHONE, T0).unwrap();
         // seen again the next day: the cookie is due once, not on every request
-        assert_eq!(pairing.known(&token, T0 + RENEW_AFTER_MS).map(|k| k.1), Some(true));
-        assert_eq!(pairing.known(&token, T0 + RENEW_AFTER_MS + 5000).map(|k| k.1), Some(false));
+        assert_eq!(pairing.known(&token, T0 + RENEW_AFTER_MS).map(|k| k.renew), Some(true));
+        assert_eq!(pairing.known(&token, T0 + RENEW_AFTER_MS + 5000).map(|k| k.renew), Some(false));
         assert_eq!(Pairing::new(dir.clone()).devices(T0).first().map(|d| d.seen), Some(T0 + RENEW_AFTER_MS), "last seen is written down, now and then");
         // coming back within the life keeps it; staying away for all of it ends it
         let almost = T0 + RENEW_AFTER_MS + 5000 + DEVICE_LIFE_MS - 1;
         assert!(pairing.known(&token, almost).is_some());
-        assert_eq!(pairing.known(&token, almost + DEVICE_LIFE_MS), None);
+        assert!(pairing.known(&token, almost + DEVICE_LIFE_MS).is_none());
         assert_eq!(pairing.devices(almost + DEVICE_LIFE_MS).len(), 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_browser_sees_all_watches_or_only_the_ones_it_was_given() {
+        let dir = temp("access");
+        let pairing = Pairing::new(dir.clone());
+        let some = |ids: &[&str]| Some(ids.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        // paired for all: also a watch made later
+        let all = pairing.exchange(&pairing.new_code(T0).unwrap(), PHONE, T0).unwrap();
+        assert!(pairing.known(&all, T0).is_some_and(|k| k.sees("w1") && k.sees("made-later")));
+        // paired for a list: only those, and the list can still be changed while the code is out
+        let code = pairing.new_code_for(T0, some(&["w1"])).unwrap();
+        assert!(pairing.code_access(some(&["w1", "w2"])));
+        let two = pairing.exchange(&code, PHONE, T0 + 1).unwrap();
+        assert!(!pairing.code_access(None), "no code is out any more");
+        let sees = |token: &str| { let k = pairing.known(token, T0 + 2).unwrap(); ["w1", "w2", "w3", ""].map(|w| k.sees(w)) };
+        assert_eq!(sees(&two), [true, true, false, false]);
+        // an empty list sees nothing at all
+        let none = pairing.exchange(&pairing.new_code_for(T0, some(&[])).unwrap(), PHONE, T0 + 3).unwrap();
+        assert_eq!(sees(&none), [false; 4]);
+        // changed later in Settings, and kept after the app was closed
+        let id = pairing.known(&two, T0 + 4).unwrap().id;
+        assert!(pairing.set_access(&id, some(&["w3"]), T0 + 5) && !pairing.set_access("nobody", None, T0 + 5));
+        assert_eq!(sees(&two), [false, false, true, false]);
+        let again = Pairing::new(dir.clone());
+        assert!(again.known(&two, T0 + 6).is_some_and(|k| k.sees("w3") && !k.sees("w1")));
+        assert!(again.known(&all, T0 + 6).is_some_and(|k| k.sees("anything")));
+        // a deleted watch leaves the lists; "all" stays all
+        again.forget_watch("w3", T0 + 7);
+        assert!(again.known(&two, T0 + 8).is_some_and(|k| !k.sees("w3")));
+        assert_eq!(again.devices(T0 + 8).iter().find(|d| d.id == id).unwrap().watches, Some(vec![]));
+        assert!(again.known(&all, T0 + 8).is_some_and(|k| k.sees("w3")), "for that browser there is simply no such watch to ask for");
+        assert!(again.set_access(&id, None, T0 + 9) && again.known(&two, T0 + 9).is_some_and(|k| k.sees("w1")));
         let _ = std::fs::remove_dir_all(dir);
     }
 
