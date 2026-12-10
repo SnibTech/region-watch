@@ -41,8 +41,7 @@ const POLICY: &str = "default-src 'self'; img-src 'self' data:; frame-ancestors 
 /// it the port answers nothing but "Not found".
 pub fn secret(dir: &Path) -> Result<String, String> {
     let file = dir.join("web-path");
-    let good = |s: &str| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit());
-    if let Some(kept) = std::fs::read_to_string(&file).ok().map(|s| s.trim().to_string()).filter(|s| good(s)) {
+    if let Some(kept) = kept_secret(dir) {
         return Ok(kept);
     }
     let mut bytes = [0u8; 16];
@@ -59,6 +58,12 @@ pub fn secret(dir: &Path) -> Result<String, String> {
     }
     std::io::Write::write_all(&mut options.open(&file).map_err(e)?, made.as_bytes()).map_err(e)?;
     Ok(made)
+}
+
+/// The page's secret path, when one was made before. Makes nothing.
+pub fn kept_secret(dir: &Path) -> Option<String> {
+    let good = |s: &str| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit());
+    std::fs::read_to_string(dir.join("web-path")).ok().map(|s| s.trim().to_string()).filter(|s| good(s))
 }
 
 pub struct Web {

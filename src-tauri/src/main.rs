@@ -590,6 +590,18 @@ fn look(app: &AppHandle, shared: &App, cfg: &Config, folder: &std::path::Path, w
     let _ = app.emit("state", ());
 }
 
+/// How one action of a change went. An action that uses the pictures is not run when they
+/// could not be saved (`no_pictures` says why), and none is while the last batch still runs.
+fn one(action: &trigger::Action, fact: &trigger::Fact, free: bool, no_pictures: Option<&str>, run: impl FnOnce(&trigger::Action, &trigger::Fact) -> trigger::Done) -> trigger::Done {
+    if let Some(unsent) = no_pictures.and_then(|why| trigger::without_pictures(action, fact, why)) {
+        unsent
+    } else if free {
+        run(action, fact)
+    } else {
+        trigger::Done { time: now_ms(), change: fact.time, word: action.word().into(), label: action.label(), ok: false, result: "Skipped: the last run was still going".into(), ms: 0, test: false }
+    }
+}
+
 /// Runs a watch's actions one after the other, away from the watching loop, and writes
 /// down how each went. While a batch is still running, the next one is only noted as skipped.
 fn act(app: &AppHandle, shared: &App, actions: Vec<trigger::Action>, fact: trigger::Fact, dir: PathBuf, no_pictures: Option<String>) {
@@ -600,14 +612,7 @@ fn act(app: &AppHandle, shared: &App, actions: Vec<trigger::Action>, fact: trigg
         // would say "the last run was still going" for ever
         let _busy = free.then(|| Acting(shared.clone(), fact.watch_id.clone()));
         for action in &actions {
-            let unsent = no_pictures.as_deref().and_then(|why| trigger::without_pictures(action, &fact, why));
-            let done = if let Some(unsent) = unsent {
-                unsent
-            } else if free {
-                trigger::run(action, &fact)
-            } else {
-                trigger::Done { time: now_ms(), change: fact.time, word: action.word().into(), label: action.label(), ok: false, result: "Skipped: the last run was still going".into(), ms: 0, test: false }
-            };
+            let done = one(action, &fact, free, no_pictures.as_deref(), trigger::run);
             trigger::append(&dir, &done);
             let _ = app.emit("state", ());
         }
@@ -847,8 +852,15 @@ const SERVE_OWED: &str = "serve-owed";
 /// Takes the page's entry off Tailscale, or notes that this is still owed. An entry that is
 /// not ours is never touched, now or later.
 fn take_off(dir: &std::path::Path) {
-    let done = match tailnet::status() {
-        tailnet::State::Ready(net) => web::secret(dir).map(|secret| tailnet::unserve(&net, web::PORT, &secret)).unwrap_or(true),
+    take_off_with(dir, tailnet::status(), |net, secret| tailnet::unserve(net, web::PORT, secret));
+}
+
+/// `take_off` with Tailscale's answer and the removing handed in.
+fn take_off_with(dir: &std::path::Path, state: tailnet::State, unserve: impl FnOnce(&tailnet::Tailnet, &str) -> bool) {
+    let done = match state {
+        // without a secret path this copy never served anything: there is no entry of its
+        // own to find, and none is made here just to look for it
+        tailnet::State::Ready(net) => web::kept_secret(dir).map(|secret| unserve(&net, &secret)).unwrap_or(true),
         tailnet::State::Missing => true, // no Tailscale, no entry
         _ => false,
     };
@@ -1889,6 +1901,76 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    fn folder(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("rw-main-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// The whole way of an entry that could not be taken off: noted, tried again, forgotten
+    /// once it is gone, with Tailscale's answers handed in.
+    #[test]
+    fn an_entry_that_could_not_be_taken_off_is_owed_until_it_is() {
+        use super::{take_off_with, tailnet, SERVE_OWED};
+        let dir = folder("owed");
+        let secret = "0123456789abcdef0123456789abcdef";
+        std::fs::write(dir.join("web-path"), secret).unwrap();
+        let net = || tailnet::State::Ready(tailnet::Tailnet { host: "pc.example.ts.net".into(), login: None });
+        let owed = || dir.join(SERVE_OWED).is_file();
+        let never = |_: &tailnet::Tailnet, _: &str| -> bool { panic!("Tailscale is not asked") };
+
+        // Tailscale is switched off or does not answer: nothing can be taken off now
+        take_off_with(&dir, tailnet::State::Stopped, never);
+        assert!(owed());
+        take_off_with(&dir, tailnet::State::Failed("no answer".into()), never);
+        assert!(owed());
+        // it answers, but the entry could not be removed: still owed
+        take_off_with(&dir, net(), |_, s| {
+            assert_eq!(s, secret, "the entry is looked for by this copy's own secret path");
+            false
+        });
+        assert!(owed());
+        // removed (or not this copy's, or gone): nothing is owed any more
+        take_off_with(&dir, net(), |n, _| n.host == "pc.example.ts.net");
+        assert!(!owed());
+        // owed, and then Tailscale is uninstalled: no Tailscale, no entry
+        take_off_with(&dir, tailnet::State::NoHttps, never);
+        assert!(owed());
+        take_off_with(&dir, tailnet::State::Missing, never);
+        assert!(!owed());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn taking_the_entry_off_makes_no_secret_path() {
+        use super::{take_off_with, tailnet, SERVE_OWED};
+        let dir = folder("nosecret");
+        let net = tailnet::State::Ready(tailnet::Tailnet { host: "pc.example.ts.net".into(), login: None });
+        take_off_with(&dir, net, |_, _| panic!("without a secret path there is no entry of this copy to look for"));
+        assert!(!dir.join("web-path").exists(), "looking for an entry made a secret path");
+        assert!(!dir.join(SERVE_OWED).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_action_that_uses_the_pictures_is_not_run_when_they_were_not_saved() {
+        use super::{one, trigger};
+        let fact = trigger::Fact { watch_id: "w1".into(), watch_name: "Build".into(), time: 5, percent: 1.0, w: 1, h: 1, before: "b.png".into(), after: "a.png".into(), test: false };
+        let ran = |action: &trigger::Action, fact: &trigger::Fact| trigger::Done { time: 1, change: fact.time, word: action.word().into(), label: action.label(), ok: true, result: "ran".into(), ms: 0, test: false };
+        let with = trigger::Action::web("https://example.com/hook", true);
+        let without = trigger::Action::web("https://example.com/hook", false);
+        // the pictures were saved: both run
+        assert_eq!(one(&with, &fact, true, None, ran).result, "ran");
+        assert_eq!(one(&without, &fact, true, None, ran).result, "ran");
+        // they were not: the one that sends them is not run and says why, the other runs
+        let unsent = one(&with, &fact, true, Some("the disk is full"), |_, _| panic!("run without its pictures"));
+        assert!(!unsent.ok && unsent.result.contains("the disk is full") && unsent.change == 5, "{}", unsent.result);
+        assert_eq!(one(&without, &fact, true, Some("the disk is full"), ran).result, "ran");
+        // while the last batch still runs, nothing is run
+        assert!(one(&without, &fact, false, None, |_, _| panic!("run twice at once")).result.starts_with("Skipped"));
+    }
+
     #[test]
     fn the_desktop_switch_does_not_stop_the_phone() {
         use super::tells;
