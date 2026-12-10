@@ -290,9 +290,12 @@ impl Request {
 /// Why this command reads its arguments a second time, when it does: then a value in an
 /// argument could be read as more than the one argument it is.
 pub fn reads_again(program: &str, args: &[String]) -> Option<&'static str> {
-    let name = Path::new(program).file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    // Windows drops dots and spaces at the end of a name: "run.bat." starts run.bat
+    let name = Path::new(program.trim_end_matches(['.', ' '])).file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     let stem = name.strip_suffix(".exe").unwrap_or(&name);
     let flag = |flags: &[&str]| args.iter().any(|a| flags.contains(&a.to_ascii_lowercase().as_str()));
+    // an option in front of the script's name; what comes after the name is the script's own
+    let leading = |flags: &[&str]| args.iter().take_while(|a| a.starts_with('-')).any(|a| flags.contains(&a.as_str()));
     if name.ends_with(".bat") || name.ends_with(".cmd") {
         return Some("A .bat or .cmd file is run by cmd.exe, which reads the arguments a second time");
     }
@@ -305,8 +308,27 @@ pub fn reads_again(program: &str, args: &[String]) -> Option<&'static str> {
     if (stem == "powershell" || stem == "pwsh") && flag(&["-command", "-c", "-encodedcommand", "-e", "-ec"]) {
         return Some("With -Command, PowerShell reads its arguments as commands");
     }
-    if ["sh", "bash", "zsh", "dash", "ksh", "fish"].contains(&stem) && args.iter().any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains('c')) {
+    if ["sh", "bash", "zsh", "dash", "ksh", "fish", "ash", "csh", "tcsh"].contains(&stem) && args.iter().any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains('c')) {
         return Some("With -c, a shell reads its argument as commands");
+    }
+    if ["ssh", "plink"].contains(&stem) {
+        return Some("The computer at the other end runs what ssh hands over through its shell");
+    }
+    let code = match stem {
+        s if s.starts_with("python") || s == "py" => leading(&["-c"]),
+        "node" | "nodejs" | "deno" | "bun" => leading(&["-e", "--eval", "-p", "--print"]) || flag(&["eval"]),
+        s if s.starts_with("perl") => args.iter().take_while(|a| a.starts_with('-')).any(|a| !a.starts_with("--") && a.contains(['e', 'E'])),
+        s if s.starts_with("ruby") => leading(&["-e"]),
+        s if s.starts_with("php") => leading(&["-r"]),
+        "osascript" => leading(&["-e"]),
+        _ => false,
+    };
+    if code {
+        return Some("With that option, the program reads its argument as code");
+    }
+    // a command that only starts another one: what it starts is what counts
+    if ["env", "sudo", "doas", "nice", "nohup", "timeout", "time", "stdbuf", "setsid", "xargs", "busybox", "caffeinate", "start"].contains(&stem) {
+        return args.iter().enumerate().filter(|(_, a)| !a.starts_with('-')).find_map(|(i, a)| reads_again(a, &args[i + 1..]));
     }
     None
 }
@@ -730,12 +752,20 @@ fn send(request: &Request, fact: &Fact, retries: &[Duration]) -> (Result<String,
     let built = build(request, fact);
     let agent = crate::net::agent(WEB_TIMEOUT, false);
     // nothing secret in what is shown or logged: not the address past its host, not a secret header
+    // every secret value, as typed and as it is written into the address, longest first
+    let values = Values::of(fact, false);
+    let mut secrets: Vec<String> = built.headers.iter().filter(|h| h.2).map(|h| h.1.clone()).collect();
+    for p in request.params.iter().filter(|p| p.secret) {
+        let value = fill::fill(&p.value, &values, As::Plain);
+        secrets.push(fill::encoded(&value));
+        secrets.push(value);
+    }
+    secrets.retain(|v| v.len() >= 4);
+    secrets.sort_by_key(|v| std::cmp::Reverse(v.len()));
     let hide = |text: &str| {
         let mut out = without_secret(&without_secret(text, &built.url), &request.url);
-        for (_, value, secret) in &built.headers {
-            if *secret && value.len() >= 4 {
-                out = out.replace(value.as_str(), "••••");
-            }
+        for value in &secrets {
+            out = out.replace(value.as_str(), "••••");
         }
         out
     };
@@ -770,7 +800,15 @@ fn send(request: &Request, fact: &Fact, retries: &[Duration]) -> (Result<String,
                 if (200..300).contains(&code) {
                     break Ok(if tries == 1 { format!("Answered {code}") } else { format!("Answered {code} on try {tries}") });
                 }
-                let told = if text.is_empty() { format!("Answered {code}") } else { format!("Answered {code}: {}", start(&text, ANSWER_LOGGED)) };
+                let told = if (300..400).contains(&code) {
+                    // not followed (see `net::agent`): say where it points, by host only
+                    let to = response.headers().get("location").and_then(|l| l.to_str().ok()).map(masked).filter(|m| m.contains("://"));
+                    format!("Answered {code}: it points to {}, and that is not followed. Put the final address in.", to.unwrap_or_else(|| "another address".into()))
+                } else if text.is_empty() {
+                    format!("Answered {code}")
+                } else {
+                    format!("Answered {code}: {}", start(&text, ANSWER_LOGGED))
+                };
                 if code != 429 && code < 500 {
                     break Err(told);
                 }
@@ -822,13 +860,19 @@ pub fn command(run: &Run, fact: &Fact) -> Command {
     // An app started from Finder or the Dock has a short PATH without Homebrew's folders, so
     // "python3" or "terminal-notifier" would not be found, here or by the program itself.
     #[cfg(target_os = "macos")]
-    cmd.env("PATH", with_usual(std::env::var_os("PATH"), MAC_USUAL));
+    cmd.env("PATH", with_usual(own_path(run, &values).or_else(|| std::env::var_os("PATH")), MAC_USUAL));
     cmd
 }
 
 /// Where command line tools usually are on a Mac, besides what every app is given.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const MAC_USUAL: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin"];
+
+/// A PATH given in the command's own Environment rows: that one is built on, not replaced.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn own_path(run: &Run, values: &Values) -> Option<std::ffi::OsString> {
+    run.env.iter().rev().find(|e| e.name == "PATH").map(|e| fill::fill(&e.value, values, As::Plain).into())
+}
 
 /// PATH with the usual folders added behind what is there, each once.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -1281,6 +1325,72 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_answer_that_points_elsewhere_is_reported_and_never_followed() {
+        // the place a redirect points to: must never hear from us
+        let other = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let other_port = other.server_addr().to_ip().unwrap().port();
+        let reached = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = reached.clone();
+        std::thread::spawn(move || {
+            for request in other.incoming_requests() {
+                log.held().push(request.headers().iter().map(|h| format!("{}: {}", h.field, h.value)).collect::<Vec<_>>().join("\n"));
+                let _ = request.respond(tiny_http::Response::empty(200));
+            }
+        });
+        let first = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let port = first.server_addr().to_ip().unwrap().port();
+        std::thread::spawn(move || {
+            for request in first.incoming_requests() {
+                let code = if request.url().contains("307") { 307 } else { 302 };
+                let to = tiny_http::Header::from_bytes("Location", format!("http://localhost:{other_port}/taken/PATHSECRET?k=QUERYSECRET")).unwrap();
+                let _ = request.respond(tiny_http::Response::empty(code).with_header(to));
+            }
+        });
+        let quick = [Duration::from_millis(10), Duration::from_millis(10)];
+        for (method, path) in [("POST", "a"), ("POST", "307"), ("GET", "b"), ("PUT", "307")] {
+            let request = Request {
+                url: format!("http://127.0.0.1:{port}/{path}"),
+                method: method.into(),
+                headers: vec![pair("X-Api-Key", "HEADERSECRET", true), pair("Authorization", "Bearer AUTHSECRET", true)],
+                body: if method == "GET" { Body::None } else { Body::Standard },
+                ..Request::default()
+            };
+            let (said, shown) = send(&request, &fact(), &quick);
+            let said = said.unwrap_err();
+            assert!(said.starts_with("Answered 30") && said.contains("it points to http://localhost/…, and that is not followed"), "{method} {path}: {said}");
+            assert!(!said.contains("SECRET") && !shown.got.contains("SECRET"), "{said} / {}", shown.got);
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(reached.held().is_empty(), "the other host heard: {:?}", reached.held());
+    }
+
+    #[test]
+    fn a_secret_parameter_is_dotted_out_wherever_the_answer_repeats_it() {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        std::thread::spawn(move || {
+            for request in server.incoming_requests() {
+                let _ = request.respond(tiny_http::Response::from_string("bad token tok/en+SECRET (tok%2Fen%2BSECRET), wait was true").with_status_code(401));
+            }
+        });
+        let request = Request { url: format!("http://127.0.0.1:{port}/x"), params: vec![pair("token", "tok/en+SECRET", true), pair("wait", "true", false)], ..Request::default() };
+        let (said, shown) = send(&request, &fact(), &[]);
+        assert_eq!(said.unwrap_err(), "Answered 401: bad token •••• (••••), wait was true");
+        assert!(!shown.got.contains("SECRET") && !shown.sent.contains("SECRET"), "{} / {}", shown.sent, shown.got);
+    }
+
+    #[test]
+    fn a_path_from_the_environment_rows_is_built_on() {
+        let run = Run { program: "x".into(), env: vec![pair("PATH", "/my/tools:/opt/homebrew/bin", false)], ..Run::default() };
+        let own = own_path(&run, &Values::of(&fact(), true));
+        assert_eq!(own.as_deref(), Some(std::ffi::OsStr::new("/my/tools:/opt/homebrew/bin")));
+        assert_eq!(own_path(&Run::default(), &Values::of(&fact(), true)), None);
+        if cfg!(unix) {
+            assert_eq!(with_usual(own, &["/opt/homebrew/bin", "/usr/local/bin"]), "/my/tools:/opt/homebrew/bin:/usr/local/bin");
+        }
+    }
+
     /// Not a test of its own: the program for the test below. Says its last argument and
     /// two values of its environment, as JSON.
     #[test]
@@ -1334,6 +1444,19 @@ mod tests {
             ("pwsh", vec!["-c", "echo {{watch.name}}"]),
             ("/bin/sh", vec!["-c", "echo {{watch.name}}"]),
             ("bash", vec!["-lc", "echo {{watch.name}}"]),
+            ("C:\\Scripts\\go.bat.", vec!["{{watch.name}}"]),
+            ("go.CMD . ", vec!["{{watch.name}}"]),
+            ("ssh", vec!["host", "notify {{watch.name}}"]),
+            ("python3", vec!["-c", "print('{{watch.name}}')"]),
+            ("py.exe", vec!["-c", "print('{{watch.name}}')"]),
+            ("node", vec!["-e", "console.log('{{watch.name}}')"]),
+            ("perl", vec!["-e", "print '{{watch.name}}'"]),
+            ("perl", vec!["-lne", "print '{{watch.name}}'"]),
+            ("ruby", vec!["-e", "puts '{{watch.name}}'"]),
+            ("osascript", vec!["-e", "display notification \"{{watch.name}}\""]),
+            ("env", vec!["A=1", "sh", "-c", "echo {{watch.name}}"]),
+            ("sudo", vec!["-n", "/bin/bash", "-c", "echo {{watch.name}}"]),
+            ("timeout", vec!["5", "cmd", "/c", "echo {{watch.name}}"]),
         ] {
             let why = said(program, &args).expect_err(program);
             assert!(why.contains("cannot go into its arguments") && why.contains("REGION_WATCH_"), "{program}: {why}");
@@ -1348,6 +1471,10 @@ mod tests {
             ("/bin/sh", vec!["/path/script.sh", "{{watch.name}}"]),
             ("bash", vec!["--norc", "script.sh", "{{watch.name}}"]),
             ("python3", vec!["s.py", "{{watch.name}}", "{{before}}", "{{after}}"]),
+            ("python3", vec!["s.py", "-c", "{{watch.name}}"]),
+            ("node", vec!["notify.js", "-e", "{{watch.name}}"]),
+            ("env", vec!["A=1", "python3", "s.py", "{{watch.name}}"]),
+            ("osascript", vec!["notify.scpt", "{{watch.name}}"]),
         ] {
             said(program, &args).unwrap_or_else(|e| panic!("{program} {args:?}: {e}"));
         }

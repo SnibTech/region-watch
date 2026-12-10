@@ -371,8 +371,40 @@ function readForm() {
 $('#edit').addEventListener('input', (e) => {
   if (e.target.id === 'f-thr') $('#thr').textContent = Number(e.target.value) / 10 + '%';
 });
+// A field's "change" comes when the mouse goes down somewhere else. Drawing the page again
+// right then would take away what is being clicked: the click would be lost, and so would
+// the focus. So while a button is down the drawing waits for the click to be over, and what
+// had the focus (found by its place in the page) has it again afterwards.
+let pressed = false;
+const waiting = new Set();
+function redraw(draw) {
+  if (!pressed) return draw();
+  waiting.add(draw);
+}
+function drawWaiting() {
+  for (const draw of waiting) {
+    const page = $('#' + (draw === renderEdit ? 'edit' : 'trigger'));
+    if (page.hidden) continue;
+    const had = document.activeElement;
+    const path = [];
+    for (let el = had; el && el !== page && page.contains(el); el = el.parentElement) path.unshift([...el.parentElement.children].indexOf(el));
+    const marks = had && 'selectionStart' in had ? [had.selectionStart, had.selectionEnd] : null;
+    draw();
+    if (!path.length) continue;
+    const now = path.reduce((el, i) => el && el.children[i], page);
+    if (now && now.tagName === had.tagName) {
+      now.focus();
+      try { if (marks && marks[0] !== null) now.setSelectionRange(marks[0], marks[1]); } catch { /* a number field has no selection */ }
+    }
+  }
+  waiting.clear();
+}
+document.addEventListener('mousedown', () => { pressed = true; }, true);
+document.addEventListener('mouseup', () => { pressed = false; setTimeout(drawWaiting, 0); }, true);
+window.addEventListener('blur', () => { pressed = false; drawWaiting(); });
+
 $('#edit').addEventListener('change', (e) => {
-  if (['f-x', 'f-y', 'f-w', 'f-h'].includes(e.target.id)) { readForm(); renderEdit(); }
+  if (['f-x', 'f-y', 'f-w', 'f-h'].includes(e.target.id)) { readForm(); redraw(renderEdit); }
 });
 
 let deleteArmed = 0;
@@ -498,11 +530,11 @@ function requestCard(a, i) {
     <div class="field"><label>Method and address</label>
       <div class="line"><select data-f="method" class="narrow" aria-label="Method">${options(['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].map((m) => [m, m]), a.method)}</select>
       <input type="password" data-f="url" data-fill aria-label="Address" placeholder="https://…" autocomplete="off" spellcheck="false" value="${esc(a.url)}"><button type="button" class="link" data-do="reveal" data-i="${i}">Show</button></div></div>
-    <div class="field"><span>Parameters</span>${pairs('params', a.params, 'parameter', false)}</div>
+    <div class="field"><span>Parameters</span>${pairs('params', a.params, 'parameter', true)}</div>
     <div class="field"><span>Headers</span>${pairs('headers', a.headers, 'header', true)}</div>
     <div class="field"><label>Body</label><select data-f="body">${options(bare ? BODIES.slice(1, 2) : BODIES, b.kind)}</select>${body}</div>
     <div class="line">${insertValue(help.values)}</div>
-    <p class="small muted hint">Values from the change are written safely for where they land: escaped in JSON, encoded in the address, one line in a header. The address and secret headers never appear in History or on the phone page.</p>
+    <p class="small muted hint">Values from the change are written safely for where they land: escaped in JSON, encoded in the address, one line in a header. The address and anything ticked Secret never appear in History or on the phone page. An answer that points to another address is not followed.</p>
     ${foot(i, 'What was sent', 'What came back')}</div>`;
 }
 
@@ -519,7 +551,7 @@ function commandCard(a, i) {
     <div class="field"><span>Environment</span>${pairs('env', a.env, 'environment value', false)}</div>
     <div class="field"><label>Stop it after</label><div class="line"><input type="number" data-f="limitS" class="narrow" min="1" max="600" step="1" value="${Number(a.limitS) || 60}"><span class="muted">seconds</span></div></div>
     <div class="line">${insertValue([...help.values, ...help.files])}</div>
-    <p class="small muted hint">No shell reads any of this. A row is one argument, whatever it holds, and a value from the change stays inside its row: it never adds arguments. The command itself takes no values. The change is also in the environment as REGION_WATCH_NAME, _ID, _TIME, _PERCENT, _BEFORE, _AFTER and _TEST.</p>
+    <p class="small muted hint">No shell reads any of this. A row is one argument, whatever it holds, and a value from the change stays inside its row: it never adds arguments. The command itself takes no values. A command known to read its arguments again as commands (.bat, cmd, a shell with -c and the like) is refused with a value in them; that list cannot know every program. The change is also in the environment as REGION_WATCH_NAME, _ID, _TIME, _PERCENT, _BEFORE, _AFTER and _TEST.</p>
     ${foot(i, 'What ran', 'What it printed')}</div>`;
 }
 
@@ -598,7 +630,7 @@ let lastBox = null;
 $('#trigger').addEventListener('focusin', (e) => { if (e.target.matches('[data-fill]')) lastBox = e.target; });
 
 $('#trigger').addEventListener('change', (e) => {
-  if (['t-colour', 't-hours'].includes(e.target.id)) { readTrigger(); renderTrigger(); }
+  if (['t-colour', 't-hours'].includes(e.target.id)) { readTrigger(); redraw(renderTrigger); }
   const card = e.target.closest('[data-action]');
   if (!card) return;
   const i = Number(card.dataset.action);
@@ -620,19 +652,26 @@ $('#trigger').addEventListener('change', (e) => {
     t.actions[i] = JSON.parse(JSON.stringify(from.action));
     started[i] = from.note;
     delete tested[i];
-    renderTrigger();
+    redraw(renderTrigger);
     return;
   }
   readTrigger();
   const a = t.actions[i];
-  if (e.target.dataset.f === 'body') { a.body = bodyOf(e.target.value, a.body); renderTrigger(); }
-  if (e.target.dataset.f === 'method' && ['GET', 'DELETE'].includes(a.method) && a.body.kind !== 'none') { a.body = { kind: 'none' }; renderTrigger(); }
-  if (e.target.dataset.f === 'method' && !['GET', 'DELETE'].includes(a.method)) renderTrigger();
-  if (e.target.matches('[data-s]')) renderTrigger();
-  // a header named like a secret is one, until its tick is taken off
-  if (e.target.matches('[data-rows="headers"] [data-n]') && SECRET_NAME.test(e.target.value)) {
-    const row = a.headers[Number(e.target.closest('[data-row]').dataset.row)];
-    if (row && !row.secret) { row.secret = true; renderTrigger(); }
+  if (e.target.dataset.f === 'body') { a.body = bodyOf(e.target.value, a.body); redraw(renderTrigger); }
+  if (e.target.dataset.f === 'method' && ['GET', 'DELETE'].includes(a.method) && a.body.kind !== 'none') { a.body = { kind: 'none' }; redraw(renderTrigger); }
+  if (e.target.dataset.f === 'method' && !['GET', 'DELETE'].includes(a.method)) redraw(renderTrigger);
+  if (e.target.matches('[data-s]')) redraw(renderTrigger);
+  // a header or parameter named like a secret is one, until its tick is taken off
+  const named = e.target.matches('[data-rows="headers"] [data-n], [data-rows="params"] [data-n]') && e.target.closest('[data-rows]').dataset.rows;
+  if (named && SECRET_NAME.test(e.target.value)) {
+    const row = a[named][Number(e.target.closest('[data-row]').dataset.row)];
+    if (row && !row.secret) {
+      row.secret = true;
+      // ticked on the page too, so a click that reads the page before it is drawn again keeps it
+      const tick = e.target.closest('[data-row]').querySelector('[data-s]');
+      if (tick) tick.checked = true;
+      redraw(renderTrigger);
+    }
   }
 });
 $('#trigger').addEventListener('click', async (e) => {

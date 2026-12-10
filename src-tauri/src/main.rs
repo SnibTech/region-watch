@@ -122,8 +122,11 @@ impl Shared {
         }
         .map_err(|e| format!("Could not delete: {e}"))?;
         if gone > 0 {
+            // read while the status is held: a change recorded just now sets its own time
+            // after this, and is not put back to an older one
+            let mut status = self.status.held();
             let newest = store::read_events(&dir, 1).first().map(|e| e.time);
-            if let Some(s) = self.status.held().get_mut(id) {
+            if let Some(s) = status.get_mut(id) {
                 if s.last_change.is_some() {
                     s.last_change = newest;
                 }
@@ -788,16 +791,40 @@ fn window_preview(id: u32) -> Result<serde_json::Value, String> {
 
 // ---------- picking a region ----------
 
+/// True from when the picker's sheets go up until the app takes them down itself. A sheet
+/// that goes any other way (closed with the keyboard, by the desktop) ends the pick too.
+static PICKING: AtomicBool = AtomicBool::new(false);
+
+/// Takes every picker sheet down. Always ends the long cover the picker holds, whether or
+/// not a sheet was ever up: no path out of the picker may leave the watches not looking.
 fn close_pickers(app: &AppHandle) {
-    let mut any = false;
+    PICKING.store(false, Ordering::SeqCst);
     for (label, w) in app.webview_windows() {
         if label.starts_with("picker-") {
             let _ = w.destroy();
-            any = true;
         }
     }
-    if any {
-        cover(app, Duration::from_millis(600)); // until the sheets are off the screen
+    #[cfg(target_os = "linux")]
+    BACKDROPS.held().clear(); // full-screen pictures: not kept once the sheets are gone
+    cover(app, AFTER_SHEET); // until the sheets are off the screen
+}
+
+/// How long after a sheet or an outline is taken down it may still be on the screen.
+const AFTER_SHEET: Duration = Duration::from_millis(600);
+
+/// The pick ends with nothing picked: sheets down, main window back, and the screen told.
+fn picker_gave_up(app: &AppHandle) {
+    close_pickers(app);
+    show_main(app);
+    let _ = app.emit_to("main", "picked", serde_json::Value::Null);
+}
+
+/// A window of this app is gone. When it was a picker sheet that the app did not take down
+/// itself, the pick is over: without this the other sheets, the hidden main window and the
+/// cover over the watches would all stay as they are.
+fn window_gone(app: &AppHandle, label: &str) {
+    if label.starts_with("picker-") && PICKING.load(Ordering::SeqCst) {
+        picker_gave_up(app);
     }
 }
 
@@ -805,6 +832,10 @@ fn close_pickers(app: &AppHandle) {
 fn cover(app: &AppHandle, how_long: Duration) {
     *app.state::<App>().covered.held() = Some(Instant::now() + how_long);
 }
+
+/// The longest the picker's sheets can keep the watches from looking. They end it themselves
+/// whenever they go; this only bounds a fault nobody thought of.
+const PICKER_COVER: Duration = Duration::from_secs(600);
 
 /// The region the picker opens with, when an area is being changed.
 static CURRENT: Mutex<Option<Rect>> = Mutex::new(None);
@@ -859,6 +890,20 @@ fn picker_changing() -> bool {
 // ---------- showing where a region is ----------
 
 /// Every screen, in the units of a region, with its scale.
+/// The first line a window may use on the screen with this point: below the menu bar on
+/// macOS (in points, like the rest there), the screen's own top anywhere else.
+fn under_menu_bar(app: &AppHandle, x: i32, y: i32) -> i32 {
+    if !cfg!(target_os = "macos") {
+        return i32::MIN;
+    }
+    let all = app.available_monitors().unwrap_or_default();
+    let at = |m: &&tauri::Monitor| {
+        let (p, s) = (m.position().to_logical::<f64>(m.scale_factor()), m.size().to_logical::<f64>(m.scale_factor()));
+        (x as f64) >= p.x && (x as f64) < p.x + s.width && (y as f64) >= p.y && (y as f64) < p.y + s.height
+    };
+    all.iter().find(at).map(|m| m.work_area().position.to_logical::<f64>(m.scale_factor()).y.ceil() as i32).unwrap_or(i32::MIN)
+}
+
 fn screens(app: &AppHandle) -> Vec<(Rect, f64)> {
     app.available_monitors()
         .unwrap_or_default()
@@ -1011,12 +1056,15 @@ async fn show_region(app: AppHandle, watch: Watch) -> Result<Option<serde_json::
     let unit = if cfg!(target_os = "macos") { 1.0 } else { scale };
     let (edge, line) = ((3.0 * unit).round() as i32, (26.0 * unit).round() as i32);
     let on_a_screen = |x: i32, y: i32| screens.iter().any(|(s, _)| inside(s, x, y));
-    let above = on_a_screen(rect.x, rect.y - edge - line) || !on_a_screen(rect.x, rect.y + rect.h as i32 + edge + line - 1);
+    // macOS keeps other windows out of the menu bar strip: an outline reaching into it is
+    // pushed down as a whole, off its area. There the name goes below instead.
+    let free_above = on_a_screen(rect.x, rect.y - edge - line) && rect.y - edge - line >= under_menu_bar(&app, rect.x, rect.y);
+    let above = free_above || !on_a_screen(rect.x, rect.y + rect.h as i32 + edge + line - 1);
     close_outlines(&app, None);
     let run = format!("outline-{}-", OUTLINES.fetch_add(1, Ordering::Relaxed));
     let name: String = watch.name.trim().chars().take(60).collect();
     let outer = Rect { x: rect.x - edge, y: rect.y - edge, w: rect.w + 2 * edge as u32, h: rect.h + 2 * edge as u32 };
-    cover(&app, OUTLINE_SHOWN + Duration::from_millis(600));
+    cover(&app, OUTLINE_SHOWN + Duration::from_secs(10)); // making its window can take a while
     #[cfg(target_os = "linux")]
     let built = {
         let name_at = Rect { x: outer.x, y: if above { outer.y - line } else { outer.y + outer.h as i32 }, w: 0, h: line as u32 };
@@ -1035,8 +1083,11 @@ async fn show_region(app: AppHandle, watch: Watch) -> Result<Option<serde_json::
     };
     if let Err(e) = built {
         close_outlines(&app, Some(&run));
+        cover(&app, AFTER_SHEET);
         return Err(e);
     }
+    // it is up now: covered for as long as it shows, and a moment after it is taken down
+    cover(&app, OUTLINE_SHOWN + AFTER_SHEET);
     let later = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio_sleep(OUTLINE_SHOWN).await;
@@ -1143,8 +1194,6 @@ async fn start_picker(app: AppHandle, current: Option<[i64; 4]>) -> Result<(), S
     close_pickers(&app);
     close_outlines(&app, None);
     *CURRENT.held() = current.filter(|c| c[2] >= 8 && c[3] >= 8).map(|c| Rect { x: c[0] as i32, y: c[1] as i32, w: c[2] as u32, h: c[3] as u32 });
-    // no look at the screen while the sheets lie on it, however long that is
-    cover(&app, Duration::from_secs(3600));
     // Wayland does not let a program place its windows: one sheet, which the desktop makes
     // full screen, showing the shared screen (the first one when several are shared).
     #[cfg(target_os = "linux")]
@@ -1156,7 +1205,13 @@ async fn start_picker(app: AppHandle, current: Option<[i64; 4]>) -> Result<(), S
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.hide();
     }
-    let mut monitors = app.available_monitors().map_err(|e| e.to_string())?;
+    let mut monitors = match app.available_monitors() {
+        Ok(monitors) if !monitors.is_empty() => monitors,
+        found => {
+            picker_gave_up(&app); // the main window is hidden already
+            return Err(found.err().map(|e| e.to_string()).unwrap_or_else(|| "No screen was found.".into()));
+        }
+    };
     if wayland {
         monitors.truncate(1);
     }
@@ -1172,6 +1227,10 @@ async fn start_picker(app: AppHandle, current: Option<[i64; 4]>) -> Result<(), S
         *SHEETS.held() = places.clone();
         *BACKDROPS.held() = places.iter().map(|r| compare::capture(*r).ok().and_then(|img| data_url(&img))).collect();
     }
+    // No look at the screen while the sheets lie on it, however long that is. Every way out
+    // from here on goes through `close_pickers`, which ends this cover.
+    cover(&app, PICKER_COVER);
+    PICKING.store(true, Ordering::SeqCst);
     for (i, m) in monitors.iter().enumerate() {
         let built = WebviewWindowBuilder::new(&app, format!("picker-{i}"), WebviewUrl::App("picker.html".into()))
             .title("Pick a part of the screen")
@@ -1190,8 +1249,7 @@ async fn start_picker(app: AppHandle, current: Option<[i64; 4]>) -> Result<(), S
         let w = match built {
             Ok(w) => w,
             Err(e) => {
-                close_pickers(&app);
-                show_main(&app);
+                picker_gave_up(&app);
                 return Err(e.to_string());
             }
         };
@@ -1222,7 +1280,13 @@ async fn start_picker(app: AppHandle, current: Option<[i64; 4]>) -> Result<(), S
 /// `x, y, w, h` are physical pixels inside the sheet the user dragged on.
 #[tauri::command]
 async fn picker_done(app: AppHandle, window: WebviewWindow, x: i32, y: i32, w: u32, h: u32) -> Result<(), String> {
-    let (ox, oy, scale) = sheet_frame(&window)?;
+    let (ox, oy, scale) = match sheet_frame(&window) {
+        Ok(frame) => frame,
+        Err(e) => {
+            picker_gave_up(&app); // the sheet takes no more input by now
+            return Err(e);
+        }
+    };
     let rect = Rect { x: (ox + x as f64 / scale).round() as i32, y: (oy + y as f64 / scale).round() as i32, w: (w as f64 / scale).round() as u32, h: (h as f64 / scale).round() as u32 };
     close_pickers(&app);
     // Give the sheets a moment to leave the screen, so the preview shows what was under them.
@@ -1240,9 +1304,7 @@ async fn picker_done(app: AppHandle, window: WebviewWindow, x: i32, y: i32, w: u
 
 #[tauri::command]
 async fn picker_cancel(app: AppHandle) {
-    close_pickers(&app);
-    show_main(&app);
-    let _ = app.emit_to("main", "picked", serde_json::Value::Null);
+    picker_gave_up(&app);
 }
 
 /// The app icon as a menu bar picture for macOS: only the amber mark is kept, as a shape
@@ -1404,6 +1466,9 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if let WindowEvent::Destroyed = event {
+                window_gone(window.app_handle(), window.label());
+            }
             if window.label() != "main" {
                 return;
             }

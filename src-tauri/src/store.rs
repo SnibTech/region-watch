@@ -37,6 +37,10 @@ pub struct Watch {
     pub trigger: crate::trigger::Trigger,
 }
 
+/// The furthest a region can lie from the desktop's origin, and the largest it can be.
+pub const PLACE_MAX: i32 = 100_000;
+pub const SIZE_MAX: u32 = 65_535;
+
 impl Watch {
     /// Brings the numbers into the range the watching loop can work with. Done when a watch
     /// is saved and again when the settings file is read, which a person may have edited.
@@ -45,6 +49,11 @@ impl Watch {
         self.threshold = if self.threshold.is_finite() { self.threshold.clamp(0.1, 100.0) } else { 1.0 };
         self.quiet_s = self.quiet_s.min(86_400);
         self.trigger.hold_s = self.trigger.hold_s.min(3600);
+        // far beyond any desktop, and small enough that adding them up never overflows
+        self.x = self.x.clamp(-PLACE_MAX, PLACE_MAX);
+        self.y = self.y.clamp(-PLACE_MAX, PLACE_MAX);
+        self.w = self.w.min(SIZE_MAX);
+        self.h = self.h.min(SIZE_MAX);
         if let Some(t) = &mut self.window {
             match &mut t.area {
                 Some(a) if a.iter().all(|v| v.is_finite()) => {
@@ -233,13 +242,21 @@ pub fn rewrite(file: &Path, lines: &[&str]) -> Result<(), String> {
     let mut tmp = file.as_os_str().to_owned();
     tmp.push(".tmp");
     let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
-    std::fs::write(&tmp, text).map_err(e)?;
+    {
+        // on the disk before it takes the old log's place, or a power cut could leave an empty one
+        use std::io::Write as _;
+        let mut new = std::fs::File::create(&tmp).map_err(e)?;
+        new.write_all(text.as_bytes()).map_err(e)?;
+        new.sync_all().map_err(e)?;
+    }
     std::fs::rename(&tmp, file).map_err(e)
 }
 
 /// Only a picture this app named itself, right in the watch's folder, is ever deleted.
 fn own_picture(name: &str) -> bool {
-    name.ends_with(".png") && !name.contains(['/', '\\'])
+    // exactly "<time>_before.png" or "<time>_after.png": no folder, no drive, nothing else
+    let Some(time) = name.strip_suffix("_before.png").or_else(|| name.strip_suffix("_after.png")) else { return false };
+    !time.is_empty() && time.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// Is there a change of this time in the log of the watch in `dir`?
@@ -632,4 +649,25 @@ mod tests {
         assert!(!std::fs::read_dir(&root).unwrap().flatten().any(|f| f.file_name().to_string_lossy().contains("bad-")));
         std::fs::remove_dir_all(root).unwrap();
     }
+
+    #[test]
+    fn only_the_two_pictures_of_a_change_count_as_its_own() {
+        for good in ["1796882770301_before.png", "1_after.png"] {
+            assert!(own_picture(good), "{good}");
+        }
+        for bad in ["C:x_before.png", "C:1_before.png", "../1_before.png", "a/1_after.png", "a\\1_after.png", "_before.png", "1_before.png.exe", "thumb.png", "1_during.png", "1_before.PNG", " 1_before.png", "-1_after.png"] {
+            assert!(!own_picture(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_watch_far_off_any_screen_is_brought_back_into_range() {
+        let text = r#"{"name":"n","x":2147483647,"y":-2147483648,"w":4294967295,"h":4294967295,"intervalMs":2000,"threshold":1.5,"ignoreFaint":true,"quietS":30,"notify":true}"#;
+        let mut w: Watch = serde_json::from_str(text).unwrap();
+        w.tidy();
+        assert_eq!((w.x, w.y, w.w, w.h), (PLACE_MAX, -PLACE_MAX, SIZE_MAX, SIZE_MAX));
+        // the sums the outline and the picker make stay inside an i32
+        assert!(w.x.checked_add(w.w as i32).and_then(|v| v.checked_add(1000)).is_some());
+    }
+
 }

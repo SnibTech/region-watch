@@ -1,8 +1,10 @@
 //! Values from the change, written into the text of a request or a command.
 //!
-//! A place for a value is typed as `{{watch.name}}`. Every value is something the owner
-//! typed (the watch's name) or the app measured or made (numbers, times, the paths of its
-//! own picture files): nothing here is read from the screen or the network. How a value is
+//! A place for a value is typed as `{{watch.name}}`. Every value is the watch's name or
+//! something the app measured or made (numbers, times, the paths of its own picture
+//! files). The name is what the owner typed or left as offered: for a new window watch
+//! the app offers the name the system gives for that window's app, shown in the name box
+//! before anything is saved. Nothing is read from the screen's content or the network. How a value is
 //! written depends on where it lands, so a name full of quotes cannot break out of a JSON
 //! text, an address or a header.
 

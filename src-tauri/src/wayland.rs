@@ -284,9 +284,12 @@ fn session(run: u64, token_file: Option<PathBuf>) {
 }
 
 fn keep_token(file: &std::path::Path, token: &str) {
-    if std::fs::write(file, token).is_ok() {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600));
+    use std::io::Write as _;
+    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+    // made for the owner alone from the start; an older file may still be open to others
+    if let Ok(mut f) = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(file) {
+        let _ = f.set_permissions(std::fs::Permissions::from_mode(0o600));
+        let _ = f.write_all(token.as_bytes());
     }
 }
 
@@ -378,13 +381,22 @@ fn stream_all(run: u64, found: &Shared, screens: &Arc<Vec<Screen>>, portal: &Arc
         ours.set(by_this_app);
         quit.quit();
     });
+    // The thread that waits for the desktop's word must end with this share too: when this
+    // app closes the share itself the desktop sends no such word, and the thread would wait
+    // for ever, holding the session. `over` is dropped on every way out of this function,
+    // which wakes it.
+    let (over, is_over) = futures_channel::oneshot::channel::<()>();
     let (closed, watched) = (stop.clone(), portal.clone());
     std::thread::spawn(move || {
+        use futures_util::future::{select, Either};
         use futures_util::StreamExt;
         let heard = pollster::block_on(async {
             let said = watched.receive_closed().await.ok()?;
-            std::pin::pin!(said).next().await;
-            Some(())
+            let mut said = std::pin::pin!(said);
+            match select(said.next(), is_over).await {
+                Either::Left((Some(_), _)) => Some(()),
+                _ => None,
+            }
         });
         if heard.is_some() {
             let _ = closed.send(false);
@@ -398,6 +410,7 @@ fn stream_all(run: u64, found: &Shared, screens: &Arc<Vec<Screen>>, portal: &Arc
         s.state = State::On { screens: screens.clone(), stop };
     }
     main_loop.run();
+    drop(over);
     drop(alive);
     Ok(by_us.get())
 }
