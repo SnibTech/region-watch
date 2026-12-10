@@ -983,17 +983,44 @@ pub fn request(args: &[String]) -> Result<Value, String> {
 
 /// Sends the request to the running app and gives its answer.
 pub fn ask(request: &Value) -> Value {
-    let away = |why: String| fail("not_running", format!("Region Watch is not running, or \"Let command line tools and agents on this computer use Region Watch\" is not ticked in its Settings. ({why})"));
-    let mut conn = match os::connect() {
-        Ok(conn) => conn,
-        Err(e) => return away(e.to_string()),
-    };
+    ask_until(request, &|| false).unwrap_or_else(|| away("it stopped answering".into()))
+}
+
+fn away(why: String) -> Value {
+    fail("not_running", format!("Region Watch is not running, or \"Let command line tools and agents on this computer use Region Watch\" is not ticked in its Settings. ({why})"))
+}
+
+/// Like `ask`, for a request that can take long: gives up as soon as `gone` says so, and
+/// closes the connection, which the app notices at its next look and frees the wait's place.
+/// None when it gave up.
+pub fn ask_until(request: &Value, gone: &dyn Fn() -> bool) -> Option<Value> {
+    match os::connect() {
+        Ok(mut conn) => converse(&mut conn, request, gone, Duration::from_millis(50)),
+        Err(e) => Some(away(e.to_string())),
+    }
+}
+
+/// One request and its answer over an open connection. Between looks for the answer, every
+/// `look`, it asks `gone`; the connection is the caller's to close.
+fn converse(conn: &mut dyn Conn, request: &Value, gone: &dyn Fn() -> bool, look: Duration) -> Option<Value> {
     if let Err(e) = conn.write_all(format!("{request}\n").as_bytes()) {
-        return away(e.to_string());
+        return Some(away(e.to_string()));
     }
     let mut said = Vec::new();
     let mut buf = [0u8; 4096];
     loop {
+        // only read when something is there: a read would not come back to ask `gone`
+        match conn.ready() {
+            Some(0) => {
+                if gone() {
+                    return None;
+                }
+                std::thread::sleep(look);
+                continue;
+            }
+            Some(_) => {}
+            None => break,
+        }
         match conn.read(&mut buf) {
             Ok(n) if n > 0 => {
                 said.extend_from_slice(&buf[..n]);
@@ -1005,7 +1032,7 @@ pub fn ask(request: &Value) -> Value {
         }
     }
     let line = said.split(|b| *b == b'\n').next().unwrap_or_default();
-    serde_json::from_slice(line).unwrap_or_else(|_| away("it stopped answering".into()))
+    Some(serde_json::from_slice(line).unwrap_or_else(|_| away("it stopped answering".into())))
 }
 
 /// 0 done, 2 a wait that timed out, 3 the app is not there or the switch is off, 1 the rest.
@@ -1024,7 +1051,7 @@ pub fn run() -> Option<i32> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|a| a == "mcp") {
         // serves until its input closes; ending the process ends the waits still open
-        return Some(crate::mcp::serve(ask, std::io::stdin().lock(), std::io::stdout()));
+        return Some(crate::mcp::serve(ask, Some(Box::new(ask_until)), std::io::stdin().lock(), std::io::stdout()));
     }
     run_with(&args, &mut *out())
 }
@@ -1553,6 +1580,106 @@ mod tests {
         std::thread::sleep(Duration::from_millis(60));
         host.config.lock().unwrap().watches.clear();
         assert_eq!(told(wait)["code"], "no_such_watch");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Two ends of a connection in memory. Dropping one end is seen by the other.
+    struct End {
+        reads: Arc<Mutex<(Vec<u8>, bool)>>,
+        writes: Arc<Mutex<(Vec<u8>, bool)>>,
+    }
+    fn pair() -> (End, End) {
+        let (a, b): (Arc<Mutex<(Vec<u8>, bool)>>, Arc<Mutex<(Vec<u8>, bool)>>) = Default::default();
+        (End { reads: a.clone(), writes: b.clone() }, End { reads: b, writes: a })
+    }
+    impl Drop for End {
+        fn drop(&mut self) {
+            self.writes.lock().unwrap().1 = true;
+            self.reads.lock().unwrap().1 = true;
+        }
+    }
+    impl Read for End {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            loop {
+                let mut held = self.reads.lock().unwrap();
+                if !held.0.is_empty() || held.1 {
+                    let n = buf.len().min(held.0.len());
+                    buf[..n].copy_from_slice(&held.0[..n]);
+                    held.0.drain(..n);
+                    return Ok(n);
+                }
+                drop(held);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+    }
+    impl Write for End {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            let mut held = self.writes.lock().unwrap();
+            if held.1 {
+                return Err(std::io::ErrorKind::BrokenPipe.into());
+            }
+            held.0.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl Conn for End {
+        fn ready(&mut self) -> Option<usize> {
+            let held = self.reads.lock().unwrap();
+            (!held.0.is_empty() || !held.1).then_some(held.0.len())
+        }
+    }
+
+    /// A client's wait and the app's side of it, each on its own thread, as the MCP server
+    /// asks it: given up when `gone` is set.
+    fn client_wait(host: &Arc<Fake>, state: &Arc<State>) -> (std::thread::JoinHandle<Option<Value>>, Arc<AtomicBool>) {
+        let (mut ours, mut theirs) = pair();
+        let (host, state) = (host.clone(), state.clone());
+        std::thread::spawn(move || serve(host.as_ref(), &state, &mut theirs));
+        let gone = Arc::new(AtomicBool::new(false));
+        let flag = gone.clone();
+        (std::thread::spawn(move || converse(&mut ours, &json!({ "cmd": "wait", "watch": "w1", "timeout_s": 600 }), &|| flag.load(Ordering::SeqCst), Duration::from_millis(5))), gone)
+    }
+
+    #[test]
+    fn a_wait_that_is_taken_back_frees_exactly_its_own_place_and_the_others_keep_theirs() {
+        let (host, dir) = host("taken-back");
+        let state = Arc::new(quick());
+        let until = |what: &dyn Fn() -> bool| {
+            let began = Instant::now();
+            while !what() {
+                assert!(began.elapsed() < Duration::from_secs(10));
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        let mut waits: Vec<_> = (0..MAX_WAITS).map(|_| client_wait(&host, &state)).collect();
+        until(&|| state.waits.load(Ordering::SeqCst) == MAX_WAITS);
+        assert_eq!(send(&host, &state, r#"{"cmd":"wait","watch":"w1"}"#)["code"], "refused", "all places are taken");
+        // one is taken back: its place is free within the app's next looks, and only its
+        let (taken, gone) = waits.remove(0);
+        let began = Instant::now();
+        gone.store(true, Ordering::SeqCst);
+        assert_eq!(taken.join().unwrap(), None, "the client's side gave up and answered nothing");
+        until(&|| state.waits.load(Ordering::SeqCst) == MAX_WAITS - 1);
+        assert!(began.elapsed() < Duration::from_secs(1), "{:?}", began.elapsed());
+        std::thread::sleep(state.tick * 10);
+        assert_eq!(state.waits.load(Ordering::SeqCst), MAX_WAITS - 1, "exactly one");
+        // the free place can be taken, and then the seventeenth is refused again
+        let later = client_wait(&host, &state);
+        until(&|| state.waits.load(Ordering::SeqCst) == MAX_WAITS);
+        assert_eq!(send(&host, &state, r#"{"cmd":"wait","watch":"w1"}"#)["code"], "refused");
+        // the fifteen that were never taken back held their places all along: each gets the change
+        let time = store::now_ms() + 1000;
+        record(&dir, &event(time)).unwrap();
+        waits.push(later);
+        for (wait, _) in waits {
+            let told = wait.join().unwrap().expect("not given up");
+            assert_eq!((told["ok"].as_bool(), told["change"]["time"].as_i64()), (Some(true), Some(time)), "{told}");
+        }
+        until(&|| state.waits.load(Ordering::SeqCst) == 0);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
