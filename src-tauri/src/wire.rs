@@ -227,15 +227,18 @@ pub struct WindowPicked {
     pub clipped: Option<bool>,
 }
 
-/// The event "picked" after a part of a window was picked, and `picker_done_window`.
-#[derive(Serialize, Clone, Debug, PartialEq)]
+/// The event "picked": how a pick ended. `pick` is the number the page gave when it asked
+/// for the picker. `region` is a part of the screen, `area` a part of the watched window as
+/// shares of it, [x, y, width, height]; both null when the pick was given up.
+#[derive(Serialize, Clone, Debug)]
 #[cfg_attr(test, derive(ts_rs::TS))]
-pub struct PickedArea {
-    /// [x, y, width, height] as shares of the window.
-    pub area: [f32; 4],
+pub struct Picked {
+    pub pick: u64,
+    pub region: Option<PickedRegion>,
+    pub area: Option<[f32; 4]>,
 }
 
-/// The event "picked" after a part of the screen was picked.
+/// A part of the screen that was picked, in the units of a region, with its picture.
 #[derive(Serialize, Clone, Debug)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct PickedRegion {
@@ -314,8 +317,11 @@ mod tests {
         assert_eq!(bytes(Outline { name: "Build".into(), above: true }), RECORDED[10]);
         assert_eq!(bytes(WindowPicked { picture: "data:,".into(), area: None, full: None, bounds: None, clipped: None }), RECORDED[11]);
         assert_eq!(bytes(WindowPicked { picture: "data:,".into(), area: Some([0.1, 0.2, 0.3, 0.4]), full: Some([0.0, 10.5, 640.0, 480.0]), bounds: Some([0.0, 10.5, 600.0, 480.0]), clipped: Some(true) }), RECORDED[12]);
-        assert_eq!(bytes(PickedArea { area: [0.25, 0.5, 0.5, 0.1] }), RECORDED[13]);
-        assert_eq!(bytes(PickedRegion { x: -20, y: 40, w: 300, h: 200, preview: None }), RECORDED[14]);
+        // "picked" was three shapes (a region, an area, null) until it got the pick's number
+        // at 0.6.4: these three are the new shape, written down when it was made
+        assert_eq!(bytes(Picked { pick: 7, region: None, area: Some([0.25, 0.5, 0.5, 0.1]) }), RECORDED[13]);
+        assert_eq!(bytes(Picked { pick: 7, region: Some(PickedRegion { x: -20, y: 40, w: 300, h: 200, preview: None }), area: None }), RECORDED[14]);
+        assert_eq!(bytes(Picked { pick: 7, region: None, area: None }), RECORDED[15]);
     }
 
     /// `ui/types/rust.ts`, as it is written from the types: every type the window is sent
@@ -329,7 +335,7 @@ mod tests {
         use crate::trigger::{Body, ColourRule, Done, Hours, Pair, Request, Trigger};
         let types = all![
             State, WatchState, Watch, crate::store::WindowTarget, Trigger, ColourRule, Hours, Action, Request, Body, Pair, Run, Settings, Event, Done, Setup, Agent, Step, Updated, Tested, ActionHelp, Preset,
-            RemoteStatus, PairCode, PairState, Paired, WindowListed, WindowPicture, OnSheet, RegionShown, Outline, WindowPicked, PickedArea, PickedRegion,
+            RemoteStatus, PairCode, PairState, Paired, WindowListed, WindowPicture, OnSheet, RegionShown, Outline, WindowPicked, Picked, PickedRegion,
         ];
         let mut text = String::from("// Written by `cargo test the_types_for_the_window` from the Rust types (src-tauri/src/wire.rs).\n// Not to be changed by hand: change the Rust type, then run that test with REGION_WATCH_WRITE_TYPES=1.\n");
         for decl in types {
@@ -353,5 +359,5 @@ mod tests {
         assert!(kept == now, "ui/types/rust.ts is not what the Rust types say. Run: REGION_WATCH_WRITE_TYPES=1 cargo test the_types_for_the_window");
     }
 
-    const RECORDED: [&str; 15] = include!("wire_recorded.in");
+    const RECORDED: [&str; 16] = include!("wire_recorded.in");
 }

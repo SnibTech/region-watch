@@ -1419,11 +1419,22 @@ fn close_pickers(app: &AppHandle) {
 /// How long after a sheet or an outline is taken down it may still be on the screen.
 const AFTER_SHEET: Duration = Duration::from_millis(600);
 
+/// The number of the pick that is under way, or of the last one: the page gives it when it
+/// asks for a picker and gets it back with the answer, so an answer can never be taken for
+/// that of another pick (one that was left, or replaced by a new one).
+static PICK: AtomicU64 = AtomicU64::new(0);
+
+/// Tells the main window how the pick ended: with a part of the screen, with a part of the
+/// window, or with neither.
+fn tell_picked(app: &AppHandle, pick: u64, region: Option<wire::PickedRegion>, area: Option<[f32; 4]>) {
+    let _ = app.emit_to("main", "picked", Wire(wire::Picked { pick, region, area }));
+}
+
 /// The pick ends with nothing picked: sheets down, main window back, and the screen told.
 fn picker_gave_up(app: &AppHandle) {
     close_pickers(app);
     show_main(app);
-    let _ = app.emit_to("main", "picked", serde_json::Value::Null);
+    tell_picked(app, PICK.load(Ordering::SeqCst), None, None);
 }
 
 /// A window of this app is gone. When it was a picker sheet that the app did not take down
@@ -1996,8 +2007,8 @@ fn end_window_pick() -> bool {
 /// What the main window is told when the picker hands in `area` for a window: the part,
 /// brought inside the window. None when no window is being picked (nothing asked for
 /// it, or it ended already) and when nothing of the area is left.
-fn window_pick_result(area: [f32; 4]) -> Option<wire::PickedArea> {
-    end_window_pick().then(|| share_within(area)).flatten().map(|area| wire::PickedArea { area })
+fn window_pick_result(area: [f32; 4]) -> Option<[f32; 4]> {
+    end_window_pick().then(|| share_within(area)).flatten()
 }
 
 /// Is a picker of this app up: sheets over the screen, or the window with a large picture?
@@ -2030,7 +2041,7 @@ async fn picker_done_window(app: AppHandle, area: [f32; 4]) -> Result<(), String
     let picked = window_pick_result(area);
     close_pickers(&app);
     show_main(&app);
-    let _ = app.emit_to("main", "picked", picked.map(Wire));
+    tell_picked(&app, PICK.load(Ordering::SeqCst), None, picked);
     Ok(())
 }
 
@@ -2041,13 +2052,14 @@ async fn picker_done_window(app: AppHandle, area: [f32; 4]) -> Result<(), String
 /// `large` true, and wherever a sheet cannot be put on the window: the window's picture in
 /// a large window of its own.
 #[tauri::command]
-async fn start_window_picker(app: AppHandle, name: String, title: String, area: Option<[f32; 4]>, large: bool) -> Result<(), String> {
+async fn start_window_picker(app: AppHandle, name: String, title: String, area: Option<[f32; 4]>, large: bool, pick: u64) -> Result<(), String> {
     if !access::allowed() {
         access::ask();
         let _ = app.emit("state", ());
         return Err(access::DENIED.into());
     }
     close_pickers(&app);
+    PICK.store(pick, Ordering::SeqCst);
     outline_down(&app, true);
     *CURRENT.held() = None;
     // Wayland lets no program put a window at a place: there it is always the large picture
@@ -2099,6 +2111,12 @@ async fn start_window_picker(app: AppHandle, name: String, title: String, area: 
         let built = WebviewWindowBuilder::new(&app, "picker-large", WebviewUrl::App("picker.html".into())).title(format!("Pick a part of {name}")).inner_size(w, h).min_inner_size(320.0, 240.0).resizable(true).center().build();
         return match built {
             Ok(w) => {
+                // One thing at a time, as with the sheet: the main window is away while the
+                // picture is open and comes back when it is closed or the part is picked.
+                // Left usable, the watch could be left or changed under the picture.
+                if let Some(main) = main {
+                    let _ = main.hide();
+                }
                 let _ = w.set_focus();
                 Ok(())
             }
@@ -2135,13 +2153,14 @@ fn large_size(w: u32, h: u32, scale: f64, room_w: f64, room_h: f64) -> (f64, f64
 
 /// Hides the main window and puts one dim sheet over every monitor to drag a rectangle on.
 #[tauri::command]
-async fn start_picker(app: AppHandle, current: Option<[i64; 4]>) -> Result<(), String> {
+async fn start_picker(app: AppHandle, current: Option<[i64; 4]>, pick: u64) -> Result<(), String> {
     if !access::allowed() {
         access::ask(); // the first time, this is where macOS puts its question
         let _ = app.emit("state", ());
         return Err(access::DENIED.into());
     }
     close_pickers(&app);
+    PICK.store(pick, Ordering::SeqCst);
     outline_down(&app, true);
     *CURRENT.held() = current.filter(|c| c[2] >= 8 && c[3] >= 8).map(|c| Rect { x: c[0] as i32, y: c[1] as i32, w: c[2] as u32, h: c[3] as u32 });
     // Wayland does not let a program place its windows: one sheet, which the desktop makes
@@ -2248,6 +2267,7 @@ async fn picker_done(app: AppHandle, window: WebviewWindow, x: i32, y: i32, w: u
         }
     };
     let rect = Rect { x: (ox + x as f64 / scale).round() as i32, y: (oy + y as f64 / scale).round() as i32, w: (w as f64 / scale).round() as u32, h: (h as f64 / scale).round() as u32 };
+    let pick = PICK.load(Ordering::SeqCst);
     close_pickers(&app);
     // Give the sheets a moment to leave the screen, so the preview shows what was under them.
     tokio_sleep(Duration::from_millis(250)).await;
@@ -2257,14 +2277,31 @@ async fn picker_done(app: AppHandle, window: WebviewWindow, x: i32, y: i32, w: u
         tokio_sleep(Duration::from_millis(600)).await;
     }
     let preview = compare::capture(rect).ok().and_then(|img| data_url(&img));
+    // Another pick was begun while this one's picture was taken: its sheets are up and the
+    // main window is hidden for it. This answer has nobody waiting, and must not bring the
+    // main window up over them.
+    if superseded(pick, PICK.load(Ordering::SeqCst), pick_in_progress()) {
+        return Ok(());
+    }
     show_main(&app);
-    let _ = app.emit_to("main", "picked", Wire(wire::PickedRegion { x: rect.x, y: rect.y, w: rect.w, h: rect.h, preview }));
+    tell_picked(&app, pick, Some(wire::PickedRegion { x: rect.x, y: rect.y, w: rect.w, h: rect.h, preview }), None);
     Ok(())
 }
 
+/// Whether the pick numbered `mine`, whose sheets are down already, was followed by another
+/// before its answer was ready: `now` is the number of the latest pick and `going` whether
+/// a picker is up.
+fn superseded(mine: u64, now: u64, going: bool) -> bool {
+    now != mine || going
+}
+
+/// Esc on a sheet, or the page of the watch was left. With no picker up there is nothing to
+/// give up, and the main window is not brought forward for it.
 #[tauri::command]
 async fn picker_cancel(app: AppHandle) {
-    picker_gave_up(&app);
+    if pick_in_progress() {
+        picker_gave_up(&app);
+    }
 }
 
 /// The app icon as a menu bar picture for macOS: only the amber mark is kept, as a shape
@@ -2723,6 +2760,16 @@ mod tests {
 
     use super::*;
 
+    /// A part of the screen was picked and, while its picture was taken, the page asked for
+    /// another picker: the first answer is for nobody, and the main window stays hidden.
+    #[test]
+    fn an_answer_overtaken_by_a_new_pick_is_not_given() {
+        assert!(!superseded(7, 7, false), "the usual end: the pick's own answer");
+        assert!(superseded(7, 8, true), "a new pick's sheets are up");
+        assert!(superseded(7, 8, false), "a new pick came and went");
+        assert!(superseded(7, 7, true), "the same number asked for twice, the second is up");
+    }
+
     /// What a page hands a command, as the Rust side names it: the parameters of the
     /// function but the ones Tauri fills in itself.
     fn command_takes(source: &str, name: &str) -> Vec<String> {
@@ -2895,7 +2942,7 @@ mod tests {
         assert!(pick_in_progress(), "closing its window ends the pick");
         assert!(!PICKING.load(Ordering::SeqCst), "the watches of a part of the screen go on looking");
         // its answer, once
-        assert_eq!(window_pick_result([0.25, 0.5, 0.5, 0.25]), Some(wire::PickedArea { area: [0.25, 0.5, 0.5, 0.25] }));
+        assert_eq!(window_pick_result([0.25, 0.5, 0.5, 0.25]), Some([0.25, 0.5, 0.5, 0.25]));
         assert_eq!(window_pick_result([0.25, 0.5, 0.5, 0.25]), None, "handed in again: there is no pick any more");
         assert!(!pick_in_progress());
         // an area with nothing left inside the window ends the pick with nothing picked

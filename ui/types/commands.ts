@@ -7,7 +7,7 @@
 // A command whose Rust side returns `Result<T, String>` answers `T` here and rejects with
 // the sentence to show. `Option<T>` is `T | null`.
 import type {
-  ActionHelp, Done, Event, OnSheet, PairCode, PairState, PickedArea, PickedRegion, RegionShown, RemoteStatus, Settings, State, Step, Tested, Watch, WindowListed,
+  ActionHelp, Done, Event, OnSheet, PairCode, PairState, Picked, RegionShown, RemoteStatus, Settings, State, Step, Tested, Watch, WindowListed,
   WindowPicked, WindowPicture,
 } from './rust.ts';
 
@@ -54,8 +54,8 @@ export interface Commands {
   request_screen_access: { args: undefined; result: boolean };
   list_windows: { args: undefined; result: WindowListed[] };
   window_preview: { args: { id: number }; result: WindowPicture };
-  start_picker: { args: { current: [number, number, number, number] | null }; result: null };
-  start_window_picker: { args: { name: string; title: string; area: Share | null; large: boolean }; result: null };
+  start_picker: { args: { current: [number, number, number, number] | null; pick: number }; result: null };
+  start_window_picker: { args: { name: string; title: string; area: Share | null; large: boolean; pick: number }; result: null };
   picker_window: { args: undefined; result: WindowPicked | null };
   picker_done_window: { args: { area: Share }; result: null };
   picker_done: { args: { x: number; y: number; w: number; h: number }; result: null };
@@ -66,7 +66,7 @@ export interface Commands {
 /// names the sheet a box was started on.
 export interface Events {
   state: null;
-  picked: PickedRegion | PickedArea | null;
+  picked: Picked;
   outline: boolean;
   updating: Step;
   'picker-took': string;

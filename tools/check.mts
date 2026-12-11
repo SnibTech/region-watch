@@ -1,5 +1,6 @@
 // npm run check: the strict compiler over every project in tsconfig/ (one per page, because
-// the scripts of a page share one global scope, as they do in the browser), then the gate.
+// the scripts of a page share one global scope, as they do in the browser), then the gate,
+// then the page's own test.
 import { spawnSync } from 'node:child_process';
 import { readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -13,4 +14,6 @@ for (const project of readdirSync(join(root, 'tsconfig')).filter((f) => f.endsWi
   ok = run(bin('typescript/bin/tsc'), ['-p', join('tsconfig', project)]) && ok;
 }
 ok = run(bin('eslint/bin/eslint.js'), ['.']) && ok;
+// the main window's page against a stand-in for the app: a watch being made is never lost
+ok = run(join('tests', 'page', 'run.mts'), []) && ok;
 process.exit(ok ? 0 : 1);

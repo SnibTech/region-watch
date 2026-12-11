@@ -2,7 +2,8 @@
   "extends": "../tsconfig.base.json",
   "include": [
     "../eslint.config.mts",
-    "../tools/**/*.mts"
+    "../tools/**/*.mts",
+    "../tests/**/*.mts"
   ],
   "compilerOptions": {
     "lib": [

@@ -269,10 +269,6 @@ area: [number, number, number, number] | null, full?: [number, number, number, n
  */
 clipped?: boolean, };
 
-export type PickedArea = { 
-/**
- * [x, y, width, height] as shares of the window.
- */
-area: [number, number, number, number], };
+export type Picked = { pick: number, region: PickedRegion | null, area: [number, number, number, number] | null, };
 
 export type PickedRegion = { x: number, y: number, w: number, h: number, preview: string | null, };

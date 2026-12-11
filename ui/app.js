@@ -24,6 +24,23 @@ let view = 'watches';
 const infoOpen = new Set(); // the "i" explanations in Settings that are open
 let whereUp = false; // the outline of the watch being edited is on the screen
 let draft = null; // the watch being made or edited
+// One rule for everything that answers later (a picker, a window's picture): the answer
+// names what asked for it, and it is dropped when that is not what is open any more.
+// A pick carries a number through the app and back; `picking` is the pick whose answer is
+// awaited, with the watch it is for. Leaving the watch ends it.
+let pickNo = Date.now(); // never a number an earlier page of this window used
+let picking = null;
+const inDraft = () => view === 'edit' || view === 'pick' || view === 'trigger';
+function startPick(cmd, args) {
+  const mine = (picking = { no: ++pickNo, draft });
+  return call(cmd, { ...args, pick: mine.no }).catch(() => { if (picking === mine) picking = null; });
+}
+// The page of a watch is left: a picker that is still up has nobody to answer to.
+function endPick() {
+  if (!picking) return;
+  picking = null;
+  invoke('picker_cancel').catch(() => {});
+}
 const BIN = SVG(18, '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>');
 // picked: the changes ticked for deleting, or null when not selecting. ask: what the user is
 // asked to confirm, 'one', 'picked' or 'all'.
@@ -91,6 +108,7 @@ function show(next) {
   if (next !== 'edit') deleteAsk = false;
   leaveAsk = false;
   view = next;
+  if (!inDraft()) endPick();
   for (const s of $$('main > section')) s.hidden = s.id !== view;
   // changes that came in while another page was open are not in the list yet
   if (view === 'history' && hist.id) loadHistory(hist.id, hist.time);
@@ -278,10 +296,12 @@ $('#watches').addEventListener('click', (e) => {
     started = {};
     if (draft.window) {
       const mine = draft;
-      invoke('window_look', { app: mine.window.app, title: mine.window.title })
-        .then((p) => { mine.full = { url: p.preview, w: p.w, h: p.h }; })
-        .catch((why) => { mine.fullWhy = String(why) + ' Its picture, to move the box on, shows here when it is open.'; })
-        .finally(() => { if (draft === mine && view === 'edit') { readForm(); renderEdit(); } });
+      const target = mine.window; // another window picked meanwhile is another object
+      const still = () => draft === mine && mine.window === target;
+      invoke('window_look', { app: target.app, title: target.title })
+        .then((p) => { if (still()) mine.full = { url: p.preview, w: p.w, h: p.h }; })
+        .catch((why) => { if (still()) mine.fullWhy = String(why) + ' Its picture, to move the box on, shows here when it is open.'; })
+        .finally(() => { if (still() && view === 'edit') { readForm(); renderEdit(); } });
     }
     show('edit');
   }
@@ -307,6 +327,7 @@ $('#watches').addEventListener('click', (e) => {
 // ---------- What to watch: a part of the screen, or one window ----------
 
 let wins = null; // null: not asked for, 'loading', or the open windows
+let rowRuns = 0; // counts the window rows pressed: only the last one's picture is taken
 
 function renderPick() {
   const el = $('#pick');
@@ -328,20 +349,31 @@ $('#pick').addEventListener('click', async (e) => {
   const row = e.target.closest('[data-win]');
   if (row && Array.isArray(wins)) {
     const w = wins[Number(row.dataset.win)];
+    const mine = draft;
+    const run = ++rowRuns;
     const p = await call('window_preview', { id: w.id });
+    // another row was pressed meanwhile, or this page was left
+    if (run !== rowRuns || draft !== mine || view !== 'pick') return;
     if (!draft.id && /^Watch \d+$/.test(draft.name)) draft.name = w.app.slice(0, 60);
-    Object.assign(draft, { x: 0, y: 0, w: p.w, h: p.h, window: { app: w.app, title: w.title, area: null }, preview: p.preview, full: { url: p.preview, w: p.w, h: p.h } });
+    // the same window picked again keeps the part that was dragged on it
+    const was = draft.window;
+    const area = was && was.app === w.app && was.title === w.title ? was.area : null;
+    const part = (full, share) => (area ? Math.max(8, Math.round(full * share)) : full);
+    Object.assign(draft, { x: 0, y: 0, w: part(p.w, area?.[2]), h: part(p.h, area?.[3]), window: { app: w.app, title: w.title, area }, preview: p.preview, full: { url: p.preview, w: p.w, h: p.h }, fullWhy: undefined });
     show('edit');
     return;
   }
   const b = e.target.closest('[data-do]');
   if (!b) return;
   if (b.dataset.do === 'cancel') show(draft && draft.w ? 'edit' : 'watches');
-  if (b.dataset.do === 'region') call('start_picker', { current: null }).catch(() => {});
+  if (b.dataset.do === 'region') startPick('start_picker', { current: null });
   if (b.dataset.do === 'windows') {
     wins = 'loading';
     renderPick();
-    wins = await call('list_windows').catch(() => null);
+    const mine = draft;
+    const found = await call('list_windows').catch(() => null);
+    if (draft !== mine) return; // the list was for another watch
+    wins = found;
     if (view === 'pick') renderPick();
   }
 });
@@ -550,11 +582,11 @@ $('#edit').addEventListener('click', async (e) => {
   if (!b) return;
   readForm();
   if (b.dataset.do === 'pick') { wins = null; show('pick'); }
-  if (b.dataset.do === 'change') call('start_picker', { current: [draft.x, draft.y, draft.w, draft.h] }).catch(() => {});
+  if (b.dataset.do === 'change') startPick('start_picker', { current: [draft.x, draft.y, draft.w, draft.h] });
   if (b.dataset.do === 'where') showWhere();
   if (b.dataset.do === 'on-window' || b.dataset.do === 'larger') {
     b.disabled = true;
-    call('start_window_picker', { name: draft.window.app, title: draft.window.title, area: draft.window.area, large: b.dataset.do === 'larger' }).catch(() => {}).finally(() => { b.disabled = false; });
+    startPick('start_window_picker', { name: draft.window.app, title: draft.window.title, area: draft.window.area, large: b.dataset.do === 'larger' }).finally(() => { b.disabled = false; });
   }
   if (b.dataset.do === 'whole') {
     draft.window.area = null;
@@ -563,7 +595,8 @@ $('#edit').addEventListener('click', async (e) => {
     renderEdit();
   }
   if (b.dataset.do === 'trigger') { forgetTests(); revealed = {}; menu = null; startAsk = null; show('trigger'); } // results belong to one visit of the screen
-  if (b.dataset.do === 'cancel') show('watches');
+  // Cancel and the arrow back ask like Esc and the tabs do: no way off a changed watch is silent
+  if (b.dataset.do === 'cancel') leaveBy('watches');
   if (b.dataset.do === 'leave-yes') { const to = leaveTo; leaveTo = 'watches'; show(to); }
   if (b.dataset.do === 'leave-no') { leaveAsk = false; renderEdit(); $('#edit [data-do="save"]').focus(); }
   if (b.dataset.do === 'save') {
@@ -987,12 +1020,15 @@ $('#trigger').addEventListener('click', async (e) => {
   }
 });
 
+// A picker's answer: a part of the screen, a part of the watched window, or neither when
+// it was given up. It counts only for the pick that is awaited and the watch it was for,
+// while that watch is still open; what was typed meanwhile is read before the page is drawn.
 listen('picked', ({ payload }) => {
-  if (!draft) return;
-  if (!payload) { // cancelled: back to where the picker was opened from
-    show(view === 'edit' ? 'edit' : 'pick');
-    return;
-  }
+  const pick = picking;
+  if (!pick || !payload || payload.pick !== pick.no) return;
+  picking = null;
+  if (pick.draft !== draft || !inDraft()) return;
+  if (view === 'trigger') readTrigger(); else readForm();
   if (payload.area) { // a part of the watched window, as shares of it
     if (!draft.window) return;
     draft.window.area = payload.area;
@@ -1000,11 +1036,15 @@ listen('picked', ({ payload }) => {
       draft.w = Math.max(8, Math.round(draft.full.w * payload.area[2]));
       draft.h = Math.max(8, Math.round(draft.full.h * payload.area[3]));
     }
-    show('edit');
+  } else if (payload.region) {
+    const r = payload.region;
+    Object.assign(draft, { x: r.x, y: r.y, w: r.w, h: r.h, preview: r.preview, window: null, full: null, fullWhy: undefined, moved: false });
+  } else if (view === 'pick') { // given up: back to where the picker was opened from
+    show('pick');
     return;
   }
-  Object.assign(draft, { x: payload.x, y: payload.y, w: payload.w, h: payload.h, preview: payload.preview, window: null, full: null, moved: false });
-  show('edit');
+  // "Set up" stays open when it is: the watch has the answer, and the page is not taken away
+  if (view === 'trigger') renderTrigger(); else show('edit');
 });
 
 // ---------- History ----------
@@ -1422,35 +1462,39 @@ window.addEventListener('keydown', (e) => {
   const press = (sel) => { const b = $(sel); if (b && !b.disabled) { e.preventDefault(); b.click(); } };
   if (e.key === 'Escape' && e.target.tagName !== 'SELECT') {
     if (!$('#where').hidden) { hideWhere(); return; }
-    if (view === 'watches') press('#watches [data-do="drop-no"]');
-    if (view === 'pick') press('#pick [data-do="cancel"]');
-    if (view === 'edit') {
+    const at = view; // one Esc is one step back: the page it leads to does not get it too
+    if (at === 'watches') press('#watches [data-do="drop-no"]');
+    if (at === 'pick') press('#pick [data-do="cancel"]');
+    if (at === 'edit') {
       if (deleteAsk) press('#edit [data-do="delete-no"]');
       else if (leaveAsk) press('#edit [data-do="leave-no"]');
       else {
         // Esc never throws away what was changed without asking
-        readForm();
-        if (changed()) { e.preventDefault(); leaveTo = 'watches'; leaveAsk = true; renderEdit(); $('#edit [data-do="leave-no"]').focus(); } else press('#edit [data-do="cancel"]');
+        e.preventDefault();
+        leaveBy('watches');
       }
     }
-    if (view === 'trigger') {
+    if (at === 'trigger') {
       // first the list or the question that is open, then the page
       if (menu !== null || startAsk) { e.preventDefault(); const at = startAsk ? startAsk.i : menu; readTrigger(); menu = null; startAsk = null; renderTrigger(); $(`[data-action="${at}"] [data-do="menu"]`)?.focus(); } else press('#trigger [data-do="back"]');
     }
-    if (view === 'history') press(hist.ask ? '#history [data-do="delete-no"]' : '#history [data-do="pick-stop"]');
+    if (at === 'history') press(hist.ask ? '#history [data-do="delete-no"]' : '#history [data-do="pick-stop"]');
   }
   if (e.key === 'Enter' && view === 'edit' && e.target.matches('#edit input[type=text], #edit input[type=number]')) press('#edit [data-do="save"]');
 });
 
 // ---------- start ----------
 
-// A tab leaves the page. From a watch that was changed, or from its actions, it first asks
-// what Esc asks: the tabs must not be the one way to lose the changes without a word.
+// A tab, Cancel or the arrow back leaves the page. From a watch that was changed, from its
+// actions and from "What to watch" opened for it, it first asks what Esc asks: no way off
+// may lose the changes without a word. A new watch that has nothing picked yet has nothing
+// to lose.
 function leaveBy(tab) {
-  if (view !== 'edit' && view !== 'trigger') return show(tab);
+  if (!inDraft() || (view === 'pick' && !(draft && draft.w))) return show(tab);
   if (view === 'trigger') readTrigger(); else readForm();
   if (!changed()) return show(tab);
-  if (view === 'trigger') { forgetTests(); show('edit'); }
+  if (view === 'trigger') forgetTests();
+  if (view !== 'edit') show('edit');
   leaveTo = tab;
   leaveAsk = true;
   renderEdit();

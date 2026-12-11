@@ -1,0 +1,33 @@
+// The main window's page played against a stand-in for the Rust side: the real ui/index.html
+// and its script in jsdom, then tests/page/cases.js. Every case must say KEPT.
+// Part of `npm run check`; alone: node tests/page/run.mts
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Script } from 'node:vm';
+import { JSDOM } from 'jsdom';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const root = join(here, '..', '..');
+const text = (...path: string[]): string => readFileSync(join(root, ...path), 'utf8');
+
+// the page as it is shipped, without its script tag: the scripts are run here, in order
+const html = text('ui', 'index.html').replace(/<script[^>]*><\/script>/g, '');
+const dom = new JSDOM(html, { runScripts: 'outside-only', pretendToBeVisual: true, url: 'http://localhost/' });
+// what a browser has and jsdom does not
+dom.window.structuredClone = structuredClone;
+dom.window.Element.prototype.scrollIntoView = (): void => {};
+const context = dom.getInternalVMContext();
+// one global scope for all three, as the scripts of a page have: the cases read the page's
+// own `view` and `draft`
+for (const file of [['tests', 'page', 'stand-in.js'], ['ui', 'app.js'], ['tests', 'page', 'cases.js']]) {
+  new Script(text(...file), { filename: file.join('/') }).runInContext(context);
+}
+const lines: unknown = await new Script('window.done').runInContext(context);
+if (!Array.isArray(lines)) throw new Error('the cases did not run');
+const said = lines.map(String);
+const lost = said.filter((line) => !line.startsWith('KEPT'));
+if (process.argv.includes('--all') || lost.length) console.log(said.join('\n'));
+console.log(`page: ${String(said.length - lost.length)} of ${String(said.length)} cases kept`);
+dom.window.close();
+process.exit(lost.length ? 1 : 0);
