@@ -258,7 +258,7 @@ Region Watch looks for a newer version among the [GitHub releases](https://githu
 ### Making a release the updater can find
 
 1. Set the version in `package.json`, `package-lock.json`, `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json`.
-2. Windows: `npm run build`. Mac: `CI=true npm run tauri build`, then pack the app for the updater: `COPYFILE_DISABLE=1 tar -czf region-watch.app.tar.gz -C src-tauri/target/release/bundle/macos "Region Watch.app"`.
+2. `npm ci` first, on each computer that builds (the pages are made from TypeScript by a tool it installs). Windows: `npm run build`. Mac: `CI=true npm run tauri build`, then pack the app for the updater: `COPYFILE_DISABLE=1 tar -czf region-watch.app.tar.gz -C src-tauri/target/release/bundle/macos "Region Watch.app"`.
 3. On the computer that holds the key: `node tools/latest.mts <out folder> <setup.exe> <region-watch.app.tar.gz>`. It copies both under their release names, signs them and writes `latest.json`.
 4. Publish release `v<version>` as a **full release** (the app reads `releases/latest/download/latest.json`, which skips pre-releases) with everything from the out folder, plus the `.dmg` for first installs.
 
