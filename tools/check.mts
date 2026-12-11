@@ -15,11 +15,19 @@ for (const project of readdirSync(join(root, 'tsconfig')).filter((f) => f.endsWi
 }
 ok = run(bin('eslint/bin/eslint.js'), ['.']) && ok;
 // every script in the repository is TypeScript: none is kept as JavaScript beside it
-const plain = spawnSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '--', '*.js', '*.mjs', '*.cjs', '*.jsx'], { cwd: root, encoding: 'utf8' });
-const left = plain.stdout.split(/\r?\n/).filter(Boolean);
-if (plain.status !== 0) console.error('check: git could not list the files, so whether a JavaScript file is left was not checked.');
+// (looked for in the files themselves, so it holds in a copy of the source without git;
+// left out are the folders the build and npm make, as .gitignore names them)
+const MADE = new Set(['.git', 'node_modules', join('src-tauri', 'target'), join('src-tauri', 'gen'), join('src-tauri', 'pages')]);
+function plainScripts(folder: string): string[] {
+  return readdirSync(join(root, folder), { withFileTypes: true }).flatMap((entry) => {
+    const path = join(folder, entry.name);
+    if (entry.isDirectory()) return MADE.has(path) ? [] : plainScripts(path);
+    return /\.(js|mjs|cjs|jsx)$/.test(entry.name) ? [path] : [];
+  });
+}
+const left = plainScripts('');
 if (left.length) console.error(`check: JavaScript files are left; every script here is TypeScript: ${left.join(', ')}`);
-ok = plain.status === 0 && !left.length && ok;
+ok = !left.length && ok;
 // the main window's page against a stand-in for the app: a watch being made is never lost
 ok = run(join('tests', 'page', 'run.mts'), []) && ok;
 process.exit(ok ? 0 : 1);
