@@ -77,11 +77,11 @@ type Args<K extends keyof Commands> = Commands[K]['args'] extends undefined ? []
 /// The part of Tauri's global (`withGlobalTauri`) the pages use, held to the lists above.
 export interface Tauri {
   core: {
-    invoke<K extends keyof Commands>(command: K, ...args: Args<K>): Promise<Commands[K]['result']>;
+    invoke: <K extends keyof Commands>(command: K, ...args: Args<K>) => Promise<Commands[K]['result']>;
   };
   event: {
-    listen<K extends keyof Events>(event: K, handler: (event: { payload: Events[K] }) => void): Promise<() => void>;
-    emit<K extends keyof Events>(event: K, payload: Events[K]): Promise<void>;
+    listen: <K extends keyof Events>(event: K, handler: (event: { payload: Events[K] }) => void) => Promise<() => void>;
+    emit: <K extends keyof Events>(event: K, payload: Events[K]) => Promise<void>;
   };
 }
 

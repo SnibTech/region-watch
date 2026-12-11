@@ -1,0 +1,7 @@
+{
+  "extends": "../tsconfig.base.json",
+  "include": [
+    "../ui/picker.ts",
+    "../ui/types/*.ts"
+  ]
+}
