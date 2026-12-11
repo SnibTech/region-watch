@@ -9,7 +9,11 @@
     "tauri": "tauri",
     "build": "tauri build",
     "build:debug": "tauri build --debug --no-bundle",
-    "check": "node tools/check.mts"
+    "node-ok": "node -e \"const [a,b,c]=process.versions.node.split('.').map(Number);if(!(a>=26||(a===24&&b>=15)||(a===22&&(b>22||(b===22&&c>=2))))){console.error('npm run check needs Node 22.22.2, 24.15 or 26 and newer: this is Node '+process.versions.node+'.');process.exit(1)}\"",
+    "check": "npm run -s node-ok && node tools/check.mts"
+  },
+  "engines": {
+    "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.13.0",
