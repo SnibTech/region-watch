@@ -52,13 +52,17 @@ const share = (full: Box, r: Box): Share => [(r.left - full.left) / full.width, 
 const unshare = (full: Box, a: Share): Box => ({ left: full.left + a[0] * full.width, top: full.top + a[1] * full.height, width: a[2] * full.width, height: a[3] * full.height });
 
 // The large picture fills its window as far as its shape allows, and no larger than it is.
+let words = 0; // the height the words take above the large picture
 function layOut(): void {
   if (!win) return;
   const kept = sel && win.full.width ? share(win.full, sel) : null;
   const ratio = window.devicePixelRatio;
-  const fit = Math.min(window.innerWidth / shot.naturalWidth, window.innerHeight / shot.naturalHeight, 1 / ratio);
+  // the words have a strip of their own above the picture (as high as they are when shown)
+  if (!hint.hidden) words = hint.getBoundingClientRect().bottom + 8;
+  const room = Math.max(window.innerHeight - words, 1);
+  const fit = Math.min(window.innerWidth / shot.naturalWidth, room / shot.naturalHeight, 1 / ratio);
   const [width, height] = [shot.naturalWidth * fit, shot.naturalHeight * fit];
-  const all = { left: (window.innerWidth - width) / 2, top: (window.innerHeight - height) / 2, width, height };
+  const all = { left: (window.innerWidth - width) / 2, top: words + (room - height) / 2, width, height };
   win.full = win.bounds = all;
   place(shot, all);
   place(frame, all);

@@ -235,6 +235,16 @@ struct Local {
     under_own: bool,
     /// The last change could not be saved: said in the watch's row until one is saved again.
     unsaved: Option<String>,
+    /// The size the picture had at the last look, when that was not the baseline's size.
+    other_size: Option<(u32, u32)>,
+}
+
+/// A picture came in a size that is not the baseline's (the watched window was resized, or
+/// is on its way to being minimised or full screen). Is it the new baseline? Only when the
+/// look before it had this very size too: one picture caught on the way from one size to
+/// another replaces nothing, and the baseline from before goes on counting.
+fn new_size_holds(seen: &mut Option<(u32, u32)>, size: (u32, u32)) -> bool {
+    seen.replace(size) == Some(size)
 }
 
 /// What limits a watch's alerts. Kept apart from `Local`, which starts over whenever the
@@ -521,6 +531,13 @@ fn look(app: &AppHandle, shared: &App, cfg: &Config, folder: &std::path::Path, w
     set_error(app, shared, &w.id, st.unsaved.clone());
     let dir = folder.join(&w.id);
     let Some(base) = st.baseline.as_ref().filter(|b| b.dimensions() == img.dimensions()) else {
+        if st.baseline.is_some() && !new_size_holds(&mut st.other_size, img.dimensions()) {
+            // look again soon: a window that really has a new size has it then too
+            st.pending = None;
+            st.next_due = Some(now + SETTLE.min(Duration::from_millis(w.interval_ms.max(250))));
+            return;
+        }
+        st.other_size = None;
         let _ = std::fs::create_dir_all(&dir);
         let _ = img.save(dir.join("thumb.png"));
         st.baseline = Some(img);
@@ -528,6 +545,7 @@ fn look(app: &AppHandle, shared: &App, cfg: &Config, folder: &std::path::Path, w
         let _ = app.emit("state", ());
         return;
     };
+    st.other_size = None; // back at the baseline's size: whatever came between was on the way
     let tolerance = if w.ignore_faint { FAINT } else { 0 };
     let (percent, bbox) = compare::diff(base, &img, tolerance);
     if percent < w.threshold {
@@ -2166,7 +2184,7 @@ async fn start_window_picker(app: AppHandle, name: String, title: String, area: 
         // An ordinary window with a picture that was taken already: nothing lies over the
         // screen, so the watches go on looking however long it stays open.
         begin_window_pick(WindowPick { picture, place: None, shows: place, area });
-        let built = WebviewWindowBuilder::new(&app, "picker-large", WebviewUrl::App("picker.html".into())).title(format!("Pick a part of {name}")).inner_size(w, h).min_inner_size(320.0, 240.0).resizable(true).center().build();
+        let built = WebviewWindowBuilder::new(&app, "picker-large", WebviewUrl::App("picker.html".into())).title(format!("Pick a part of {name}")).inner_size(w, h).min_inner_size(LARGE_LEAST.0, LARGE_LEAST.1).resizable(true).center().build();
         return match built {
             Ok(w) => {
                 // One thing at a time, as with the sheet: the main window is away while the
@@ -2208,9 +2226,14 @@ async fn start_window_picker(app: AppHandle, name: String, title: String, area: 
 /// the picture's own size when it fits, otherwise as little smaller as needed, in shape.
 fn large_size(w: u32, h: u32, scale: f64, room_w: f64, room_h: f64) -> (f64, f64) {
     let (w, h) = (w.max(1) as f64 / scale, h.max(1) as f64 / scale);
-    let fit = (room_w / w).min(room_h / h).min(1.0);
-    ((w * fit).max(320.0), (h * fit).max(240.0))
+    let fit = (room_w / w).min((room_h - LARGE_WORDS) / h).min(1.0);
+    ((w * fit).max(LARGE_LEAST.0), (h * fit + LARGE_WORDS).max(LARGE_LEAST.1))
 }
+
+/// The strip above the large picture that its words stand in, so that they never lie on
+/// the picture; and the least size of that window, wide enough for the words on two lines.
+const LARGE_WORDS: f64 = 76.0;
+const LARGE_LEAST: (f64, f64) = (480.0, 320.0);
 
 /// Hides the main window and puts one dim sheet over every monitor to drag a rectangle on.
 #[tauri::command]
@@ -2672,17 +2695,31 @@ mod tests {
         }
     }
 
+    /// A window caught while it is being minimised or made full screen gives one picture of
+    /// some size in between: that picture is no new baseline (and no thumbnail), so what
+    /// the window shows when it is back is still compared with what it showed before.
+    #[test]
+    fn one_picture_of_another_size_does_not_replace_the_baseline() {
+        let mut seen = None;
+        assert!(!new_size_holds(&mut seen, (8, 11)), "one frame of the window shrinking");
+        assert!(!new_size_holds(&mut seen, (40, 55)), "another, of another size");
+        assert!(!new_size_holds(&mut seen, (1600, 1000)), "the first look at a size");
+        assert!(new_size_holds(&mut seen, (1600, 1000)), "the same size twice in a row: the window has it now");
+    }
+
     #[test]
     fn the_large_picture_is_as_large_as_the_window_when_the_screen_has_room() {
         // fits: its own size, in the units of a screen with one and with two pixels to a unit
-        assert_eq!(large_size(1200, 800, 1.0, 1728.0, 918.0), (1200.0, 800.0));
-        assert_eq!(large_size(2400, 1600, 2.0, 1728.0, 918.0), (1200.0, 800.0));
+        // (the height has the strip for the words on top of the picture's)
+        assert_eq!(large_size(1200, 800, 1.0, 1728.0, 918.0), (1200.0, 800.0 + LARGE_WORDS));
+        assert_eq!(large_size(2400, 1600, 2.0, 1728.0, 918.0), (1200.0, 800.0 + LARGE_WORDS));
         // too wide or too tall: as little smaller as needed, in shape
-        assert_eq!(large_size(3456, 1000, 1.0, 1728.0, 918.0), (1728.0, 500.0));
+        assert_eq!(large_size(3456, 1000, 1.0, 1728.0, 918.0), (1728.0, 500.0 + LARGE_WORDS));
         let (w, h) = large_size(1600, 1836, 1.0, 1728.0, 918.0);
-        assert!((w - 800.0).abs() < 0.01 && (h - 918.0).abs() < 0.01);
-        // a very small window still gets a window one can use
-        assert_eq!(large_size(100, 80, 1.0, 1728.0, 918.0), (320.0, 240.0));
+        assert!((h - 918.0).abs() < 0.01 && (w - 1600.0 * (918.0 - LARGE_WORDS) / 1836.0).abs() < 0.01);
+        // a small window (380 by 293, as one was) gets a window its words fit in
+        assert_eq!(large_size(380, 293, 1.0, 1728.0, 918.0), (480.0, 293.0 + LARGE_WORDS));
+        assert_eq!(large_size(100, 80, 1.0, 1728.0, 918.0), LARGE_LEAST);
     }
 
     #[test]

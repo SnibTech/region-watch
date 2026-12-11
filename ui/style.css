@@ -310,6 +310,9 @@ body.picker.large #frame { box-shadow: none; }
 #hint { position: fixed; top: 48px; left: 50%; transform: translateX(-50%); padding: 12px 20px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line-strong); white-space: nowrap; pointer-events: none; }
 #hint b { color: var(--amber-text); font-weight: 600; }
 #hint.low { top: auto; bottom: 48px; } /* out of the way of a box at the top of the screen */
+/* the large picture: the words in a strip of their own above the picture, never on it, and
+   on as many lines as a narrow window needs */
+body.picker.large #hint, body.picker.large #hint.low { top: 8px; bottom: auto; width: max-content; max-width: calc(100vw - 16px); box-sizing: border-box; padding: 8px 14px; font-size: 13px; text-align: center; white-space: normal; }
 #box { position: fixed; border: 2px solid var(--amber); box-shadow: 0 0 0 99999px rgba(0, 0, 0, 0.45); }
 /* the size is a note, the button is the one thing to press */
 #size { position: fixed; height: 32px; padding: 0 10px; border-radius: 6px; border: 1px solid var(--line-strong); background: var(--panel); color: var(--text); font: 600 12px/30px var(--mono); white-space: nowrap; pointer-events: none; }
