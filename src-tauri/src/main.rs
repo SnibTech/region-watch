@@ -1807,31 +1807,55 @@ fn window_look(app: String, title: String) -> Result<Wire<wire::WindowPicture>, 
     Ok(Wire(wire::WindowPicture { w: img.width(), h: img.height(), preview: data_url(&shrink(&img, 800)) }))
 }
 
-/// The main window's size, the one in `tauri.conf.json`, which is also its smallest.
+/// The main window's size, the one in `tauri.conf.json`, which is also its smallest and its
+/// largest: the window has one size.
 const MAIN_SIZE: (f64, f64) = (440.0, 640.0);
 
-/// Whether the main window, at this size in the screen's own dots, is smaller than it may be.
-/// It cannot be resized by hand, but a tiling tool or the system's own tiling can set a
-/// window's frame directly, and a minimised window reports no size at all on Windows.
-fn shrunk(width: u32, height: u32, scale: f64, minimised: bool) -> bool {
+/// Whether the main window, at this size in the screen's own dots, is not the size it has.
+/// It cannot be resized by hand, but a tiling tool, the system's own tiling or a screen
+/// that became smaller can set a window's frame directly. A minimised window reports no
+/// size at all on Windows and is left alone.
+fn off_size(width: u32, height: u32, scale: f64, minimised: bool) -> bool {
     if minimised || scale <= 0.0 || width == 0 || height == 0 {
         return false;
     }
-    // a dot of slack: sizes are rounded on screens scaled by a fraction
-    (width as f64 + 1.0) / scale < MAIN_SIZE.0 || (height as f64 + 1.0) / scale < MAIN_SIZE.1
+    // two points of slack: sizes are rounded on screens scaled by a fraction
+    let far = |dots: u32, want: f64| (dots as f64 / scale - want).abs() > 2.0;
+    far(width, MAIN_SIZE.0) || far(height, MAIN_SIZE.1)
 }
 
-/// Puts the main window back to its size when something made it smaller than its smallest.
-fn whole_again(w: &WebviewWindow) {
+/// The wrong size the main window was last put back from, and when. Whatever insists on
+/// that size (a tiling window manager) gets its way after one try: no tug of war.
+static PUT_BACK: Mutex<Option<((u32, u32), Instant)>> = Mutex::new(None);
+
+/// Puts the main window back to its size when something gave it another, also out of
+/// full screen and out of filling the screen. `asked` is the user bringing the window up:
+/// then it is tried whatever happened before.
+fn whole_again(w: &WebviewWindow, asked: bool) {
     let (Ok(size), Ok(scale)) = (w.inner_size(), w.scale_factor()) else { return };
-    if shrunk(size.width, size.height, scale, w.is_minimized().unwrap_or(false)) {
-        let _ = w.set_size(tauri::LogicalSize::new(MAIN_SIZE.0, MAIN_SIZE.1));
+    if !off_size(size.width, size.height, scale, w.is_minimized().unwrap_or(false)) {
+        return;
     }
+    let was = (size.width, size.height);
+    {
+        let mut last = PUT_BACK.held();
+        if !asked && last.is_some_and(|(size, when)| size == was && when.elapsed() < Duration::from_secs(3)) {
+            return;
+        }
+        *last = Some((was, Instant::now()));
+    }
+    if w.is_fullscreen().unwrap_or(false) {
+        let _ = w.set_fullscreen(false);
+    }
+    if w.is_maximized().unwrap_or(false) {
+        let _ = w.unmaximize();
+    }
+    let _ = w.set_size(tauri::LogicalSize::new(MAIN_SIZE.0, MAIN_SIZE.1));
 }
 
 fn show_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
-        whole_again(&w);
+        whole_again(&w, true);
         let _ = w.show();
         let _ = w.unminimize();
         let _ = w.set_focus();
@@ -2457,7 +2481,7 @@ fn main() {
             }
             if let WindowEvent::Resized(_) = event {
                 if let Some(w) = window.app_handle().get_webview_window("main") {
-                    whole_again(&w);
+                    whole_again(&w, false);
                 }
             }
             if let WindowEvent::CloseRequested { api, .. } = event {
@@ -2774,28 +2798,34 @@ mod tests {
     }
 
     #[test]
-    fn a_main_window_made_smaller_than_its_size_is_seen() {
+    fn a_main_window_of_another_size_is_seen() {
         // the owner's Mac: about 120 wide on a screen of two dots a point
-        assert!(shrunk(240, 1280, 2.0, false));
-        assert!(shrunk(880, 600, 2.0, false));
-        assert!(!shrunk(880, 1280, 2.0, false));
-        assert!(!shrunk(440, 640, 1.0, false));
+        assert!(off_size(240, 1280, 2.0, false));
+        assert!(off_size(880, 600, 2.0, false));
+        assert!(!off_size(880, 1280, 2.0, false));
+        assert!(!off_size(440, 640, 1.0, false));
         // scaled by a fraction, where the size is rounded: 440 x 1.25 = 550, 640 x 1.5 = 960
-        assert!(!shrunk(550, 800, 1.25, false));
-        assert!(!shrunk(659, 959, 1.5, false));
-        // larger is left alone, and so is a minimised window, which has no size on Windows
-        assert!(!shrunk(1200, 900, 1.0, false));
-        assert!(!shrunk(160, 28, 1.0, true));
-        assert!(!shrunk(0, 0, 1.0, false));
+        assert!(!off_size(550, 800, 1.25, false));
+        assert!(!off_size(659, 959, 1.5, false));
+        // larger is as wrong as smaller: filling the screen, or one tile of it
+        assert!(off_size(1920, 1040, 1.0, false));
+        assert!(off_size(440, 1040, 1.0, false));
+        assert!(off_size(960, 640, 1.0, false));
+        // a minimised window, which has no size on Windows, is left alone
+        assert!(!off_size(160, 28, 1.0, true));
+        assert!(!off_size(0, 0, 1.0, false));
     }
 
     #[test]
-    fn the_main_windows_smallest_size_is_its_size() {
+    fn the_main_window_has_one_size() {
         let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
         let main = &conf["app"]["windows"][0];
         assert_eq!(main["label"], "main");
-        for (key, want) in [("width", MAIN_SIZE.0), ("minWidth", MAIN_SIZE.0), ("height", MAIN_SIZE.1), ("minHeight", MAIN_SIZE.1)] {
+        for (key, want) in [("width", MAIN_SIZE.0), ("minWidth", MAIN_SIZE.0), ("maxWidth", MAIN_SIZE.0), ("height", MAIN_SIZE.1), ("minHeight", MAIN_SIZE.1), ("maxHeight", MAIN_SIZE.1)] {
             assert_eq!(main[key].as_f64(), Some(want), "{key}");
+        }
+        for key in ["resizable", "maximizable", "fullscreen"] {
+            assert_eq!(main[key], false, "{key}");
         }
     }
 
