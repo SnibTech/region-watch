@@ -68,11 +68,12 @@ export interface Events {
   state: null;
   picked: Picked;
   outline: boolean;
-  updating: Step;
+  updating: Step | null;
   'picker-took': string;
 }
 
-type Args<K extends keyof Commands> = Commands[K]['args'] extends undefined ? [] : [args: Commands[K]['args']];
+/// What a command is called with besides its name: nothing, or its arguments.
+export type Args<K extends keyof Commands> = Commands[K]['args'] extends undefined ? [] : [args: Commands[K]['args']];
 
 /// The part of Tauri's global (`withGlobalTauri`) the pages use, held to the lists above.
 export interface Tauri {
