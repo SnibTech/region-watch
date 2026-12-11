@@ -253,7 +253,7 @@ async function refresh(force: boolean, focus = ''): Promise<void> {
     const all = page ? null : readState(answer);
     if (state) {
       // the newest page from the computer, then the older ones that were asked for
-      const oldest = state.changes.at(-1)?.time ?? Infinity;
+      const oldest = state.changes[state.changes.length - 1]?.time ?? Infinity;
       older = older.filter((e) => e.time < oldest);
       if (!older.length) more = state.more;
       state.changes = state.changes.concat(older);
@@ -309,7 +309,7 @@ document.addEventListener('click', (e) => {
 // "Show older": the next page of this watch's changes.
 olderButton.addEventListener('click', () => {
   const page = at;
-  const before = listed.at(-1)?.split('/')[1];
+  const before = listed[listed.length - 1]?.split('/')[1];
   if (!page || before === undefined) return;
   olderButton.disabled = true;
   void (async () => {
