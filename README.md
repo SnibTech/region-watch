@@ -277,7 +277,7 @@ You need [Rust](https://rustup.rs), [Node.js](https://nodejs.org) 22.22.2, 24.15
 ```
 git clone https://github.com/SnibTech/region-watch.git
 cd region-watch
-npm ci      
+npm ci
 npm run tauri dev       # run from source
 npm run build           # installer on Windows, .app and .dmg on macOS, .deb and AppImage on Linux
 ```
