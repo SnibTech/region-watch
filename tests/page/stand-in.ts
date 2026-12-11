@@ -9,6 +9,8 @@ const standInTrigger = (): Trigger => ({ actions: [], holdS: 0, colour: null, ho
 const saved: Watch[] = [
   { id: 'w1', name: 'Saved window', x: 0, y: 0, w: 800, h: 600, intervalMs: 2000, threshold: 1.5, ignoreFaint: true, quietS: 30, notify: true, enabled: true, window: { app: 'Editor', title: 'notes.txt', area: [0.1, 0.1, 0.5, 0.5] }, trigger: standInTrigger() },
   { id: 'w2', name: 'Saved area', x: 10, y: 20, w: 300, h: 200, intervalMs: 2000, threshold: 1.5, ignoreFaint: true, quietS: 30, notify: true, enabled: true, trigger: standInTrigger() },
+  // as the app sends them: a limit of 2.3% kept as a 32-bit number, and the hours with their keys in the app's order
+  { id: 'w3', name: 'Saved with hours', x: 0, y: 0, w: 1000, h: 500, intervalMs: 5000, threshold: 2.299999952316284, ignoreFaint: true, quietS: 30, notify: true, enabled: true, window: { app: 'Browser', title: 'News', area: null }, trigger: { actions: [], holdS: 5, colour: null, hours: { days: [true, true, true, true, true, false, false], from: 540, to: 1020 } } },
 ];
 const calls: string[] = []; // every command asked, in order
 const cancels: (number | null)[] = []; // the pick each picker_cancel named

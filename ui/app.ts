@@ -119,8 +119,8 @@ function when(ms: number): string {
 // The one question before anything is deleted: what, a filled button that does it, Cancel.
 // The buttons are `${act}-yes` and `${act}-no`. With another `word` it is a question that
 // deletes nothing.
-function ask(text: string, act: string, attrs = '', word = 'Delete'): string {
-  return `<div class="ask${word === 'Delete' ? '' : ' plain'}" role="group" aria-label="${esc(text)}"><span>${esc(text)}</span><div class="acts"><button type="button" class="btn small${word === 'Delete' ? ' danger solid' : ''}" data-do="${act}-yes"${attrs}>${word}</button><button type="button" class="btn small" data-do="${act}-no">Cancel</button></div></div>`;
+function ask(text: string, act: string, attrs = '', word = 'Delete', no = 'Cancel'): string {
+  return `<div class="ask${word === 'Delete' ? '' : ' plain'}" role="group" aria-label="${esc(text)}"><span>${esc(text)}</span><div class="acts"><button type="button" class="btn small${word === 'Delete' ? ' danger solid' : ''}" data-do="${act}-yes"${attrs}>${word}</button><button type="button" class="btn small" data-do="${act}-no">${no}</button></div></div>`;
 }
 const GONE = "This can't be undone.";
 const pct = (p: number): string => (p >= 10 ? p.toFixed(0) : p.toFixed(1)) + '%';
@@ -167,9 +167,13 @@ function show(next: View): void {
   if (next !== 'settings' && infoOpen.size) closeInfos();
   if (next !== 'edit') deleteAsk = false;
   leaveAsk = false;
+  // A page opens at its top, not where it was left the last time (the browser keeps that
+  // place while the page is hidden). Coming back from "Set up" the watch's page stays put.
+  const fromTop = next !== view && !(view === 'trigger' && next === 'edit');
   view = next;
   if (!inDraft()) endPick();
   for (const s of $$('main > section', HTMLElement)) s.hidden = s.id !== view;
+  if (fromTop) part('#' + view, HTMLElement).scrollTop = 0;
   // changes that came in while another page was open are not in the list yet
   if (view === 'history' && hist.id) void loadHistory(hist.id, hist.time);
   const tab = view === 'edit' || view === 'pick' || view === 'trigger' ? 'watches' : view;
@@ -372,6 +376,10 @@ part('#watches', HTMLElement).addEventListener('click', (e) => {
         .finally(() => { if (still() && view === 'edit') { readForm(); renderEdit(); } });
     }
     show('edit');
+    // What the form itself makes of the saved watch is not a change: the limit is kept as a
+    // 32-bit number (2.3% comes back as 2.299999952316284) and the form reads tenths.
+    readForm();
+    savedDraft = core(draft);
   }
   if (b.dataset.do === 'history') void openHistory(must(id, 'watch id'), b.dataset.time ? Number(b.dataset.time) : null);
   if (b.dataset.do === 'drop') { dropRecent = String(id) + '/' + String(b.dataset.time); renderWatches(); $('#watches [data-do="drop-no"]', HTMLElement)?.focus(); }
@@ -478,7 +486,7 @@ function renderEdit(): void {
     <div class="field"><label for="f-thr">Alert when more than <b id="thr">${String(+d.threshold.toFixed(2))}%</b> of it changes</label>
       <input id="f-thr" type="range" min="1" max="200" value="${String(Math.round(d.threshold * 10))}"></div>
     <label class="check"><input id="f-faint" type="checkbox"${d.ignoreFaint ? ' checked' : ''}> Ignore faint differences (blinking cursor, noise)</label>
-    <div class="bottom">${deleteAsk ? ask(`Delete this watch? ${GONE}`, 'delete') : leaveAsk ? ask(d.id ? 'Leave without saving the changes to this watch?' : 'Leave without saving this new watch?', 'leave', '', 'Leave') : `
+    <div class="bottom">${deleteAsk ? ask(`Delete this watch? ${GONE}`, 'delete') : leaveAsk ? ask(d.id ? 'Leave without saving the changes to this watch?' : 'Leave without saving this new watch?', 'leave', '', 'Leave', 'Keep editing') : `
       <button type="button" class="btn primary" data-do="save">${d.id ? 'Save' : 'Start watching'}</button>
       <button type="button" class="btn" data-do="cancel">Cancel</button>
       ${d.id ? '<button type="button" class="btn danger" data-do="delete">Delete</button>' : ''}`}
@@ -647,6 +655,15 @@ part('#edit', HTMLElement).addEventListener('change', (e) => {
 let deleteAsk = false; // the question before a watch is deleted is on the page
 let leaveAsk = false; // the question before Esc or a tab throws away what was changed is on the page
 let leaveTo: View = 'watches'; // where "Leave" goes: the page of the tab that was pressed
+// What had the focus on the watch's page last, by where it is found again after the page is
+// drawn: "Keep editing" gives the focus back to it, so that the next key goes where the
+// last one went (and Enter does not land on "Save").
+let lastOnEdit: string | null = null;
+part('#edit', HTMLElement).addEventListener('focusin', (e) => {
+  const el = e.target;
+  if (!(el instanceof HTMLElement) || el.closest('.ask')) return;
+  lastOnEdit = el.id ? '#' + el.id : el.dataset.do ? `#edit [data-do="${el.dataset.do}"]` : null;
+});
 let savedDraft: string | null = null; // the watch as it was when Edit watch opened; null for a new one
 // A watch without what belongs to the page only: what is saved.
 const watchOf = (d: Draft): Watch => {
@@ -658,7 +675,10 @@ const watchOf = (d: Draft): Watch => {
   return watch;
 };
 // ... as text to compare.
-const core = (d: Draft): string => JSON.stringify(watchOf(d));
+// The names in one order: the app sends the hours as days, from, to, and the page puts them
+// together as from, to, days, which is the same watch.
+const inOrder = (_: string, v: unknown): unknown => (typeof v === 'object' && v !== null && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : v);
+const core = (d: Draft): string => JSON.stringify(watchOf(d), inOrder);
 const changed = (): boolean => !savedDraft || core(must(draft, 'watch')) !== savedDraft;
 part('#edit', HTMLElement).addEventListener('click', (e) => {
   void (async () => {
@@ -682,7 +702,7 @@ part('#edit', HTMLElement).addEventListener('click', (e) => {
     // Cancel and the arrow back ask like Esc and the tabs do: no way off a changed watch is silent
     if (b.dataset.do === 'cancel') leaveBy('watches');
     if (b.dataset.do === 'leave-yes') { const to = leaveTo; leaveTo = 'watches'; show(to); }
-    if (b.dataset.do === 'leave-no') { leaveAsk = false; renderEdit(); part('#edit [data-do="save"]', HTMLElement).focus(); }
+    if (b.dataset.do === 'leave-no') { leaveAsk = false; renderEdit(); ((lastOnEdit ? $(lastOnEdit, HTMLElement) : null) ?? part('#edit .head .icon', HTMLElement)).focus(); }
     if (b.dataset.do === 'save') {
       const watch = watchOf(draft);
       off(b, true);
