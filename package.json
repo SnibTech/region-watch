@@ -4,7 +4,7 @@
   "author": "Nando Sangenetto",
   "homepage": "https://snibtech.github.io/region-watch/",
   "license": "MIT",
-  "version": "0.6.4",
+  "version": "0.6.5",
   "scripts": {
     "tauri": "tauri",
     "build": "tauri build",
