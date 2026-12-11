@@ -19,6 +19,7 @@ use serde_json::json;
 use tiny_http::{Header, Method, Request, Response, Server};
 
 use crate::store;
+use crate::wire::{PageChange, PageDeleted, PageOne, PageState, PageWatch};
 use crate::pair::Refused;
 use crate::{pair, push, Shared};
 
@@ -219,10 +220,10 @@ fn delete_some(shared: &Shared, device: &str, body: &str, sees: &dyn Fn(&str) ->
     let folder = shared.folder();
     // the watches there are for this browser: one it may not see is treated, from here on, exactly as one that does not exist
     let names: std::collections::HashMap<String, String> = shared.config.held().watches.iter().filter(|w| sees(&w.id)).map(|w| (w.id.clone(), w.name.clone())).collect();
-    let said = |pairs: &[(&str, i64)]| pairs.iter().map(|(watch, time)| json!({ "watch": watch, "time": time })).collect::<Vec<_>>();
+    let said = |pairs: &[(&str, i64)]| pairs.iter().map(|(watch, time)| PageChange { watch: watch.to_string(), time: *time }).collect::<Vec<_>>();
     let (found, missing): (Vec<(&str, i64)>, Vec<(&str, i64)>) = pairs.iter().partition(|(watch, time)| names.contains_key(*watch) && store::has_event(&folder.join(watch), *time));
     if found.is_empty() {
-        return (200, json!({ "deleted": 0, "notFound": said(&missing), "failed": [] }).to_string());
+        return (200, json!(PageDeleted { deleted: 0, not_found: said(&missing), failed: Vec::new() }).to_string());
     }
     {
         // each browser has its own minute: one that deletes a lot holds up no other
@@ -264,7 +265,7 @@ fn delete_some(shared: &Shared, device: &str, body: &str, sees: &dyn Fn(&str) ->
     if deleted > 0 {
         shared.stale.store(true, Ordering::Relaxed);
     }
-    (if failed.is_empty() { 200 } else { 500 }, json!({ "deleted": deleted, "notFound": said(&missing), "failed": said(&failed) }).to_string())
+    (if failed.is_empty() { 200 } else { 500 }, json!(PageDeleted { deleted, not_found: said(&missing), failed: said(&failed) }).to_string())
 }
 
 /// Writes down that the page deleted a change, and when.
@@ -332,7 +333,7 @@ const CHANGES_A_PAGE: usize = 30;
 
 /// One watch as the page shows it. `off` are the watches this browser switched its
 /// notifications off for; None when it has no notifications on.
-fn watch_said(shared: &Shared, w: &store::Watch, folder: &Path, off: &Option<Vec<String>>) -> serde_json::Value {
+fn watch_said(shared: &Shared, w: &store::Watch, folder: &Path, off: &Option<Vec<String>>) -> PageWatch {
     let s = shared.status.held().get(&w.id).cloned().unwrap_or_default();
     let how = if !w.enabled || shared.paused_all.load(Ordering::Relaxed) {
         "paused"
@@ -348,8 +349,18 @@ fn watch_said(shared: &Shared, w: &store::Watch, folder: &Path, off: &Option<Vec
     let dir = folder.join(&w.id);
     // the last change from the log, so it is known after a restart too
     let last = store::read_events(&dir, 1).first().map(|e| e.time);
-    json!({ "id": w.id, "name": w.name, "window": w.window.as_ref().map(|t| &t.app), "status": how, "note": s.error, "lastChange": last, "changes": store::count_events(&dir), "does": does,
-        "alerts": w.notify, "notify": off.as_ref().map(|off| !off.contains(&w.id)) })
+    PageWatch {
+        id: w.id.clone(),
+        name: w.name.clone(),
+        window: w.window.as_ref().map(|t| t.app.clone()),
+        status: how,
+        note: s.error,
+        last_change: last,
+        changes: store::count_events(&dir),
+        does,
+        alerts: w.notify,
+        notify: off.as_ref().map(|off| !off.contains(&w.id)),
+    }
 }
 
 /// What the front page shows: the watches this browser may see, each with how it is doing,
@@ -358,7 +369,7 @@ fn state(shared: &Shared, sees: &dyn Fn(&str) -> bool, off: Option<Vec<String>>)
     let cfg = shared.config.held().clone();
     let folder = PathBuf::from(&cfg.settings.folder);
     let watches: Vec<_> = cfg.watches.iter().filter(|w| sees(&w.id)).map(|w| watch_said(shared, w, &folder, &off)).collect();
-    json!({ "watches": watches, "notifications": off.is_some(), "now": store::now_ms() })
+    json!(PageState { watches, notifications: off.is_some(), now: store::now_ms() })
 }
 
 /// One watch's own page: the watch, and one page of its changes, the newest first or the
@@ -372,7 +383,7 @@ fn one_watch(shared: &Shared, id: &str, sees: &dyn Fn(&str) -> bool, off: Option
     let w = cfg.watches.iter().find(|w| w.id == id)?;
     let folder = PathBuf::from(&cfg.settings.folder);
     let (changes, more) = store::events_page(&folder.join(id), before, CHANGES_A_PAGE);
-    Some(json!({ "watch": watch_said(shared, w, &folder, &off), "notifications": off.is_some(), "changes": changes, "more": more, "now": store::now_ms() }))
+    Some(json!(PageOne { watch: watch_said(shared, w, &folder, &off), notifications: off.is_some(), changes, more, now: store::now_ms() }))
 }
 
 /// The path inside the page that the request asks for, or how to turn it away.

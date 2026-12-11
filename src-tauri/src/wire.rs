@@ -249,6 +249,77 @@ pub struct PickedRegion {
     pub preview: Option<String>,
 }
 
+// ---------- the page for other devices (src-tauri/remote) ----------
+//
+// What the little web server answers that page with. These are put into a JSON value
+// where they are sent (web.rs), as before, so the bytes are the ones they always were.
+// `remote/types/api.ts` is written from them by the test `the_types_for_the_other_devices`.
+
+/// One watch as the page shows it.
+#[derive(Serialize, Clone, Debug)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct PageWatch {
+    pub id: String,
+    pub name: String,
+    /// Of a window watch, the program whose window it is.
+    pub window: Option<String>,
+    /// "watching", "paused", "waiting" or "problem".
+    pub status: &'static str,
+    /// What is wrong, when something is.
+    pub note: Option<String>,
+    /// When it last changed, in milliseconds since 1970.
+    pub last_change: Option<i64>,
+    /// How many changes it has.
+    pub changes: usize,
+    /// The kinds of its actions, never what they call.
+    pub does: Vec<&'static str>,
+    /// Whether the watch notifies at all.
+    pub alerts: bool,
+    /// Whether it notifies this browser. Null while this browser has no notifications on.
+    pub notify: Option<bool>,
+}
+
+/// `api/state`: the front page.
+#[derive(Serialize, Clone, Debug)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct PageState {
+    pub watches: Vec<PageWatch>,
+    /// Whether this browser has notifications on.
+    pub notifications: bool,
+    pub now: i64,
+}
+
+/// `api/watch/<id>`: one watch and a page of its changes, the newest first.
+#[derive(Serialize, Clone, Debug)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct PageOne {
+    pub watch: PageWatch,
+    pub notifications: bool,
+    pub changes: Vec<Event>,
+    /// Older changes are left.
+    pub more: bool,
+    pub now: i64,
+}
+
+/// A change, named by its watch and its time.
+#[derive(Serialize, Clone, Debug)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct PageChange {
+    pub watch: String,
+    pub time: i64,
+}
+
+/// `api/delete`: what became of the changes that were to be deleted.
+#[derive(Serialize, Clone, Debug)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct PageDeleted {
+    pub deleted: usize,
+    pub not_found: Vec<PageChange>,
+    pub failed: Vec<PageChange>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -357,6 +428,65 @@ mod tests {
         }
         let kept = std::fs::read_to_string(&file).unwrap_or_default().replace("\r\n", "\n");
         assert!(kept == now, "ui/types/rust.ts is not what the Rust types say. Run: REGION_WATCH_WRITE_TYPES=1 cargo test the_types_for_the_window");
+    }
+
+    /// The page for other devices is answered with the same bytes as when its answers were
+    /// put together by hand, which is how they are written out here once more.
+    #[test]
+    fn the_other_devices_are_answered_with_the_bytes_they_were() {
+        use serde_json::json;
+        let event = Event { time: 1_700_000_000_000, watch: "w1".into(), name: "Build".into(), percent: 0.3, before: "b.png".into(), after: "a.png".into(), bbox: None, w: 300, h: 200, notified: true, quiet: false, skipped: Some("quiet".into()) };
+        let watch = |notify: Option<bool>, note: Option<&str>| PageWatch {
+            id: "w1".into(),
+            name: "Build".into(),
+            window: note.map(|_| "zenity".to_string()),
+            status: "problem",
+            note: note.map(String::from),
+            last_change: note.map(|_| 1_700_000_000_000),
+            changes: 3,
+            does: vec!["Web request", "Command"],
+            alerts: true,
+            notify,
+        };
+        let by_hand = |w: &PageWatch| json!({ "id": w.id, "name": w.name, "window": w.window, "status": w.status, "note": w.note, "lastChange": w.last_change, "changes": w.changes, "does": w.does, "alerts": w.alerts, "notify": w.notify });
+        for w in [watch(None, None), watch(Some(false), Some("The window is closed."))] {
+            let now = json!(PageState { watches: vec![w.clone()], notifications: true, now: 5 }).to_string();
+            assert_eq!(now, json!({ "watches": [by_hand(&w)], "notifications": true, "now": 5 }).to_string());
+            let now = json!(PageOne { watch: w.clone(), notifications: false, changes: vec![event.clone()], more: true, now: 5 }).to_string();
+            assert_eq!(now, json!({ "watch": by_hand(&w), "notifications": false, "changes": [event], "more": true, "now": 5 }).to_string());
+        }
+        let gone = |watch: &str, time: i64| PageChange { watch: watch.into(), time };
+        let now = json!(PageDeleted { deleted: 2, not_found: vec![gone("w1", 7)], failed: Vec::new() }).to_string();
+        assert_eq!(now, json!({ "deleted": 2, "notFound": [json!({ "watch": "w1", "time": 7 })], "failed": [] }).to_string());
+    }
+
+    /// `remote/types/api.ts`, written from the types the page for other devices is answered with.
+    fn typescript_for_the_page() -> String {
+        let cfg = ts_rs::Config::new().with_large_int("number");
+        macro_rules! all {
+            ($($t:ty),* $(,)?) => { vec![$(<$t as TS>::decl(&cfg)),*] };
+        }
+        let types = all![PageState, PageWatch, PageOne, Event, PageChange, PageDeleted];
+        let mut text = String::from("// Written by `cargo test the_types_for_the_other_devices` from the Rust types (src-tauri/src/wire.rs).\n// Not to be changed by hand: change the Rust type, then run that test with REGION_WATCH_WRITE_TYPES=1.\n");
+        for decl in types {
+            text += "\nexport ";
+            text += &decl;
+            text += "\n";
+        }
+        text
+    }
+
+    /// As `the_types_for_the_window`, for the page for other devices.
+    #[test]
+    fn the_types_for_the_other_devices() {
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("remote/types/api.ts");
+        let now = typescript_for_the_page();
+        if std::env::var_os("REGION_WATCH_WRITE_TYPES").is_some() {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, &now).unwrap();
+        }
+        let kept = std::fs::read_to_string(&file).unwrap_or_default().replace("\r\n", "\n");
+        assert!(kept == now, "remote/types/api.ts is not what the Rust types say. Run: REGION_WATCH_WRITE_TYPES=1 cargo test the_types_for_the_other_devices");
     }
 
     const RECORDED: [&str; 16] = include!("wire_recorded.in");

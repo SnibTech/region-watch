@@ -1,0 +1,7 @@
+{
+  "extends": "../tsconfig.base.json",
+  "include": [
+    "../src-tauri/remote/remote.ts",
+    "../src-tauri/remote/types/*.ts"
+  ]
+}
