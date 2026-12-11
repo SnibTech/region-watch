@@ -49,7 +49,7 @@ Run the `…_x64-setup.exe`. It installs for your user only and asks for no admi
 
 ### On a Mac
 
-Open the `.dmg` and drag **Region Watch** to **Applications**. The first time you make a watch, macOS asks for the **Screen Recording** permission; allow it and open the app again. Region Watch then lives in the menu bar.
+Open the `.dmg` and drag **Region Watch** to **Applications**. The first time you make a watch, macOS asks for the **Screen Recording** permission; allow it and open the app again. Newer versions of macOS may then ask once more, whether Region Watch may access the screen directly; choose **Allow**. Region Watch then lives in the menu bar.
 
 ### On Linux
 
