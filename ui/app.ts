@@ -659,11 +659,31 @@ let leaveTo: View = 'watches'; // where "Leave" goes: the page of the tab that w
 // drawn: "Keep editing" gives the focus back to it, so that the next key goes where the
 // last one went (and Enter does not land on "Save").
 let lastOnEdit: string | null = null;
+// Where the caret stood in it, when it is a field of text: a field given the focus again
+// by the page may come back with all of its text selected (WebKit), and the next key
+// would then replace the whole text.
+let lastMarks: [number, number] | null = null;
+const marksOf = (el: EventTarget | null): [number, number] | null => {
+  try { return isText(el) && el.selectionStart !== null && el.selectionEnd !== null ? [el.selectionStart, el.selectionEnd] : null; } catch { return null; /* a number field has no selection */ }
+};
 part('#edit', HTMLElement).addEventListener('focusin', (e) => {
   const el = e.target;
   if (!(el instanceof HTMLElement) || el.closest('.ask')) return;
   lastOnEdit = el.id ? '#' + el.id : el.dataset.do ? `#edit [data-do="${el.dataset.do}"]` : null;
+  lastMarks = null;
 });
+// the focus goes elsewhere (a tab is pressed): the caret as it was then
+part('#edit', HTMLElement).addEventListener('focusout', (e) => { if (e.target instanceof HTMLElement && !e.target.closest('.ask')) lastMarks = marksOf(e.target) ?? lastMarks; });
+// The focus back on what had it, a field of text with its caret where it was (at the end
+// when that is not known), never with its text selected.
+function focusBack(): void {
+  const el = (lastOnEdit ? $(lastOnEdit, HTMLElement) : null) ?? part('#edit .head .icon', HTMLElement);
+  const marks = lastMarks; // read first: the focus coming in forgets them
+  el.focus();
+  if (!isText(el)) return;
+  const [from, to] = marks ?? [el.value.length, el.value.length];
+  try { el.setSelectionRange(Math.min(from, el.value.length), Math.min(to, el.value.length)); } catch { /* a number field has no selection */ }
+}
 let savedDraft: string | null = null; // the watch as it was when Edit watch opened; null for a new one
 // A watch without what belongs to the page only: what is saved.
 const watchOf = (d: Draft): Watch => {
@@ -702,7 +722,7 @@ part('#edit', HTMLElement).addEventListener('click', (e) => {
     // Cancel and the arrow back ask like Esc and the tabs do: no way off a changed watch is silent
     if (b.dataset.do === 'cancel') leaveBy('watches');
     if (b.dataset.do === 'leave-yes') { const to = leaveTo; leaveTo = 'watches'; show(to); }
-    if (b.dataset.do === 'leave-no') { leaveAsk = false; renderEdit(); ((lastOnEdit ? $(lastOnEdit, HTMLElement) : null) ?? part('#edit .head .icon', HTMLElement)).focus(); }
+    if (b.dataset.do === 'leave-no') { leaveAsk = false; renderEdit(); focusBack(); }
     if (b.dataset.do === 'save') {
       const watch = watchOf(draft);
       off(b, true);
@@ -1648,6 +1668,8 @@ function leaveBy(tab: View): void {
   if (view !== 'edit') show('edit');
   leaveTo = tab;
   leaveAsk = true;
+  // Esc in a field: the field goes with the page that is drawn again, so its caret is read now
+  if (document.activeElement instanceof HTMLElement && document.activeElement.closest('#edit')) lastMarks = marksOf(document.activeElement) ?? lastMarks;
   renderEdit();
   const no = part('#edit [data-do="leave-no"]', HTMLElement);
   no.scrollIntoView({ block: 'nearest' });

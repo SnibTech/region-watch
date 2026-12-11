@@ -503,6 +503,16 @@ fn engine(app: AppHandle, shared: App) {
     }
 }
 
+/// Writes a picture that a page may be reading at that moment (the small picture of a
+/// watch): under another name first, then put in the old one's place in one step, so that
+/// what is read is the old picture or the new one, never half of one.
+fn save_whole(img: &RgbaImage, path: &std::path::Path) {
+    let part = path.with_extension("part");
+    if img.save_with_format(&part, image::ImageFormat::Png).is_ok() && std::fs::rename(&part, path).is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+}
+
 /// One look at one watch, when it is due: take the picture, compare, and when it changed
 /// for good, record it and alert.
 fn look(app: &AppHandle, shared: &App, cfg: &Config, folder: &std::path::Path, w: &Watch, st: &mut Local, alert: &mut Alerts) {
@@ -539,7 +549,7 @@ fn look(app: &AppHandle, shared: &App, cfg: &Config, folder: &std::path::Path, w
         }
         st.other_size = None;
         let _ = std::fs::create_dir_all(&dir);
-        let _ = img.save(dir.join("thumb.png"));
+        save_whole(&img, &dir.join("thumb.png"));
         st.baseline = Some(img);
         st.pending = None;
         let _ = app.emit("state", ());
@@ -597,7 +607,7 @@ fn look(app: &AppHandle, shared: &App, cfg: &Config, folder: &std::path::Path, w
     let _ = std::fs::create_dir_all(&dir);
     let pictures = base.save(dir.join(&event.before)).and_then(|_| img.save(dir.join(&event.after))).map_err(|e| e.to_string());
     let saved = pictures.clone().and_then(|_| store::append_event(&dir, &event));
-    let _ = img.save(dir.join("thumb.png"));
+    save_whole(&img, &dir.join("thumb.png"));
     st.baseline = Some(img);
     // stays in the row until a later change is saved: the next look would take it away at once
     st.unsaved = saved.err().map(|e| {
