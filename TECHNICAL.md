@@ -259,10 +259,10 @@ Region Watch looks for a newer version among the [GitHub releases](https://githu
 
 1. Set the version in `package.json`, `package-lock.json`, `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json`.
 2. Windows: `npm run build`. Mac: `CI=true npm run tauri build`, then pack the app for the updater: `COPYFILE_DISABLE=1 tar -czf region-watch.app.tar.gz -C src-tauri/target/release/bundle/macos "Region Watch.app"`.
-3. On the computer that holds the key: `node tools/latest.mjs <out folder> <setup.exe> <region-watch.app.tar.gz>`. It copies both under their release names, signs them and writes `latest.json`.
+3. On the computer that holds the key: `node tools/latest.mts <out folder> <setup.exe> <region-watch.app.tar.gz>`. It copies both under their release names, signs them and writes `latest.json`.
 4. Publish release `v<version>` as a **full release** (the app reads `releases/latest/download/latest.json`, which skips pre-releases) with everything from the out folder, plus the `.dmg` for first installs.
 
-The private key is not in this repository. `tools/latest.mjs` reads it from `~/.tauri/region-watch-updater.key`, or from the file named by `REGION_WATCH_UPDATER_KEY`. Keep a copy somewhere safe: if it is lost, installed copies can never be updated again and everyone has to install a new build by hand.
+The private key is not in this repository. `tools/latest.mts` reads it from `~/.tauri/region-watch-updater.key`, or from the file named by `REGION_WATCH_UPDATER_KEY`. Keep a copy somewhere safe: if it is lost, installed copies can never be updated again and everyone has to install a new build by hand.
 
 ## Layout
 
@@ -274,7 +274,7 @@ The private key is not in this repository. `tools/latest.mjs` reads it from `~/.
 - `src-tauri/src/trigger.rs`: when a change counts (stays, colour, hours, limits) and what it does (web request, command), with the log.
 - `src-tauri/src/fill.rs`: the values from the change and how each is written for the place it lands in.
 - `src-tauri/src/presets.rs`: the requests and commands to start from.
-- `src-tauri/src/update.rs`: looks for a newer version on GitHub and installs it when asked. `tools/latest.mjs` signs a release's files.
+- `src-tauri/src/update.rs`: looks for a newer version on GitHub and installs it when asked. `tools/latest.mts` signs a release's files.
 - `src-tauri/src/access.rs`: the macOS Screen Recording permission (always allowed on Windows).
 - `src-tauri/src/cli.rs`: the command line (`region-watch list`, `add`, `wait`…): the command, the channel to the running app, and the closed list of what can be asked.
 - `src-tauri/src/setup.rs`: the lines Settings shows for connecting an agent to this copy.
@@ -432,7 +432,7 @@ The same as elsewhere, with one difference: on Linux only the administrator may 
 
 ### Updates
 
-An AppImage replaces its own file. A `.deb` install downloads the new `.deb` and asks for the administrator password to install it. `latest.json` needs the entries `linux-x86_64-appimage` and `linux-x86_64-deb`; `tools/latest.mjs` writes them when given the two files. (The update itself is not tried on Linux yet.)
+An AppImage replaces its own file. A `.deb` install downloads the new `.deb` and asks for the administrator password to install it. `latest.json` needs the entries `linux-x86_64-appimage` and `linux-x86_64-deb`; `tools/latest.mts` writes them when given the two files. (The update itself is not tried on Linux yet.)
 
 ### Not tried or not done yet
 
