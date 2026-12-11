@@ -59,7 +59,7 @@ export interface Commands {
   picker_window: { args: undefined; result: WindowPicked | null };
   picker_done_window: { args: { area: Share }; result: null };
   picker_done: { args: { x: number; y: number; w: number; h: number }; result: null };
-  picker_cancel: { args: undefined; result: null };
+  picker_cancel: { args: { pick: number | null }; result: null };
 }
 
 /// What each event carries. "picker-took" goes from one picker sheet to the others and

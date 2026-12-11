@@ -1408,6 +1408,7 @@ fn close_pickers(app: &AppHandle) {
     put_back_raised(); // the window the part was picked on
     for (label, w) in app.webview_windows() {
         if label.starts_with("picker-") {
+            TAKEN_DOWN.held().push((label.clone(), Instant::now()));
             let _ = w.destroy();
         }
     }
@@ -1423,6 +1424,53 @@ const AFTER_SHEET: Duration = Duration::from_millis(600);
 /// asks for a picker and gets it back with the answer, so an answer can never be taken for
 /// that of another pick (one that was left, or replaced by a new one).
 static PICK: AtomicU64 = AtomicU64::new(0);
+
+/// The number of the pick the page gave up on last (it left the watch, or Esc): a picker
+/// that is still being put up for that pick must not come up any more.
+static LEFT: AtomicU64 = AtomicU64::new(0);
+
+/// Whether the pick numbered `mine` is still to be gone on with after a wait: `now` is the
+/// number of the latest pick asked for and `left` that of the last one the page gave up on.
+fn goes_on(mine: u64, now: u64, left: u64) -> bool {
+    now == mine && left != mine
+}
+
+/// After a wait while a picker is put up for `pick`: true when nobody awaits it any more
+/// (the page gave it up, or asked for another), and then what was done for it so far is
+/// undone here. `hidden`: the main window was hidden for it already. A newer pick is left
+/// alone: the window, the cover and what was raised are its business from then on.
+fn pick_dropped(app: &AppHandle, pick: u64, hidden: bool) -> bool {
+    let (now, left) = (PICK.load(Ordering::SeqCst), LEFT.load(Ordering::SeqCst));
+    if goes_on(pick, now, left) {
+        return false;
+    }
+    if now == pick {
+        if hidden {
+            picker_gave_up(app);
+        } else {
+            put_back_raised();
+        }
+    }
+    true
+}
+
+/// The sheets the app took down itself a moment ago, by label: their going is not a pick
+/// that was given up, however late the word of it comes (a new pick may be up by then).
+static TAKEN_DOWN: Mutex<Vec<(String, Instant)>> = Mutex::new(Vec::new());
+
+/// Was the window with this label, which is gone now, one the app took down itself? Each
+/// taking down answers for one going, and only for a short while.
+fn taken_down(label: &str) -> bool {
+    let mut taken = TAKEN_DOWN.held();
+    taken.retain(|(_, when)| when.elapsed() < Duration::from_secs(5));
+    match taken.iter().position(|(l, _)| l == label) {
+        Some(i) => {
+            taken.remove(i);
+            true
+        }
+        None => false,
+    }
+}
 
 /// Tells the main window how the pick ended: with a part of the screen, with a part of the
 /// window, or with neither.
@@ -1441,7 +1489,7 @@ fn picker_gave_up(app: &AppHandle) {
 /// itself, the pick is over: without this the other sheets, the hidden main window and the
 /// cover over the watches would all stay as they are.
 fn window_gone(app: &AppHandle, label: &str) {
-    if label.starts_with("picker-") && pick_in_progress() {
+    if label.starts_with("picker-") && !taken_down(label) && pick_in_progress() {
         picker_gave_up(app);
     }
 }
@@ -2092,9 +2140,19 @@ async fn start_window_picker(app: AppHandle, name: String, title: String, area: 
         }
     };
     let (picture, img) = img;
+    // the watch was left, or another pick asked for, while the window was brought forward
+    if pick_dropped(&app, pick, false) {
+        return Ok(());
+    }
     // the screens and the monitors the sheet is put on are one list, asked for once: the
     // screen most of the window is on is that very monitor
-    let monitors = app.available_monitors().map_err(|e| e.to_string())?;
+    let monitors = match app.available_monitors() {
+        Ok(monitors) => monitors,
+        Err(e) => {
+            put_back_raised();
+            return Err(e.to_string());
+        }
+    };
     let all = screens_of(&monitors);
     let on = most_on(&place, &all.iter().map(|s| s.0).collect::<Vec<_>>());
     let Some((at, shows)) = on.filter(|_| !large) else {
@@ -2134,6 +2192,9 @@ async fn start_window_picker(app: AppHandle, name: String, title: String, area: 
     #[cfg(target_os = "linux")]
     {
         tokio_sleep(Duration::from_millis(500)).await;
+        if pick_dropped(&app, pick, true) {
+            return Ok(());
+        }
         let screen = all[at].0;
         *PICKED_ON.held() = None;
         *SHEETS.held() = vec![screen];
@@ -2171,6 +2232,10 @@ async fn start_picker(app: AppHandle, current: Option<[i64; 4]>, pick: u64) -> R
     let wayland = false;
     #[cfg(target_os = "linux")]
     let on_screen = if wayland { Some(shared_screen().await?) } else { None };
+    // the watch was left, or another pick asked for, while the desktop asked about sharing
+    if pick_dropped(&app, pick, false) {
+        return Ok(());
+    }
     // No look at the screen from before the main window goes until the sheets are down
     // again: the window going away is no change either. Every way out from here on goes
     // through `close_pickers` or `picker_gave_up`, which end this cover.
@@ -2192,6 +2257,9 @@ async fn start_picker(app: AppHandle, current: Option<[i64; 4]>, pick: u64) -> R
     {
         // once this app's own window is off the screen, take the pictures the sheets show
         tokio_sleep(Duration::from_millis(500)).await;
+        if pick_dropped(&app, pick, true) {
+            return Ok(());
+        }
         let places: Vec<Rect> = match on_screen {
             Some(screen) => vec![screen],
             None => monitors.iter().map(|m| Rect { x: m.position().x, y: m.position().y, w: m.size().width, h: m.size().height }).collect(),
@@ -2297,10 +2365,14 @@ fn superseded(mine: u64, now: u64, going: bool) -> bool {
     now != mine || going
 }
 
-/// Esc on a sheet, or the page of the watch was left. With no picker up there is nothing to
-/// give up, and the main window is not brought forward for it.
+/// Esc on a sheet, or the page of the watch was left (then with the number of the pick it
+/// gave up on, so that a picker still being put up for it does not come up). With no
+/// picker up there is nothing to take down, and the main window is not brought forward.
 #[tauri::command]
-async fn picker_cancel(app: AppHandle) {
+async fn picker_cancel(app: AppHandle, pick: Option<u64>) {
+    if let Some(pick) = pick {
+        LEFT.store(pick, Ordering::SeqCst);
+    }
     if pick_in_progress() {
         picker_gave_up(&app);
     }
@@ -2770,6 +2842,27 @@ mod tests {
         assert!(superseded(7, 8, true), "a new pick's sheets are up");
         assert!(superseded(7, 8, false), "a new pick came and went");
         assert!(superseded(7, 7, true), "the same number asked for twice, the second is up");
+    }
+
+    /// While a picker is put up (the desktop asks about sharing, the window comes forward)
+    /// the page can leave the watch or ask for another pick: the picker then stays down.
+    #[test]
+    fn a_picker_is_put_up_only_for_the_pick_still_awaited() {
+        assert!(goes_on(7, 7, 0), "nothing happened meanwhile");
+        assert!(goes_on(7, 7, 6), "an earlier pick was given up, not this one");
+        assert!(!goes_on(7, 7, 7), "the page gave this pick up while it was put up");
+        assert!(!goes_on(7, 8, 0), "another pick was asked for meanwhile");
+        assert!(!goes_on(7, 8, 7), "given up, and another asked for");
+    }
+
+    /// A sheet the app took down itself is not a pick given up, even when the word of its
+    /// going comes after the next pick's sheets are up; one taking down covers one going.
+    #[test]
+    fn a_sheet_the_app_took_down_does_not_end_the_next_pick() {
+        TAKEN_DOWN.held().push(("picker-test-0".into(), Instant::now()));
+        assert!(taken_down("picker-test-0"), "the app's own taking down");
+        assert!(!taken_down("picker-test-0"), "the same label going again was not the app's doing");
+        assert!(!taken_down("picker-test-1"), "a sheet nobody took down");
     }
 
     /// What a page hands a command, as the Rust side names it: the parameters of the

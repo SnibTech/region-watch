@@ -75,15 +75,25 @@ let picking: Picking | null = null;
 const inDraft = (): boolean => view === 'edit' || view === 'pick' || view === 'trigger';
 type Picker = 'start_picker' | 'start_window_picker';
 type NoPick<T> = T extends unknown ? Omit<T, 'pick'> : never;
-function startPick(cmd: Picker, args: NoPick<Commands[Picker]['args']>) {
+// The buttons that ask for a picker are off while a pick is awaited: one pick at a time.
+function pickButtons(): void {
+  for (const b of $$('#pick [data-do="region"], #edit [data-do="change"], #edit [data-do="on-window"], #edit [data-do="larger"]', HTMLButtonElement)) b.disabled = !!picking;
+}
+function startPick(cmd: Picker, args: NoPick<Commands[Picker]['args']>): Promise<unknown> {
+  // a second asking while one is awaited is not sent: its picker would take the first one's place
+  if (picking) return Promise.resolve();
   const mine = (picking = { no: ++pickNo, draft });
-  return call(cmd, { ...args, pick: mine.no }).catch(() => { if (picking === mine) picking = null; });
+  pickButtons();
+  return call(cmd, { ...args, pick: mine.no }).catch(() => { if (picking === mine) { picking = null; pickButtons(); } });
 }
 // The page of a watch is left: a picker that is still up has nobody to answer to.
 function endPick(): void {
   if (!picking) return;
+  const pick = picking.no;
   picking = null;
-  invoke('picker_cancel').catch(() => {});
+  pickButtons();
+  // with its number: a picker that is still being put up for it must not come up
+  invoke('picker_cancel', { pick }).catch(() => {});
 }
 const BIN = SVG(18, '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>');
 // picked: the changes ticked for deleting, or null when not selecting. ask: what the user is
@@ -402,6 +412,7 @@ function renderPick(): void {
     ${list}`;
   const shown = wins;
   if (Array.isArray(shown)) $$('.win img', HTMLImageElement, el).forEach((img, i) => { const thumb = shown[i]?.thumb; if (thumb) img.src = thumb; });
+  pickButtons(); // drawn again while a pick is awaited: still off
 }
 
 part('#pick', HTMLElement).addEventListener('click', (e) => {
@@ -477,6 +488,7 @@ function renderEdit(): void {
   else { img.dataset.pic = d.id + '/thumb.png'; loadPictures(el, false); }
   if (d.full) { part('#full', HTMLImageElement).src = String(d.full.url); drawCrop(must(d.window, 'window').area); }
   fillRange(part('#f-thr', HTMLInputElement));
+  pickButtons(); // drawn again while a pick is awaited: still off
 }
 
 // A slider's track is coloured up to where its knob is.
@@ -658,8 +670,7 @@ part('#edit', HTMLElement).addEventListener('click', (e) => {
     if (b.dataset.do === 'change') void startPick('start_picker', { current: [draft.x, draft.y, draft.w, draft.h] });
     if (b.dataset.do === 'where') void showWhere();
     if ((b.dataset.do === 'on-window' || b.dataset.do === 'larger') && draft.window) {
-      off(b, true);
-      void startPick('start_window_picker', { name: draft.window.app, title: draft.window.title, area: draft.window.area, large: b.dataset.do === 'larger' }).finally(() => { off(b, false); });
+      void startPick('start_window_picker', { name: draft.window.app, title: draft.window.title, area: draft.window.area, large: b.dataset.do === 'larger' });
     }
     if (b.dataset.do === 'whole' && draft.window && draft.full) {
       draft.window.area = null;
@@ -1126,6 +1137,7 @@ void listen('picked', ({ payload }) => {
   const pick = picking;
   if (!pick || payload.pick !== pick.no) return;
   picking = null;
+  pickButtons();
   if (pick.draft !== draft || !inDraft() || !draft) return;
   if (view === 'trigger') readTrigger(); else readForm();
   if (payload.area) { // a part of the watched window, as shares of it

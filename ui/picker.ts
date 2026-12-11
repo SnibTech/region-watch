@@ -173,7 +173,7 @@ function draw(): void {
 function cancel(): void {
   if (done) return;
   done = true;
-  void invoke('picker_cancel');
+  void invoke('picker_cancel', { pick: null });
 }
 
 function take(): void {

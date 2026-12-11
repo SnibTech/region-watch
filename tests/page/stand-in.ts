@@ -11,6 +11,7 @@ const saved: Watch[] = [
   { id: 'w2', name: 'Saved area', x: 10, y: 20, w: 300, h: 200, intervalMs: 2000, threshold: 1.5, ignoreFaint: true, quietS: 30, notify: true, enabled: true, trigger: standInTrigger() },
 ];
 const calls: string[] = []; // every command asked, in order
+const cancels: (number | null)[] = []; // the pick each picker_cancel named
 const listeners: Partial<Record<string, ((event: { payload: unknown }) => void)[]>> = {};
 const held: Partial<Record<string, (() => void)[]>> = {}; // held[cmd] = []: the answers of that command wait until a test lets them go
 const picks: number[] = []; // the number of every pick asked for
@@ -41,7 +42,7 @@ const answers: { [K in keyof Commands]?: (args: Commands[K]['args']) => Commands
   start_picker: startPicker,
   start_window_picker: startPicker,
   // as in the app: only a picker that is up is given up, and the page is told
-  picker_cancel: () => { if (pickerUp) setTimeout(() => { picked({}); }, 0); return null; },
+  picker_cancel: (a) => { cancels.push(a.pick); if (pickerUp) setTimeout(() => { picked({}); }, 0); return null; },
 };
 const standInAnswer = <K extends keyof Commands>(cmd: K, args: Commands[K]['args']): Commands[K]['result'] | null => {
   const answer = answers[cmd];
