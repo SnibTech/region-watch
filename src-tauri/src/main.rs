@@ -18,6 +18,8 @@ mod tailnet;
 mod trigger;
 mod update;
 mod web;
+mod wire;
+use wire::Wire;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -28,7 +30,6 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use compare::Rect;
 use image::RgbaImage;
-use serde_json::json;
 use store::{now_ms, Config, Event, Settings, Watch};
 use tauri::menu::{CheckMenuItem, CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -684,7 +685,7 @@ fn data_url(img: &RgbaImage) -> Option<String> {
 }
 
 #[tauri::command]
-fn get_state(app: AppHandle, shared: State<App>) -> serde_json::Value {
+fn get_state(app: AppHandle, shared: State<App>) -> Wire<wire::State> {
     let mut cfg = shared.config.held().clone();
     cfg.settings.autostart = app.autolaunch().is_enabled().unwrap_or(false);
     let status = shared.status.held().clone();
@@ -697,29 +698,29 @@ fn get_state(app: AppHandle, shared: State<App>) -> serde_json::Value {
         .iter()
         .map(|w| {
             let s = status.get(&w.id).cloned().unwrap_or_default();
-            json!({ "watch": w, "unseen": s.unseen, "lastChange": s.last_change, "error": s.error, "waiting": s.waiting })
+            wire::WatchState { watch: w.clone(), unseen: s.unseen, last_change: s.last_change, error: s.error, waiting: s.waiting }
         })
         .collect();
-    json!({
-        "watches": watches,
-        "settings": cfg.settings,
-        "recent": recent,
-        "pausedAll": shared.paused_all.load(Ordering::Relaxed),
-        "platform": std::env::consts::OS,
-        "setup": setup::shown(
+    Wire(wire::State {
+        watches,
+        settings: cfg.settings,
+        recent,
+        paused_all: shared.paused_all.load(Ordering::Relaxed),
+        platform: std::env::consts::OS,
+        setup: setup::shown(
             std::env::consts::OS,
             &std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
             std::env::var("APPIMAGE").ok().as_deref(),
         ),
-        "tray": tray_shown(),
-        "screenAccess": access::allowed(),
-        "sharing": sharing(),
-        "sharingTrouble": sharing_trouble(),
-        "version": app.package_info().version.to_string(),
-        "update": app.state::<update::Found>().version(),
-        "updating": app.state::<update::Progress>().now(),
-        "updated": app.state::<update::Outcome>().0.held().as_ref().map(|(text, ok)| json!({ "text": text, "ok": ok })),
-        "notice": shared.notice.held().clone(),
+        tray: tray_shown(),
+        screen_access: access::allowed(),
+        sharing: sharing(),
+        sharing_trouble: sharing_trouble(),
+        version: app.package_info().version.to_string(),
+        update: app.state::<update::Found>().version(),
+        updating: app.state::<update::Progress>().now(),
+        updated: app.state::<update::Outcome>().0.held().as_ref().map(|(text, ok)| wire::Updated { text: text.clone(), ok: *ok }),
+        notice: shared.notice.held().clone(),
     })
 }
 
@@ -821,7 +822,7 @@ fn trigger_log(shared: State<App>, id: String) -> Vec<trigger::Done> {
 /// The Test button of one action: runs it once, now, marked as a test, with the watch's
 /// latest picture. Works on the watch as it is in the window, saved or not.
 #[tauri::command(async)]
-fn test_action(shared: State<App>, mut watch: Watch, index: usize) -> Result<serde_json::Value, String> {
+fn test_action(shared: State<App>, mut watch: Watch, index: usize) -> Result<Wire<wire::Tested>, String> {
     watch.trigger.check()?;
     let action = watch.trigger.actions.get(index).ok_or("That action is gone.")?.clone();
     let dir = shared.folder().join(if watch.id.is_empty() { "test" } else { &watch.id });
@@ -837,7 +838,7 @@ fn test_action(shared: State<App>, mut watch: Watch, index: usize) -> Result<ser
     if !watch.id.is_empty() {
         trigger::append(&dir, &done);
     }
-    Ok(json!({ "ok": done.ok, "result": done.result, "ms": done.ms, "sent": shown.sent, "got": shown.got }))
+    Ok(Wire(wire::Tested { ok: done.ok, result: done.result, ms: done.ms, sent: shown.sent, got: shown.got }))
 }
 
 /// What to warn about under each action of the watch as it is in the window, in their order.
@@ -849,8 +850,8 @@ fn action_warnings(watch: Watch) -> Vec<Option<&'static str>> {
 /// What the "When it changes" screen offers: the values a text can hold and the requests
 /// and commands to start from, for this system.
 #[tauri::command]
-fn action_help() -> serde_json::Value {
-    json!({ "values": fill::NAMES, "files": fill::FILES, "requests": presets::requests(), "commands": presets::commands(std::env::consts::OS) })
+fn action_help() -> Wire<wire::ActionHelp> {
+    Wire(wire::ActionHelp { values: fill::NAMES.to_vec(), files: fill::FILES.to_vec(), requests: presets::requests(), commands: presets::commands(std::env::consts::OS) })
 }
 
 /// The Browse buttons of a command: a file to run, or the folder to run it in.
@@ -1125,10 +1126,10 @@ fn set_remote(shared: &App, on: bool) -> Result<(), String> {
 
 /// For the Settings page: whether Tailscale is there, and the page's address when it is up.
 #[tauri::command(async)]
-fn remote_status(shared: State<App>) -> serde_json::Value {
+fn remote_status(shared: State<App>) -> Wire<wire::RemoteStatus> {
     let (word, why) = tailnet::status().describe();
     let remote = shared.remote.held().clone();
-    json!({ "tailscale": word, "why": why, "url": remote.url, "error": remote.error })
+    Wire(wire::RemoteStatus { tailscale: word, why, url: remote.url, error: remote.error })
 }
 
 /// "Pair a device": makes a new code and gives the page's address with the code after its
@@ -1137,14 +1138,14 @@ fn remote_status(shared: State<App>) -> serde_json::Value {
 /// A code made before is no good from now on. Nothing of this is written down or logged.
 /// `watches` are the watches the browser will see, by id; none given means all of them.
 #[tauri::command]
-fn pair_start(shared: State<App>, watches: Option<Vec<String>>) -> Result<serde_json::Value, String> {
+fn pair_start(shared: State<App>, watches: Option<Vec<String>>) -> Result<Wire<wire::PairCode>, String> {
     make_code(shared.inner(), watches)
 }
 
 /// `pair_start`. Whenever no new code comes of it, the one made before is gone as well:
 /// the window stops showing it then, and a code nobody sees must not go on working,
 /// least of all one that gives more than what was asked for now.
-fn make_code(shared: &App, watches: Option<Vec<String>>) -> Result<serde_json::Value, String> {
+fn make_code(shared: &App, watches: Option<Vec<String>>) -> Result<Wire<wire::PairCode>, String> {
     let made = new_code(shared, watches);
     if made.is_err() {
         shared.pairing.drop_code();
@@ -1152,14 +1153,14 @@ fn make_code(shared: &App, watches: Option<Vec<String>>) -> Result<serde_json::V
     made
 }
 
-fn new_code(shared: &App, watches: Option<Vec<String>>) -> Result<serde_json::Value, String> {
+fn new_code(shared: &App, watches: Option<Vec<String>>) -> Result<Wire<wire::PairCode>, String> {
     let url = shared.remote.held().url.clone().ok_or("The page is not on.")?;
     // what the code gives is settled here, before there is a code: the window shows what
     // comes back, which is what was applied
     let watches = watches.map(|list| existing(shared, list));
     let code = shared.pairing.new_code_for(store::now_ms(), watches.clone())?;
     let (url, qr) = pair_address(&url, &code)?;
-    Ok(json!({ "url": url, "qr": qr, "left": pair::CODE_LIFE_MS, "watches": watches }))
+    Ok(Wire(wire::PairCode { url, qr, left: pair::CODE_LIFE_MS, watches }))
 }
 
 /// The page's address with a pairing code, and the same as a QR code. The code goes after
@@ -1194,10 +1195,10 @@ fn pair_stop(shared: State<App>) {
 /// For Settings: how long the code that is showing still works (none when it was used, is
 /// too old or was guessed at too often), and the paired browsers, the one seen last first.
 #[tauri::command]
-fn pair_state(shared: State<App>) -> serde_json::Value {
+fn pair_state(shared: State<App>) -> Wire<wire::PairState> {
     let now = store::now_ms();
-    let devices: Vec<_> = shared.pairing.devices(now).iter().map(|d| json!({ "id": d.id, "name": d.name, "paired": d.paired, "seen": d.seen, "watches": d.watches })).collect();
-    json!({ "left": shared.pairing.code_left(now), "wrong": shared.pairing.code_wrong(), "devices": devices })
+    let devices: Vec<_> = shared.pairing.devices(now).into_iter().map(|d| wire::Paired { id: d.id, name: d.name, paired: d.paired, seen: d.seen, watches: d.watches }).collect();
+    Wire(wire::PairState { left: shared.pairing.code_left(now), wrong: shared.pairing.code_wrong(), devices })
 }
 
 /// Takes the pairing of one browser away, or of all with no `id`, and with it the
@@ -1356,7 +1357,7 @@ fn shrink(img: &RgbaImage, max: u32) -> RgbaImage {
 
 /// The open windows a watch can follow, front to back, each with a small picture.
 #[tauri::command(async)]
-fn list_windows(app: AppHandle) -> Result<Vec<serde_json::Value>, String> {
+fn list_windows(app: AppHandle) -> Result<Wire<Vec<wire::WindowListed>>, String> {
     #[cfg(target_os = "linux")]
     if wayland::active() {
         return Err(wayland::WINDOWS.into());
@@ -1367,14 +1368,14 @@ fn list_windows(app: AppHandle) -> Result<Vec<serde_json::Value>, String> {
         return Err(access::DENIED.into());
     }
     let open = compare::windows()?;
-    Ok(open.iter().map(|w| json!({ "id": w.id, "app": w.app, "title": w.title, "w": w.picture.width(), "h": w.picture.height(), "thumb": data_url(&shrink(&w.picture, 120)) })).collect())
+    Ok(Wire(open.iter().map(|w| wire::WindowListed { id: w.id, app: w.app.clone(), title: w.title.clone(), w: w.picture.width(), h: w.picture.height(), thumb: data_url(&shrink(&w.picture, 120)) }).collect()))
 }
 
 /// A bigger picture of one window, to drag the watched box on, and its real size.
 #[tauri::command(async)]
-fn window_preview(id: u32) -> Result<serde_json::Value, String> {
+fn window_preview(id: u32) -> Result<Wire<wire::WindowPicture>, String> {
     let img = compare::window_picture(id)?;
-    Ok(json!({ "w": img.width(), "h": img.height(), "preview": data_url(&shrink(&img, 800)) }))
+    Ok(Wire(wire::WindowPicture { w: img.width(), h: img.height(), preview: data_url(&shrink(&img, 800)) }))
 }
 
 // ---------- picking a region ----------
@@ -1478,13 +1479,13 @@ fn sheet_frame(window: &WebviewWindow) -> Result<(f64, f64, f64), String> {
 /// The region being changed, in the pixels of this sheet: the picker draws it to be moved
 /// and resized. None on a sheet the region is not on, and when a new area is picked.
 #[tauri::command]
-fn picker_current(window: WebviewWindow) -> Option<serde_json::Value> {
+fn picker_current(window: WebviewWindow) -> Option<Wire<wire::OnSheet>> {
     let r = (*CURRENT.held())?;
     let (ox, oy, scale) = sheet_frame(&window).ok()?;
     let size = window.inner_size().ok()?;
     let (x, y, w, h) = ((r.x as f64 - ox) * scale, (r.y as f64 - oy) * scale, r.w as f64 * scale, r.h as f64 * scale);
     let (cx, cy) = (x + w / 2.0, y + h / 2.0);
-    (cx >= 0.0 && cy >= 0.0 && cx < size.width as f64 && cy < size.height as f64).then(|| json!({ "x": x.round(), "y": y.round(), "w": w.round(), "h": h.round() }))
+    (cx >= 0.0 && cy >= 0.0 && cx < size.width as f64 && cy < size.height as f64).then(|| Wire(wire::OnSheet { x: x.round(), y: y.round(), w: w.round(), h: h.round() }))
 }
 
 /// Is an area being changed (not a new one picked)? Then the sheets take nothing before Enter.
@@ -1649,14 +1650,14 @@ fn outline_bars(app: &AppHandle, bars: [Rect; 4], name_at: Rect, name: String, s
 
 #[cfg(not(target_os = "linux"))]
 /// One window of an outline: never takes the focus, lets every click through, on top.
-fn outline_window(app: &AppHandle, label: String, place: Rect, unit: f64, what: serde_json::Value, see_through: bool) -> Result<(), String> {
+fn outline_window(app: &AppHandle, label: String, place: Rect, unit: f64, what: wire::Outline, see_through: bool) -> Result<(), String> {
     // the builder takes its numbers in the screen's own units; `place` is in a region's
     let w = WebviewWindowBuilder::new(app, label, WebviewUrl::App("outline.html".into()))
         .position(place.x as f64 / unit, place.y as f64 / unit)
         .inner_size(place.w as f64 / unit, place.h as f64 / unit)
         .min_inner_size(1.0, 1.0)
         .title("Region Watch")
-        .initialization_script(format!("window.OUTLINE = {what};"))
+        .initialization_script(format!("window.OUTLINE = {};", serde_json::to_string(&Wire(what)).map_err(|e| e.to_string())?))
         .decorations(false)
         .transparent(see_through)
         .shadow(false)
@@ -1702,7 +1703,7 @@ fn outline_window(app: &AppHandle, label: String, place: Rect, unit: f64, what: 
 /// the answer is a fresh picture of the screen and where the region is on it, and the
 /// app's own window shows that instead.
 #[tauri::command]
-async fn show_region(app: AppHandle, watch: Watch) -> Result<Option<serde_json::Value>, String> {
+async fn show_region(app: AppHandle, watch: Watch) -> Result<Option<Wire<wire::RegionShown>>, String> {
     // numbers typed into the window, not saved yet: brought into range like saved ones
     let mut watch = watch;
     watch.tidy();
@@ -1741,7 +1742,7 @@ async fn show_region(app: AppHandle, watch: Watch) -> Result<Option<serde_json::
         };
         let img = compare::capture(screen)?;
         let (w, h) = (screen.w as f64, screen.h as f64);
-        return Ok(Some(json!({ "picture": data_url(&shrink(&img, 1000)), "box": [(rect.x - screen.x) as f64 / w, (rect.y - screen.y) as f64 / h, rect.w as f64 / w, rect.h as f64 / h] })));
+        return Ok(Some(Wire(wire::RegionShown { picture: data_url(&shrink(&img, 1000)), area: [(rect.x - screen.x) as f64 / w, (rect.y - screen.y) as f64 / h, rect.w as f64 / w, rect.h as f64 / h] })));
     }
     let screens = screens(&app);
     let Some((_, scale)) = screens.iter().find(|(s, _)| inside(s, rect.x + rect.w as i32 / 2, rect.y + rect.h as i32 / 2)).or(screens.first()).copied() else {
@@ -1775,7 +1776,7 @@ async fn show_region(app: AppHandle, watch: Watch) -> Result<Option<serde_json::
     #[cfg(not(target_os = "linux"))]
     let built = {
         let whole = Rect { y: if above { outer.y - line } else { outer.y }, h: outer.h + line as u32, ..outer };
-        outline_window(&app, format!("{run}0"), whole, unit, json!({ "name": name, "above": above }), true)
+        outline_window(&app, format!("{run}0"), whole, unit, wire::Outline { name, above }, true)
     };
     if let Err(e) = built {
         close_outlines(&app, Some(&run));
@@ -1799,11 +1800,11 @@ async fn show_region(app: AppHandle, watch: Watch) -> Result<Option<serde_json::
 
 /// The window a watch follows as it is now, for the box on its picture in Edit watch.
 #[tauri::command(async)]
-fn window_look(app: String, title: String) -> Result<serde_json::Value, String> {
+fn window_look(app: String, title: String) -> Result<Wire<wire::WindowPicture>, String> {
     let (_, img) = compare::window_now(&app, &title).map_err(|miss| match miss {
         compare::Miss::Waiting(why) | compare::Miss::Failed(why) => why,
     })?;
-    Ok(json!({ "w": img.width(), "h": img.height(), "preview": data_url(&shrink(&img, 800)) }))
+    Ok(Wire(wire::WindowPicture { w: img.width(), h: img.height(), preview: data_url(&shrink(&img, 800)) }))
 }
 
 /// The main window's size, the one in `tauri.conf.json`, which is also its smallest.
@@ -1971,8 +1972,8 @@ fn end_window_pick() -> bool {
 /// What the main window is told when the picker hands in `area` for a window: the part,
 /// brought inside the window. None when no window is being picked (nothing asked for
 /// it, or it ended already) and when nothing of the area is left.
-fn window_pick_result(area: [f32; 4]) -> Option<serde_json::Value> {
-    end_window_pick().then(|| share_within(area)).flatten().map(|area| json!({ "area": area }))
+fn window_pick_result(area: [f32; 4]) -> Option<wire::PickedArea> {
+    end_window_pick().then(|| share_within(area)).flatten().map(|area| wire::PickedArea { area })
 }
 
 /// Is a picker of this app up: sheets over the screen, or the window with a large picture?
@@ -1985,14 +1986,14 @@ fn pick_in_progress() -> bool {
 /// that can be picked, both in the pixels of this sheet; the large picture has neither and
 /// lays the picture out itself.
 #[tauri::command]
-fn picker_window(window: WebviewWindow) -> Option<serde_json::Value> {
+fn picker_window(window: WebviewWindow) -> Option<Wire<wire::WindowPicked>> {
     let pick = WINDOW_PICK.held();
     let pick = pick.as_ref()?;
     let Some(place) = pick.place else {
-        return Some(json!({ "picture": pick.picture, "area": pick.area }));
+        return Some(Wire(wire::WindowPicked { picture: pick.picture.clone(), area: pick.area, full: None, bounds: None, clipped: None }));
     };
     let (ox, oy, scale) = sheet_frame(&window).ok()?;
-    Some(json!({ "picture": pick.picture, "area": pick.area, "full": on_sheet(&place, ox, oy, scale), "bounds": on_sheet(&pick.shows, ox, oy, scale), "clipped": pick.shows != place }))
+    Some(Wire(wire::WindowPicked { picture: pick.picture.clone(), area: pick.area, full: Some(on_sheet(&place, ox, oy, scale)), bounds: Some(on_sheet(&pick.shows, ox, oy, scale)), clipped: Some(pick.shows != place) }))
 }
 
 /// The picked part of the window, as shares of its width and height.
@@ -2005,7 +2006,7 @@ async fn picker_done_window(app: AppHandle, area: [f32; 4]) -> Result<(), String
     let picked = window_pick_result(area);
     close_pickers(&app);
     show_main(&app);
-    let _ = app.emit_to("main", "picked", picked.unwrap_or(serde_json::Value::Null));
+    let _ = app.emit_to("main", "picked", picked.map(Wire));
     Ok(())
 }
 
@@ -2233,7 +2234,7 @@ async fn picker_done(app: AppHandle, window: WebviewWindow, x: i32, y: i32, w: u
     }
     let preview = compare::capture(rect).ok().and_then(|img| data_url(&img));
     show_main(&app);
-    let _ = app.emit_to("main", "picked", json!({ "x": rect.x, "y": rect.y, "w": rect.w, "h": rect.h, "preview": preview }));
+    let _ = app.emit_to("main", "picked", Wire(wire::PickedRegion { x: rect.x, y: rect.y, w: rect.w, h: rect.h, preview }));
     Ok(())
 }
 
@@ -2698,6 +2699,80 @@ mod tests {
 
     use super::*;
 
+    /// What a page hands a command, as the Rust side names it: the parameters of the
+    /// function but the ones Tauri fills in itself.
+    fn command_takes(source: &str, name: &str) -> Vec<String> {
+        let at = source.find(&format!("fn {name}(")).unwrap_or_else(|| panic!("no function {name}"));
+        let rest = &source[at + name.len() + 4..];
+        let mut depth = 0;
+        let mut end = 0;
+        for (i, c) in rest.char_indices() {
+            match c {
+                '(' | '<' | '[' => depth += 1,
+                ')' if depth == 0 => {
+                    end = i;
+                    break;
+                }
+                ')' | '>' | ']' => depth -= 1,
+                _ => {}
+            }
+        }
+        let mut depth = 0;
+        let mut parts = vec![String::new()];
+        for c in rest[..end].chars() {
+            match c {
+                '(' | '<' | '[' => depth += 1,
+                ')' | '>' | ']' => depth -= 1,
+                ',' if depth == 0 => {
+                    parts.push(String::new());
+                    continue;
+                }
+                _ => {}
+            }
+            parts.last_mut().unwrap().push(c);
+        }
+        parts
+            .iter()
+            .filter_map(|p| p.split_once(':'))
+            .filter(|(_, kind)| !["AppHandle", "State<", "WebviewWindow"].iter().any(|own| kind.trim().starts_with(own)))
+            .map(|(name, _)| name.trim().trim_start_matches("mut ").to_string())
+            .collect()
+    }
+
+    /// `ui/types/commands.ts` lists the commands the app has, no more and no fewer, and
+    /// each takes there what it takes here, by name. (What the names stand for is held by
+    /// the types written from Rust; what a command answers is put there by hand.)
+    #[test]
+    fn the_command_list_for_the_pages_is_the_apps() {
+        let source = include_str!("main.rs");
+        let list = source.split("tauri::generate_handler![").nth(1).unwrap().split(']').next().unwrap();
+        let mut here: Vec<(String, Vec<String>)> = list.split(',').map(str::trim).filter(|n| !n.is_empty()).map(|n| (n.to_string(), command_takes(source, n))).collect();
+        let page = include_str!("../../ui/types/commands.ts");
+        let listed = page.split("export interface Commands {").nth(1).unwrap().split("\n}").next().unwrap();
+        let mut there: Vec<(String, Vec<String>)> = Vec::new();
+        for line in listed.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            let (name, rest) = line.split_once(": { args: ").unwrap_or_else(|| panic!("not in the form of the list: {line}"));
+            let (takes, _) = rest.split_once("; result: ").unwrap_or_else(|| panic!("not in the form of the list: {line}"));
+            let mut names = Vec::new();
+            let mut word = String::new();
+            for c in takes.chars() {
+                if c.is_alphanumeric() || c == '_' {
+                    word.push(c);
+                } else {
+                    if c == ':' && !word.is_empty() {
+                        names.push(word.clone());
+                    }
+                    word.clear();
+                }
+            }
+            there.push((name.to_string(), names));
+        }
+        assert_eq!(here.len(), 46);
+        here.sort();
+        there.sort();
+        assert_eq!(here, there);
+    }
+
     #[test]
     fn a_main_window_made_smaller_than_its_size_is_seen() {
         // the owner's Mac: about 120 wide on a screen of two dots a point
@@ -2790,7 +2865,7 @@ mod tests {
         assert!(pick_in_progress(), "closing its window ends the pick");
         assert!(!PICKING.load(Ordering::SeqCst), "the watches of a part of the screen go on looking");
         // its answer, once
-        assert_eq!(window_pick_result([0.25, 0.5, 0.5, 0.25]), Some(json!({ "area": [0.25, 0.5, 0.5, 0.25] })));
+        assert_eq!(window_pick_result([0.25, 0.5, 0.5, 0.25]), Some(wire::PickedArea { area: [0.25, 0.5, 0.5, 0.25] }));
         assert_eq!(window_pick_result([0.25, 0.5, 0.5, 0.25]), None, "handed in again: there is no pick any more");
         assert!(!pick_in_progress());
         // an area with nothing left inside the window ends the pick with nothing picked

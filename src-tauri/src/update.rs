@@ -36,6 +36,7 @@ const ASK: Duration = Duration::from_secs(20);
 const FETCH: Duration = Duration::from_secs(10 * 60);
 
 /// How far "Update now" is. For the window, as it is.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct Step {
     /// "downloading", "installing" or "restarting".

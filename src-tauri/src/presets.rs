@@ -5,6 +5,7 @@
 use crate::trigger::{Action, Body, Pair, Request, Run};
 use serde::Serialize;
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Serialize, Clone, Debug)]
 pub struct Preset {
     pub name: &'static str,

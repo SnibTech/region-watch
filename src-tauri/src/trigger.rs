@@ -37,6 +37,7 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 /// How much of a program's output is kept in the log.
 const OUTPUT_KEPT: usize = 2000;
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Trigger {
@@ -47,6 +48,7 @@ pub struct Trigger {
     pub actions: Vec<Action>,
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ColourRule {
@@ -59,6 +61,7 @@ pub struct ColourRule {
     pub share: f32,
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Hours {
@@ -70,17 +73,19 @@ pub struct Hours {
 }
 
 /// A name with a value: a parameter, a header, a form field, an environment variable.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct Pair {
     pub name: String,
     pub value: String,
     /// A header whose value is shown as dots in the window once it is saved.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub secret: bool,
 }
 
 /// What a web request carries.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Body {
@@ -115,6 +120,7 @@ pub enum Body {
 
 /// A web request. A file from before the request builder holds only `url` and `pictures`,
 /// and reads as what it always was: a POST of the standard body.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Request {
@@ -133,6 +139,7 @@ impl Default for Request {
 }
 
 /// A command to run. The key `program` is from when the screen called it that.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Run {
@@ -146,6 +153,7 @@ pub struct Run {
     pub limit_s: u64,
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Action {
@@ -740,6 +748,7 @@ impl Fact {
 }
 
 /// One line of a watch's trigger log.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Done {
@@ -756,6 +765,7 @@ pub struct Done {
 }
 
 /// What a Test shows besides the one line every run leaves: what went out and what came back.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Serialize, Clone, Debug, Default, PartialEq)]
 pub struct Shown {
     pub sent: String,

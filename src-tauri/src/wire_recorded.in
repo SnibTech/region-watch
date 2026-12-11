@@ -1,0 +1,17 @@
+[
+    r#####"{"notice":null,"pausedAll":false,"platform":"windows","recent":[{"after":"a.png","bbox":[1,2,30,40],"before":"b.png","h":200,"name":"Build","notified":true,"percent":12.5,"quiet":false,"time":1700000000000,"w":300,"watch":"w1"}],"screenAccess":true,"settings":{"autostart":true,"cli":false,"folder":"C:\\Pictures","keepDays":14,"keepInTray":true,"notifications":false,"remote":false,"updates":true},"setup":{"agents":[{"line":"claude mcp add","name":"Claude Code"}],"json":"{}","note":null},"sharing":null,"sharingTrouble":null,"tray":true,"update":"0.6.4","updated":{"ok":true,"text":"Updated"},"updating":{"done":10,"stage":"downloading","text":"Downloading","total":20},"version":"0.6.3","watches":[{"error":null,"lastChange":1700000000000,"unseen":true,"waiting":false,"watch":{"enabled":true,"h":200,"id":"w1","ignoreFaint":true,"intervalMs":1000,"name":"Build","notify":true,"quietS":30,"threshold":0.10000000149011612,"trigger":{"actions":[],"colour":null,"holdS":0,"hours":null},"w":300,"window":{"app":"Editor","area":[0.25,0.5,0.30000001192092896,0.20000000298023224],"title":"main.rs"},"x":-20,"y":40}}]}"#####,
+    r#####"{"got":"ok","ms":31,"ok":true,"result":"200 OK","sent":"POST"}"#####,
+    r#####"{"commands":[{"action":{"args":["hi"],"env":[],"folder":"","kind":"command","limitS":30,"program":"echo"},"name":"Run","note":"A program."}],"files":["before"],"requests":[],"values":["time"]}"#####,
+    r#####"{"error":null,"tailscale":"ready","url":"https://pc.example.ts.net","why":""}"#####,
+    r#####"{"left":600000,"qr":"<svg/>","url":"https://pc.example.ts.net/#pair=abc","watches":["w1"]}"#####,
+    r#####"{"devices":[{"id":"d1","name":"Phone","paired":5,"seen":6,"watches":null}],"left":null,"wrong":2}"#####,
+    r#####"[{"app":"Editor","h":600,"id":7,"thumb":null,"title":"main.rs","w":800}]"#####,
+    r#####"{"h":600,"preview":"data:image/png;base64,AA==","w":800}"#####,
+    r#####"{"h":200.0,"w":300.0,"x":10.0,"y":-4.0}"#####,
+    r#####"{"box":[0.1,0.25,0.5,0.125],"picture":null}"#####,
+    r#####"{"above":true,"name":"Build"}"#####,
+    r#####"{"area":null,"picture":"data:,"}"#####,
+    r#####"{"area":[0.10000000149011612,0.20000000298023224,0.30000001192092896,0.4000000059604645],"bounds":[0.0,10.5,600.0,480.0],"clipped":true,"full":[0.0,10.5,640.0,480.0],"picture":"data:,"}"#####,
+    r#####"{"area":[0.25,0.5,0.5,0.10000000149011612]}"#####,
+    r#####"{"h":200,"preview":null,"w":300,"x":-20,"y":40}"#####,
+]

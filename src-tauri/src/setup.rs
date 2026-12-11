@@ -2,7 +2,8 @@
 //! command line's switch: one line for each of three agents' own tools, and the JSON that
 //! other clients take. The program named is this very copy.
 
-use serde_json::{json, Value};
+use crate::wire::{Agent, Setup};
+use serde_json::Value;
 
 /// Shown with an AppImage, whose path is the file the user put somewhere.
 pub const APPIMAGE_NOTE: &str = "This is the AppImage file itself: if you move it, or replace it with a file of another name, set the agent up again.";
@@ -49,18 +50,18 @@ pub fn entry(path: &str) -> String {
 }
 
 /// Everything Settings shows: each agent's name and line, in the order shown, then the JSON.
-pub fn shown(system: &str, exe: &str, appimage: Option<&str>) -> Value {
+pub fn shown(system: &str, exe: &str, appimage: Option<&str>) -> Setup {
     let (path, note) = program(system, exe, appimage);
     let word = word(system, &path);
-    json!({
-        "agents": [
-            { "name": "Claude Code", "line": format!("claude mcp add --scope user region-watch -- {word} mcp") },
-            { "name": "Codex (ChatGPT)", "line": format!("codex mcp add region-watch -- {word} mcp") },
-            { "name": "Gemini CLI", "line": format!("gemini mcp add -s user region-watch {word} mcp") },
+    Setup {
+        agents: vec![
+            Agent { name: "Claude Code", line: format!("claude mcp add --scope user region-watch -- {word} mcp") },
+            Agent { name: "Codex (ChatGPT)", line: format!("codex mcp add region-watch -- {word} mcp") },
+            Agent { name: "Gemini CLI", line: format!("gemini mcp add -s user region-watch {word} mcp") },
         ],
-        "json": entry(&path),
-        "note": note,
-    })
+        json: entry(&path),
+        note,
+    }
 }
 
 #[cfg(test)]
@@ -70,17 +71,17 @@ mod tests {
     fn lines(system: &str, exe: &str, appimage: Option<&str>) -> (String, String, String, String, Option<String>) {
         let s = shown(system, exe, appimage);
         let line = |n: usize, name: &str| {
-            assert_eq!(s["agents"][n]["name"], name);
-            s["agents"][n]["line"].as_str().unwrap().to_string()
+            assert_eq!(s.agents[n].name, name);
+            s.agents[n].line.clone()
         };
-        assert_eq!(s["agents"].as_array().unwrap().len(), 3);
-        (line(0, "Claude Code"), line(1, "Codex (ChatGPT)"), line(2, "Gemini CLI"), s["json"].as_str().unwrap().to_string(), s["note"].as_str().map(String::from))
+        assert_eq!(s.agents.len(), 3);
+        (line(0, "Claude Code"), line(1, "Codex (ChatGPT)"), line(2, "Gemini CLI"), s.json.clone(), s.note.map(String::from))
     }
 
     /// The JSON is real JSON and names the program as the system knows it.
     fn command(json: &str) -> String {
         let v: Value = serde_json::from_str(json).unwrap();
-        assert_eq!(v["mcpServers"]["region-watch"]["args"], json!(["mcp"]));
+        assert_eq!(v["mcpServers"]["region-watch"]["args"], serde_json::json!(["mcp"]));
         v["mcpServers"]["region-watch"]["command"].as_str().unwrap().to_string()
     }
 

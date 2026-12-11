@@ -60,3 +60,6 @@ windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Securit
 opt-level = "s"
 lto = true
 strip = true
+
+[dev-dependencies]
+ts-rs = { version = "12", default-features = false, features = ["serde-compat"] }

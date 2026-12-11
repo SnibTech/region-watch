@@ -8,6 +8,7 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Watch {
@@ -95,6 +96,7 @@ impl Watch {
 
 /// The window a watch follows. Window ids do not outlive the window, so it is found
 /// again by the app's name and the window's title.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct WindowTarget {
     pub app: String,
@@ -106,6 +108,7 @@ pub struct WindowTarget {
     pub area: Option<[f32; 4]>,
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
@@ -142,6 +145,7 @@ pub struct Config {
     pub settings: Settings,
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Event {
     /// Milliseconds since 1970.
