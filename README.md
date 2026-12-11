@@ -272,12 +272,12 @@ New to Tailscale? [A short guide from nothing to a notification on your phone](d
 
 ## Build it yourself
 
-You need [Rust](https://rustup.rs), [Node.js](https://nodejs.org) and the [Tauri 2 prerequisites](https://tauri.app/start/prerequisites/) for your system.
+You need [Rust](https://rustup.rs), [Node.js](https://nodejs.org) 22.22.2, 24.15, or 26 and newer, and the [Tauri 2 prerequisites](https://tauri.app/start/prerequisites/) for your system.
 
 ```
 git clone https://github.com/SnibTech/region-watch.git
 cd region-watch
-npm install
+npm ci      
 npm run tauri dev       # run from source
 npm run build           # installer on Windows, .app and .dmg on macOS, .deb and AppImage on Linux
 ```

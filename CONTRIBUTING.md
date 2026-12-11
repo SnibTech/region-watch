@@ -25,15 +25,15 @@ Open an issue and describe the situation you are in, not only the feature. "I wa
 2. Fork, make a branch, and keep the change to one thing.
 3. Run it from source and try it by hand (see below).
 4. Add or update a test. A fix comes with a test that fails without it.
-5. Run `cargo test` in `src-tauri`. If you can, also `cargo test -- --ignored`, which captures the real screen.
+5. Run `npm run check` (types, lint, and the main window's page played against a stand-in for the app; a case that says LOST means a watch being made or edited can be lost without the question) and `cargo test` in `src-tauri`. If you can, also `cargo test -- --ignored`, which captures the real screen.
 6. Open a pull request that says what changed, why, and what you tested on which system. Say plainly what you could not test.
 
 ### Setting up
 
-You need [Rust](https://rustup.rs), [Node.js](https://nodejs.org) and the [Tauri 2 prerequisites](https://tauri.app/start/prerequisites/).
+You need [Rust](https://rustup.rs), [Node.js](https://nodejs.org) 22.22.2, 24.15, or 26 and newer, and the [Tauri 2 prerequisites](https://tauri.app/start/prerequisites/). Run `npm ci` once before any `cargo build` or `cargo test`: the pages are made from TypeScript by a tool it installs.
 
 ```
-npm install
+npm ci
 npm run tauri dev
 ```
 
@@ -46,7 +46,7 @@ Set `REGION_WATCH_DATA` to an empty folder so a test run keeps its settings and 
 ### Style
 
 - Plain code over clever code. No new dependency without a reason that fits in a sentence.
-- The window is plain JavaScript: no framework, no build step. Text that did not come from the app itself goes through `esc()` before it reaches `innerHTML`.
+- The window and the page for other devices are strict TypeScript with no framework: no `any`, no ignore comments. What ships is the same script with the types taken out. Text that did not come from the app itself goes through `esc()` before it reaches `innerHTML`.
 - Words on screen are short, say what happens, and avoid jargon.
 - A comment says why, not what.
 - Code for one system sits behind `cfg(target_os = …)` so the others build unchanged.
