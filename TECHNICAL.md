@@ -271,7 +271,7 @@ The private key is not in this repository. `tools/latest.mjs` reads it from `~/.
 - `src-tauri/src/store.rs`: the settings file, the per-watch change log and the clean-up of old changes.
 - `src-tauri/src/main.rs`: the watching loop, the tray, the region picker, the window list and the commands the window calls.
 - `ui/`: the window (plain HTML, CSS and JavaScript, no build step) and the picker sheet.
-- `src-tauri/tauri.conf.json`: settings for every system. `src-tauri/tauri.macos.conf.json` is laid over it on a Mac (bundle kinds, lowest macOS, signing) and `src-tauri/Info.plist` is merged into the app's own.
+- `src-tauri/tauri.conf.json`: settings for every system. `src-tauri/tauri.macos.conf.json` is laid over it on a Mac (bundle kinds, lowest macOS, signing) and `src-tauri/Info.plist` is merged into the app's own. The main window has one size, 440 by 640, which is also set as its smallest: it cannot be resized by hand, but a tiling tool or a system's own tiling sets a window's frame directly and only a smallest size stops that. Should the window be smaller all the same, the app puts it back to its size when it is resized or shown (`whole_again` in `main.rs`; a test holds the number there to the one in `tauri.conf.json`).
 
 ## Commands
 

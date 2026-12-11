@@ -1806,8 +1806,31 @@ fn window_look(app: String, title: String) -> Result<serde_json::Value, String> 
     Ok(json!({ "w": img.width(), "h": img.height(), "preview": data_url(&shrink(&img, 800)) }))
 }
 
+/// The main window's size, the one in `tauri.conf.json`, which is also its smallest.
+const MAIN_SIZE: (f64, f64) = (440.0, 640.0);
+
+/// Whether the main window, at this size in the screen's own dots, is smaller than it may be.
+/// It cannot be resized by hand, but a tiling tool or the system's own tiling can set a
+/// window's frame directly, and a minimised window reports no size at all on Windows.
+fn shrunk(width: u32, height: u32, scale: f64, minimised: bool) -> bool {
+    if minimised || scale <= 0.0 || width == 0 || height == 0 {
+        return false;
+    }
+    // a dot of slack: sizes are rounded on screens scaled by a fraction
+    (width as f64 + 1.0) / scale < MAIN_SIZE.0 || (height as f64 + 1.0) / scale < MAIN_SIZE.1
+}
+
+/// Puts the main window back to its size when something made it smaller than its smallest.
+fn whole_again(w: &WebviewWindow) {
+    let (Ok(size), Ok(scale)) = (w.inner_size(), w.scale_factor()) else { return };
+    if shrunk(size.width, size.height, scale, w.is_minimized().unwrap_or(false)) {
+        let _ = w.set_size(tauri::LogicalSize::new(MAIN_SIZE.0, MAIN_SIZE.1));
+    }
+}
+
 fn show_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
+        whole_again(&w);
         let _ = w.show();
         let _ = w.unminimize();
         let _ = w.set_focus();
@@ -2431,6 +2454,11 @@ fn main() {
             if window.label() != "main" {
                 return;
             }
+            if let WindowEvent::Resized(_) = event {
+                if let Some(w) = window.app_handle().get_webview_window("main") {
+                    whole_again(&w);
+                }
+            }
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let shared = window.state::<App>();
                 if shared.config.held().settings.keep_in_tray {
@@ -2669,6 +2697,32 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_main_window_made_smaller_than_its_size_is_seen() {
+        // the owner's Mac: about 120 wide on a screen of two dots a point
+        assert!(shrunk(240, 1280, 2.0, false));
+        assert!(shrunk(880, 600, 2.0, false));
+        assert!(!shrunk(880, 1280, 2.0, false));
+        assert!(!shrunk(440, 640, 1.0, false));
+        // scaled by a fraction, where the size is rounded: 440 x 1.25 = 550, 640 x 1.5 = 960
+        assert!(!shrunk(550, 800, 1.25, false));
+        assert!(!shrunk(659, 959, 1.5, false));
+        // larger is left alone, and so is a minimised window, which has no size on Windows
+        assert!(!shrunk(1200, 900, 1.0, false));
+        assert!(!shrunk(160, 28, 1.0, true));
+        assert!(!shrunk(0, 0, 1.0, false));
+    }
+
+    #[test]
+    fn the_main_windows_smallest_size_is_its_size() {
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let main = &conf["app"]["windows"][0];
+        assert_eq!(main["label"], "main");
+        for (key, want) in [("width", MAIN_SIZE.0), ("minWidth", MAIN_SIZE.0), ("height", MAIN_SIZE.1), ("minHeight", MAIN_SIZE.1)] {
+            assert_eq!(main[key].as_f64(), Some(want), "{key}");
+        }
+    }
 
     #[test]
     fn template_icon_keeps_only_the_amber_mark() {
