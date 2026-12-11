@@ -2253,6 +2253,8 @@ fn open_sheets(app: &AppHandle, monitors: &[tauri::Monitor], wayland: bool) -> R
             let _ = w.set_focus();
         }
     }
+    // after "Pick on the window" brought the window forward, the keys must still be the sheet's
+    compare::take_keyboard("Pick a part of the screen");
     Ok(())
 }
 

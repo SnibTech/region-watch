@@ -420,6 +420,31 @@ pub struct Raised {
     kept: Option<windows_sys::Win32::UI::WindowsAndMessaging::WINDOWPLACEMENT>,
 }
 
+/// Gives the keyboard to a window of this app, by its title. On X11 a window manager
+/// leaves the keyboard with the window that was brought forward last: after `raise`, that
+/// is the watched window, and the keys meant for the picker sheet over it (Esc, Enter, the
+/// arrows) would go to the watched program. Asked the way `raise` asks, the sheet gets it.
+/// The window is new, so it is looked for a few times. Nothing to do on other systems,
+/// where the sheet takes the keyboard when it is shown, and on Wayland, where no program
+/// may ask.
+pub fn take_keyboard(title: &str) {
+    #[cfg(target_os = "linux")]
+    if !crate::wayland::active() {
+        let title = title.to_string();
+        std::thread::spawn(move || {
+            for _ in 0..20 {
+                if let Ok(Some(window)) = x11::own(&title) {
+                    let _ = x11::activate(window);
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        });
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = title;
+}
+
 /// Brings the window a watch for `app` and `title` means to the front, opening it first
 /// when it is minimised. None when there is no such window, or when this system gives a
 /// program no way to do it: then everything goes on as without it.
@@ -568,6 +593,26 @@ mod x11 {
     /// the user's asks, which window managers follow where they may refuse a program.
     pub fn activate(window: u32) -> Result<(), Fail> {
         tell(window, b"_NET_ACTIVE_WINDOW", [2, 0, 0, 0, 0])
+    }
+
+    /// This program's own window with this title, once the window manager has it.
+    pub fn own(title: &str) -> Result<Option<u32>, Fail> {
+        let (conn, screen) = x11rb::connect(None)?;
+        let root = conn.setup().roots.get(screen).ok_or("no screen")?.root;
+        let atom = |name: &[u8]| -> Result<u32, Fail> { Ok(conn.intern_atom(false, name)?.reply()?.atom) };
+        let (list, pid, name, utf8) = (atom(b"_NET_CLIENT_LIST")?, atom(b"_NET_WM_PID")?, atom(b"_NET_WM_NAME")?, atom(b"UTF8_STRING")?);
+        let windows = conn.get_property(false, root, list, AtomEnum::WINDOW, 0, 4096)?.reply()?;
+        for window in windows.value32().into_iter().flatten() {
+            let of = conn.get_property(false, window, pid, AtomEnum::CARDINAL, 0, 1)?.reply()?;
+            if of.value32().and_then(|mut v| v.next()) != Some(std::process::id()) {
+                continue;
+            }
+            let called = conn.get_property(false, window, name, utf8, 0, 1024)?.reply()?;
+            if called.value == title.as_bytes() {
+                return Ok(Some(window));
+            }
+        }
+        Ok(None)
     }
 
     /// Minimised, as the user's own button does it ("3" is the iconic state).
