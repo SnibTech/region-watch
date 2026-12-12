@@ -239,9 +239,15 @@ Exit codes: 0 done (for `wait`: a change), 2 `wait` timed out, 3 Region Watch is
 
 ## On your phone
 
-Tick **Settings → Show on my other devices over Tailscale**, press **Pair a device** and **Show the code**, scan the QR code with your phone, and press **Turn on notifications** on the page. On an iPhone or iPad, add the page to the Home Screen first.
+1. Tick **Settings → Show on my other devices over Tailscale**. The page goes on at your computer's Tailscale address, on port 8443.
+2. Press **Pair a device**, choose whether the device sees all watches or only some, and press **Show the code**. Scan the QR code with your phone. The code works once, for 10 minutes.
+3. On the page, press **Turn on notifications**, then choose with **Notify this device** which watches notify this phone. On an iPhone or iPad, add the page to the Home Screen first (Share, then Add to Home Screen) and open it from there.
 
-The page shows your watches, each with a page of its own for its changes and their before and after pictures. It can choose which watches notify that phone and delete changes of a watch, one or several at once. Each browser is paired once with a code from Settings, and you choose which watches it sees. It cannot create, edit, pause or delete a watch, change settings, or touch actions, and only devices signed in to Tailscale as you, in a browser you paired, can open it. The page is on your tailnet only while Region Watch runs. [How that is built](TECHNICAL.md#on-your-other-devices-over-tailscale).
+Each browser is paired once. A browser that is not paired sees nothing, also when it is signed in to Tailscale as you, and a watch a device was not given does not exist for it. Settings lists the paired devices: change which watches each one sees, remove one, or forget them all.
+
+The page lists your watches; each opens its own page with its changes and their before and after pictures, 30 at a time, and changes can be deleted there, one or several at once. It cannot create, edit, pause or delete a watch, change settings, or touch actions.
+
+The page is there only while Region Watch runs: quit it, or switch the page off, and the address stops answering. If Tailscale restarts, the page comes back by itself. Something else already on port 8443 is left alone, and Settings says so. [How that is built](TECHNICAL.md#on-your-other-devices-over-tailscale).
 
 New to Tailscale? [A short guide from nothing to a notification on your phone](docs/phone-guide.md).
 
