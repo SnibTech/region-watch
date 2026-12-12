@@ -1,6 +1,6 @@
 [package]
 name = "region-watch"
-version = "0.6.5"
+version = "0.6.6"
 description = "Watches parts of the screen and tells you when they change"
 authors = ["Nando Sangenetto"]
 license = "MIT"
