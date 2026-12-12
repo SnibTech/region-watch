@@ -95,7 +95,7 @@ Then it sits in the tray (the menu bar on a Mac) and watches.
 ## Features
 
 - **Before and after, not a recording.** History shows the two pictures side by side, how much changed, and what each action did.
-- **Watches that follow a window.** The box is kept as a share of the window, so it holds its place through moves and resizes. Pick the part on the window itself at its real size, or on a larger picture of it. Minimized or closed, the watch waits and carries on when the window is back.
+- **Watches that follow a window.** The box is kept as a share of the window, so it holds its place through moves and resizes. Pick the part on the window itself at its real size, or on a larger picture of it. Minimized or closed, the watch waits and carries on when the window is back. Covered by other windows it is still watched, with one catch on Windows: a browser-based window (Chrome, Edge, many chat apps) stops drawing when it is completely covered, so leave a corner of it showing.
 - **Conditions that cut the noise.** Ignore faint flicker, require the change to last, fire only on a colour, keep to working hours, set a quiet time between alerts.
 - **Send a web request to any address or API.** Build it the way you would in an API client: method, parameters, headers and a JSON, form or text body, with values from the change dropped in as `{{watch.name}}` or `{{percent}}`. Ready-made starts for Discord, Slack, Telegram, ntfy and Home Assistant, with both pictures attached if you want.
 - **Run a command or script.** Built the same way: the command, one argument per row, a folder, environment values, a time limit. No shell reads any of it, so a value from the change can never turn into extra arguments.
@@ -240,7 +240,7 @@ Exit codes: 0 done (for `wait`: a change), 2 `wait` timed out, 3 Region Watch is
 ## On your phone
 
 1. Tick **Settings → Show on my other devices over Tailscale**. The page goes on at your computer's Tailscale address, on port 8443.
-2. Press **Pair a device**, choose whether the device sees all watches or only some, and press **Show the code**. Scan the QR code with your phone. The code works once, for 10 minutes.
+2. Press **Pair a device**, choose whether the device sees all watches or only some, and press **Show the code**. Scan the QR code with your phone. The code works once, for 10 minutes. If the page is already open on the device and says it is not paired (an iPhone page opened from the Home Screen always starts that way), press **Scan the code with the camera** there and point it at the code; the picture stays on the device.
 3. On the page, press **Turn on notifications**, then choose with **Notify this device** which watches notify this phone. On an iPhone or iPad, add the page to the Home Screen first (Share, then Add to Home Screen) and open it from there.
 
 Each browser is paired once. A browser that is not paired sees nothing, also when it is signed in to Tailscale as you, and a watch a device was not given does not exist for it. Settings lists the paired devices: change which watches each one sees, remove one, or forget them all.
