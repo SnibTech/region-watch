@@ -1514,7 +1514,15 @@ mod tests {
         let first = store::now_ms() - 60_000;
         record(&dir, &event(first)).unwrap();
         let (wait, _) = waiting(&host, &state, r#"{"cmd":"wait","watch":"Door","timeout_s":20}"#);
-        std::thread::sleep(Duration::from_millis(100));
+        // The wait runs on a thread of its own, which a busy computer may start late: wait
+        // until it has taken its place instead of trusting a fixed pause, then give it the
+        // moment it needs to note the time it began.
+        let began = Instant::now();
+        while state.waits.load(Ordering::SeqCst) != 1 {
+            assert!(began.elapsed() < Duration::from_secs(10), "the wait never began");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        std::thread::sleep(Duration::from_millis(50));
         assert!(!wait.is_finished(), "the old change is not the next one");
         assert_eq!(state.waits.load(Ordering::SeqCst), 1);
         let at = store::now_ms(); // after the wait began, and not after the next one begins
