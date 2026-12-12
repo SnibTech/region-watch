@@ -30,4 +30,8 @@ if (left.length) console.error(`check: JavaScript files are left; every script h
 ok = !left.length && ok;
 // the main window's page against a stand-in for the app: a watch being made is never lost
 ok = run(join('tests', 'page', 'run.mts'), []) && ok;
+// the page that pairs a browser: its camera's states, and its reader of QR codes against
+// codes the app makes
+ok = run(join('tests', 'pair', 'run.mts'), []) && ok;
+ok = run(join('tests', 'scan', 'run.mts'), []) && ok;
 process.exit(ok ? 0 : 1);

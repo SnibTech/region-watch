@@ -19,6 +19,14 @@
 </header>
 <main class="pair">
   <p id="pair-say" role="status">This browser is not paired with Region Watch yet. On the computer, open Settings, press <b>Pair a device</b> and scan the code with this device.</p>
+  <div id="scan" hidden>
+    <button type="button" id="scan-go">Scan the code with the camera</button>
+    <div id="scan-live" hidden>
+      <video id="scan-view" playsinline muted></video>
+      <button type="button" id="scan-stop">Stop</button>
+    </div>
+    <p id="scan-say" class="scan-say" role="status"></p>
+  </div>
   <form id="pair-form">
     <label for="pair-code">Or paste the pairing address from Settings here</label>
     <div class="pair-row">

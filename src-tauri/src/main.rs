@@ -2746,6 +2746,44 @@ mod tests {
             }
         }
     }
+    /// The QR codes the page's own reader (remote/qr.ts) is tested with are made here, by
+    /// the same crate that makes the pairing code: `tests/scan/codes.json`, each with its
+    /// text and its squares (row by row, as hex). Written with REGION_WATCH_WRITE_QR=1;
+    /// otherwise the file must be what this makes, so the test reads what the app shows.
+    #[test]
+    fn the_codes_for_the_scan_test_are_the_apps() {
+        use qrcode::{Color, EcLevel, QrCode, Version};
+        let mut codes: Vec<(String, QrCode)> = Vec::new();
+        let code = "0123456789abcdef0123456789abcdef";
+        for page in ["https://pc.example.ts.net:8443/5ec2e70b", "https://a-rather-long-computer-name.some-tailnet-name.ts.net:8443/0123456789abcdef", "http://localhost:8787/5ec2e70b"] {
+            let url = pair_address(page, code).unwrap().0;
+            codes.push((url.clone(), QrCode::new(url.as_bytes()).unwrap()));
+        }
+        for text in ["0123456789012345678", "HELLO WORLD 123 $%*+-./:", "Gr\u{fc}\u{df}e \u{2713} caf\u{e9}", "https://example.com/not-a-pairing-address"] {
+            codes.push((text.to_string(), QrCode::new(text.as_bytes()).unwrap()));
+        }
+        let levels = [EcLevel::L, EcLevel::M, EcLevel::Q, EcLevel::H];
+        for (i, version) in [1, 2, 3, 4, 5, 6, 7, 8, 10, 14, 20, 27, 33, 40].into_iter().enumerate() {
+            let text = format!("RW {version}");
+            codes.push((text.clone(), QrCode::with_version(text.as_bytes(), Version::Normal(version), levels[i % 4]).unwrap()));
+        }
+        let list: Vec<serde_json::Value> = codes
+            .iter()
+            .map(|(text, code)| {
+                let bits: Vec<bool> = code.to_colors().into_iter().map(|c| c == Color::Dark).collect();
+                let hex: String = bits.chunks(4).map(|four| format!("{:x}", four.iter().enumerate().fold(0u8, |v, (i, on)| v | (u8::from(*on) << (3 - i))))).collect();
+                serde_json::json!({ "text": text, "size": code.width(), "squares": hex })
+            })
+            .collect();
+        let now = serde_json::to_string_pretty(&list).unwrap() + "\n";
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/scan/codes.json");
+        if std::env::var_os("REGION_WATCH_WRITE_QR").is_some() {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, &now).unwrap();
+        }
+        let kept = std::fs::read_to_string(&file).unwrap_or_default().replace("\r\n", "\n");
+        assert!(kept == now, "tests/scan/codes.json is not what the app makes now: run this test with REGION_WATCH_WRITE_QR=1");
+    }
     fn folder(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("rw-main-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

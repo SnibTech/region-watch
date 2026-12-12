@@ -1,6 +1,7 @@
 {
   "extends": "../tsconfig.base.json",
   "include": [
-    "../src-tauri/remote/pair.ts"
+    "../src-tauri/remote/pair.ts",
+    "../src-tauri/remote/qr.ts"
   ]
 }

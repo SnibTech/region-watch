@@ -34,6 +34,8 @@ const MANIFEST: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/pages/
 /// What a browser that is not paired gets instead of the page: where to pair, and the script that hands the code in.
 const PAIR_PAGE: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/pages/remote/pair.html"));
 const PAIR_SCRIPT: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/pages/remote/pair.js"));
+/// The reader of QR codes for the pairing page's camera, fetched by it when the camera is used.
+const QR_SCRIPT: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/pages/remote/qr.js"));
 /// The cookie a paired browser carries. "__Host-" makes the browser keep it for this one
 /// host, over https only. Its path is "/": the browser never sees the secret path, which
 /// Tailscale puts in front on this computer.
@@ -44,6 +46,11 @@ const ICON: &[u8] = include_bytes!("../icons/128x128@2x.png");
 const AT_ONCE: usize = 16;
 /// What the page may load: its own files and nothing else, and no other page may frame it.
 const POLICY: &str = "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+/// What of the device a page may use: nothing.
+const NO_DEVICES: &str = "camera=(), microphone=(), geolocation=()";
+/// But for the page that pairs a browser, which may ask for the camera to read the code
+/// from the computer's screen (itself only, nothing it could frame).
+const CAMERA_ONLY: &str = "camera=(self), microphone=(), geolocation=()";
 
 /// The path the page lives under on this computer's port: made once per installation, kept
 /// beside the settings, told only to Tailscale as part of where it sends requests. Without
@@ -310,6 +317,11 @@ fn cookie_line(token: &str) -> String {
 
 /// As `reply`, and with `set_cookie` the browser is given its cookie, new or again.
 fn reply_with(request: Request, code: u16, kind: &str, body: Vec<u8>, cache: &str, set_cookie: Option<String>) {
+    respond(request, code, kind, body, cache, set_cookie, NO_DEVICES);
+}
+
+/// As `reply_with`, and `may` says what of the device the page may use (Permissions-Policy).
+fn respond(request: Request, code: u16, kind: &str, body: Vec<u8>, cache: &str, set_cookie: Option<String>, may: &str) {
     let head = |name: &str, value: &str| Header::from_bytes(name.as_bytes(), value.as_bytes()).expect("plain header");
     let mut response = Response::from_data(body)
         .with_status_code(code)
@@ -317,7 +329,8 @@ fn reply_with(request: Request, code: u16, kind: &str, body: Vec<u8>, cache: &st
         .with_header(head("Cache-Control", cache))
         .with_header(head("X-Content-Type-Options", "nosniff"))
         .with_header(head("Referrer-Policy", "no-referrer"))
-        .with_header(head("Content-Security-Policy", POLICY));
+        .with_header(head("Content-Security-Policy", POLICY))
+        .with_header(head("Permissions-Policy", may));
     if let Some(line) = set_cookie {
         response = response.with_header(head("Set-Cookie", &line));
     }
@@ -402,8 +415,9 @@ fn admitted(request: &Request, owner: Option<&str>, secret: &str) -> Result<Stri
 /// same answer as for a wrong path.
 fn unpaired(mut request: Request, shared: &Shared, parts: &[&str]) {
     match (request.method(), parts) {
-        (Method::Get, []) => reply(request, 200, "text/html; charset=utf-8", PAIR_PAGE.into(), "no-store"),
+        (Method::Get, []) => respond(request, 200, "text/html; charset=utf-8", PAIR_PAGE.into(), "no-store", None, CAMERA_ONLY),
         (Method::Get, ["pair.js"]) => reply(request, 200, "text/javascript; charset=utf-8", PAIR_SCRIPT.into(), "no-cache"),
+        (Method::Get, ["qr.js"]) => reply(request, 200, "text/javascript; charset=utf-8", QR_SCRIPT.into(), "no-cache"),
         (Method::Get, ["remote.css"]) => reply(request, 200, "text/css; charset=utf-8", STYLE.into(), "no-cache"),
         (Method::Get, ["manifest.webmanifest"]) => reply(request, 200, "application/manifest+json", MANIFEST.into(), "no-cache"),
         (Method::Get, ["icon.png"]) => reply(request, 200, "image/png", ICON.to_vec(), "max-age=86400"),
@@ -664,7 +678,13 @@ mod tests {
             if let Ok(only) = std::fs::read_to_string(dir.join("want-code")) {
                 let _ = std::fs::remove_file(dir.join("want-code"));
                 let watches = Some(only.trim()).filter(|o| !o.is_empty()).map(|o| o.split(',').map(str::to_string).collect());
-                std::fs::write(dir.join("code"), shared.pairing.new_code_for(store::now_ms(), watches).unwrap()).unwrap();
+                let code = shared.pairing.new_code_for(store::now_ms(), watches).unwrap();
+                // with REGION_WATCH_PAGE_ADDRESS (where a browser reaches the page), also the
+                // QR code that Settings would show for it, in `qr`: for a camera to read
+                if let Ok(address) = std::env::var("REGION_WATCH_PAGE_ADDRESS") {
+                    std::fs::write(dir.join("qr"), crate::pair_address(&address, &code).unwrap().1).unwrap();
+                }
+                std::fs::write(dir.join("code"), code).unwrap();
             }
             if let Ok(id) = std::fs::read_to_string(dir.join("want-forget")) {
                 match id.trim() {
@@ -950,6 +970,13 @@ mod tests {
         assert!(store::has_event(&pictures.join("w1"), 100), "nothing was deleted");
         let (code, script) = get("/pair.js", "");
         assert!(code == 200 && script.contains("api/pair") && script.contains("replaceState"));
+        // the camera: its reader is there for a browser that is not paired, and only the
+        // page that pairs may ask for the camera
+        let (code, script) = get("/qr.js", "");
+        assert!(code == 200 && script.contains("function readQr"));
+        let whole = |path: &str| send("GET", path, "", "");
+        assert!(whole("/").contains("Permissions-Policy: camera=(self), microphone=(), geolocation=()"), "the pairing page may use the camera");
+        assert!(whole("/pair.js").contains("Permissions-Policy: camera=(), microphone=(), geolocation=()"));
 
         // ---- handing in a code
         assert_eq!(code_of(&hand_in("00000000000000000000000000000000", MINE)), 403, "no code is out");

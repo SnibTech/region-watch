@@ -71,6 +71,11 @@ figcaption { margin-bottom: 4px; font-size: 11px; font-weight: 600; color: var(-
 .pair p { font-size: 16px; line-height: 1.5; }
 .pair label { display: block; margin-bottom: 6px; color: var(--muted); font-size: 13px; }
 .pair-row { display: flex; gap: 8px; }
+/* reading the code with this device's camera */
+#scan-go, #scan-stop { width: 100%; min-height: 48px; padding: 0 16px; border-radius: 8px; border: 1px solid var(--line); background: var(--raised); font-weight: 600; }
+#scan-view { display: block; width: 100%; max-height: 60vh; margin-bottom: 8px; border-radius: 8px; background: #000; object-fit: cover; }
+.pair .scan-say { margin-top: 8px; color: var(--muted); font-size: 14px; }
+.pair .scan-say:empty { display: none; }
 .pair-row input { flex: 1; min-width: 0; min-height: 44px; padding: 0 12px; border-radius: 8px; border: 1px solid #6E7682; background: var(--well); color: var(--text); font: inherit; }
 .pair-row button { min-height: 44px; padding: 0 16px; border-radius: 8px; border: 1px solid var(--line); background: var(--raised); font-weight: 600; }
 /* a watch on the front page: the way into its own page, then its state and its switch */
